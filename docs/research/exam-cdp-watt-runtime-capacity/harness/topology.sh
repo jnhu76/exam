@@ -56,6 +56,21 @@ seed_ts() { # $1 = --phase=...
     "$RESEARCH/evidence/fixtures/seed-capacity.ts" "$1"
 }
 
+# PG 就绪门：`pnpm db:up` 在容器 Starting 即返回；若 PG 此刻仍在启动恢复期
+# （57P03 the database system is starting up），随后的 seed --phase=db 会立即
+# 失败（L2-PILOT-P2-S20-678-r1 实证）。等待 compose 自身 healthcheck
+# （docker-compose.dev.yml pg_isready）转 healthy 后再触库。容器名与
+# cmd_status 同源（compose project=exam-dev + service=db）。
+wait_db_ready() {
+  local i
+  for i in $(seq 1 60); do
+    [ "$(docker inspect exam-dev-db-1 --format '{{.State.Health.Status}}' 2>/dev/null)" = "healthy" ] \
+      && { log "dev PG healthy"; return 0; }
+    sleep 1
+  done
+  die "dev PG not healthy within 60s (docker inspect exam-dev-db-1)"
+}
+
 api_running() {
   [ -f "$API_PID_FILE" ] && kill -0 "$(cat "$API_PID_FILE")" 2>/dev/null
 }
@@ -202,6 +217,7 @@ cmd_up() {
   require_build
   log "1/6 dev compose (pnpm db:up; idempotent)"
   pnpm -C "$WORKTREE" db:up >/dev/null
+  wait_db_ready
   if api_running; then
     log "API already running — skipping db rebuild (use '$0 reset' for full rebuild)"
   else
