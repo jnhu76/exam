@@ -1,0 +1,5 @@
+[oracle] connected to exam_550_e2e (name-guarded exam_550_e2e)
+[oracle] login.success rows=34 distinctIPs=1
+[oracle] attempts: {"in_progress":7,"graded":14} terminalOk=14 incomplete=7
+[oracle] invariants: dupActive=0 dupTerminal=0 mismatchCount=0
+[oracle] written: /home/hoo/Source/exam-worktrees/exam-678-capacity/docs/research/exam-cdp-watt-runtime-capacity/evidence/driver/runs/L2-SHARED-678-P2-S100-r1/oracle.json

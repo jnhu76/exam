@@ -1,0 +1,3 @@
+[driver] L2-SHARED-678-P2-S100-r1: scenario=full topo=shared n=100 profile=p2 ops=1622 span≈284s → /tmp/run/L2-SHARED-678-P2-S100-r1
+[driver] done: offered=1622 sent=626 resp=626 verified=417
+[driver] login ok=34/100 sessionValid=26 lagP99=1ms dropped=0 cpuMax=4.2%(1core)

@@ -1,0 +1,431 @@
+{
+ "runId": "L2-SHARED-678-P2-S100-r1",
+ "topology": "shared",
+ "mePrecheck": {
+  "me200PostLogin": {
+   "count": 2,
+   "latency": {
+    "n": 2,
+    "p50Ms": 15,
+    "p95Ms": 15,
+    "p99Ms": 15,
+    "maxMs": 15
+   }
+  },
+  "me401Expected": {
+   "count": 40,
+   "latency": {
+    "n": 40,
+    "p50Ms": 8,
+    "p95Ms": 14,
+    "p99Ms": 16,
+    "maxMs": 16
+   }
+  },
+  "me429RateLimited": {
+   "count": 69,
+   "latency": {
+    "n": 69,
+    "p50Ms": 6,
+    "p95Ms": 18,
+    "p99Ms": 44,
+    "maxMs": 44
+   }
+  }
+ },
+ "entryStages": {
+  "branding": {
+   "total": 111,
+   "verifiedOk": 42,
+   "status429": 69,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 111,
+    "p50Ms": 8,
+    "p95Ms": 17,
+    "p99Ms": 27,
+    "maxMs": 43
+   },
+   "otherFailDetail": []
+  },
+  "me": {
+   "total": 111,
+   "verifiedOk": 111,
+   "status429": 69,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 111,
+    "p50Ms": 7,
+    "p95Ms": 17,
+    "p99Ms": 22,
+    "maxMs": 44
+   },
+   "otherFailDetail": []
+  },
+  "login": {
+   "total": 100,
+   "verifiedOk": 34,
+   "status429": 66,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 100,
+    "p50Ms": 6,
+    "p95Ms": 83,
+    "p99Ms": 98,
+    "maxMs": 98
+   },
+   "otherFailDetail": []
+  },
+  "unread": {
+   "total": 111,
+   "verifiedOk": 28,
+   "status429": 10,
+   "otherFail": 73,
+   "latencyAll": {
+    "n": 38,
+    "p50Ms": 9,
+    "p95Ms": 15,
+    "p99Ms": 21,
+    "maxMs": 21
+   },
+   "otherFailDetail": [
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    }
+   ]
+  },
+  "exams": {
+   "total": 100,
+   "verifiedOk": 25,
+   "status429": 9,
+   "otherFail": 66,
+   "latencyAll": {
+    "n": 34,
+    "p50Ms": 15,
+    "p95Ms": 24,
+    "p99Ms": 25,
+    "maxMs": 25
+   },
+   "otherFailDetail": [
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    }
+   ]
+  },
+  "exam-detail": {
+   "total": 100,
+   "verifiedOk": 21,
+   "status429": 13,
+   "otherFail": 66,
+   "latencyAll": {
+    "n": 34,
+    "p50Ms": 17,
+    "p95Ms": 27,
+    "p99Ms": 31,
+    "maxMs": 31
+   },
+   "otherFailDetail": [
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    }
+   ]
+  },
+  "start": {
+   "total": 100,
+   "verifiedOk": 21,
+   "status429": 13,
+   "otherFail": 66,
+   "latencyAll": {
+    "n": 34,
+    "p50Ms": 25,
+    "p95Ms": 37,
+    "p99Ms": 56,
+    "maxMs": 56
+   },
+   "otherFailDetail": [
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    }
+   ]
+  },
+  "take": {
+   "total": 211,
+   "verifiedOk": 42,
+   "status429": 2,
+   "otherFail": 167,
+   "latencyAll": {
+    "n": 44,
+    "p50Ms": 23,
+    "p95Ms": 37,
+    "p99Ms": 62,
+    "maxMs": 62
+   },
+   "otherFailDetail": [
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    },
+    {
+     "status": null,
+     "errorClass": null,
+     "verifyKind": null
+    }
+   ]
+  }
+ },
+ "status429ByEndpoint": {
+  "/api/auth/me": 69,
+  "/api/settings/branding": 69,
+  "/api/auth/login": 66,
+  "/api/candidate/exams/b3cc6dce-ce72-4060-bd21-3b9a998967f2": 13,
+  "/api/attempts/b3cc6dce-ce72-4060-bd21-3b9a998967f2/start": 13,
+  "/api/client-events": 12,
+  "/api/notifications/unread-count": 10,
+  "/api/candidate/exams": 9,
+  "/api/attempts/a0f88dcc-f09e-4a26-9787-978c68ecdd17/answers/e0f85744-aa0b-439e-a1dc-ceadf3d03b7d": 1,
+  "/api/candidate/attempts/866df9dd-3b07-46d0-aea3-c034e9a76df6/take": 1,
+  "/api/attempts/8f1a89f5-4d19-46c4-ab3c-49a3b1c41eaf/answers/e0f85744-aa0b-439e-a1dc-ceadf3d03b7d": 1,
+  "/api/attempts/85a7aa76-a8bc-4901-be18-49fc531ca1d4/answers/e0f85744-aa0b-439e-a1dc-ceadf3d03b7d": 1,
+  "/api/attempts/53854d77-c040-47b8-a65f-d3b2244f8f41/answers/e0f85744-aa0b-439e-a1dc-ceadf3d03b7d": 1,
+  "/api/attempts/18b03172-c1d9-4a0c-8699-a468f03f6955/answers/e0f85744-aa0b-439e-a1dc-ceadf3d03b7d": 1,
+  "/api/attempts/5629becc-acd0-40d9-bef0-9463fabe17de/answers/e0f85744-aa0b-439e-a1dc-ceadf3d03b7d": 1,
+  "/api/attempts/6d1c8093-cde4-4044-a493-bf915241a673/heartbeat": 1,
+  "/api/attempts/6d1c8093-cde4-4044-a493-bf915241a673/submit": 1,
+  "/api/candidate/attempts/6d1c8093-cde4-4044-a493-bf915241a673/take": 1,
+  "/api/attempts/8f1a89f5-4d19-46c4-ab3c-49a3b1c41eaf/heartbeat": 1,
+  "/api/attempts/85a7aa76-a8bc-4901-be18-49fc531ca1d4/heartbeat": 1,
+  "/api/attempts/53854d77-c040-47b8-a65f-d3b2244f8f41/heartbeat": 1,
+  "/api/attempts/18b03172-c1d9-4a0c-8699-a468f03f6955/heartbeat": 1,
+  "/api/attempts/5629becc-acd0-40d9-bef0-9463fabe17de/heartbeat": 1
+ },
+ "status429Total": 276
+}

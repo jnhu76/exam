@@ -1,0 +1,6 @@
+[run] candidate slice: 200 fresh (skipped 0 consumed, scanned from index 0); first=cap9same-c0000-0a6493 last=cap9same-c0199-45562f
+[run] launching driver in container (args: --scenario=full --topology=direct --profile=p2 --window-ms=240000 --tail-ms=30000 --flow=mix --b-share=0.1 --seed=9001021 --candidates=/evidence/driver/runs/L2-ARRIVAL-678-P2-S200-r2/candidates.json --n=200)
+[driver] L2-ARRIVAL-678-P2-S200-r2: scenario=full topo=direct n=200 profile=p2 ops=3258 span≈284s → /tmp/run/L2-ARRIVAL-678-P2-S200-r2
+[driver] done: offered=3258 sent=3258 resp=3258 verified=3229
+[driver] login ok=200/200 sessionValid=200 lagP99=3ms dropped=0 cpuMax=9.3%(1core)
+[run] artifacts in /home/hoo/Source/exam-worktrees/exam-678-capacity/docs/research/exam-cdp-watt-runtime-capacity/evidence/driver/runs/L2-ARRIVAL-678-P2-S200-r2 (schedule/samples/driver-metrics/driver.json + nginx-access.log)
