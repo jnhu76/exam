@@ -48,6 +48,10 @@ const SAME_FIELD_CANDIDATES = 200;
 const CROSS_FIELD_EXAMS = 10;
 const CROSS_FIELD_CANDIDATES_PER_EXAM = 20;
 const QUESTIONS_PER_BLUEPRINT = 12;
+// #678 C2 显式 A/B 两场（登记 W5-registration.md §9/§10）：A=活跃保存场
+// （overlay 背景 cohort），B=集中交卷场（submitter 同场臂 cohort）。
+const AB_SAVERS = 20;
+const AB_SUBMITTERS = 200;
 
 interface ExamFixture {
   examId: string;
@@ -236,19 +240,68 @@ async function phaseData(apiBaseUrl: string): Promise<void> {
     });
   }
 
+  // ── 蓝图 C：#678 C2 显式 A/B 两场（同 ab 蓝图：同 course、同 12 题）────
+  // A 场接收全局 2 名 proctor 中的 cross 名（proctorB 轮询 A）；
+  // B 场接收 same 名（proctorA 轮询 B）。考生 DB 批量直插（非测量路径）。
+  const abBp = await createCourseAndQuestions(admin, "ab");
+  const examAId = await createPublishedExam(
+    admin,
+    abBp.courseId,
+    abBp.questionIds,
+    "cap678 A-field savers",
+  );
+  await assignProctor(admin, examAId, crossProctorId);
+  const abSavers = await seedCandidates(conn, {
+    orgId,
+    examId: examAId,
+    count: AB_SAVERS,
+    prefix: "cap678a",
+  });
+  const examBId = await createPublishedExam(
+    admin,
+    abBp.courseId,
+    abBp.questionIds,
+    "cap678 B-field submitters",
+  );
+  await assignProctor(admin, examBId, sameProctorId);
+  const abSubmitters = await seedCandidates(conn, {
+    orgId,
+    examId: examBId,
+    count: AB_SUBMITTERS,
+    prefix: "cap678b",
+  });
+  const abField = {
+    examA: {
+      examId: examAId,
+      title: "cap678 A-field savers",
+      candidates: abSavers.usernames,
+      candidateIds: abSavers.candidateIds,
+    },
+    examB: {
+      examId: examBId,
+      title: "cap678 B-field submitters",
+      candidates: abSubmitters.usernames,
+      candidateIds: abSubmitters.candidateIds,
+    },
+  };
+
   // ── manifest（无凭据：合成密码为 config.ts 常量；哈希只记算法与参数）─
   const manifest = {
-    campaign: "exam-cdp-watt-runtime-capacity (#900/#1021)",
+    campaign: "exam-cdp-watt-runtime-capacity (#678 baseline; harness lineage #900/#1021)",
     generatedAt: new Date().toISOString(),
     database: RUN_DB,
     sameField: sameFixture,
     crossField: crossFixtures,
+    abField,
     totals: {
       syntheticCandidates:
-        SAME_FIELD_CANDIDATES + CROSS_FIELD_EXAMS * CROSS_FIELD_CANDIDATES_PER_EXAM,
-      exams: 1 + CROSS_FIELD_EXAMS,
+        SAME_FIELD_CANDIDATES +
+        CROSS_FIELD_EXAMS * CROSS_FIELD_CANDIDATES_PER_EXAM +
+        AB_SAVERS +
+        AB_SUBMITTERS,
+      exams: 1 + CROSS_FIELD_EXAMS + 2,
       questionsPerExam: QUESTIONS_PER_BLUEPRINT,
-      blueprintCourses: 2,
+      blueprintCourses: 3,
       proctors: 2,
       adminViaCanonicalSeed: 1,
     },
