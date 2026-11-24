@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# cwd=/home/hoo/Source/exam
+bash /home/hoo/Source/exam/.wt-capacity/docs/research/exam-cdp-watt-runtime-capacity/evidence/L2-ARRIVAL/l2-run.sh --run-id=L2-PILOT-P2-S20-678-r3 --profile=p2 --n=20 --topology=direct --scenario=full --reset=1 --pair=1
