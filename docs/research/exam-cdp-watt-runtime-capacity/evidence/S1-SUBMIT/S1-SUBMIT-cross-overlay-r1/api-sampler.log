@@ -1,0 +1,2 @@
+[l1-api-sampler] stop file observed
+[l1-api-sampler] stopped: 412 ticks, apiCpu=52830ms, main=14650ms, snapshots=103(err 0)

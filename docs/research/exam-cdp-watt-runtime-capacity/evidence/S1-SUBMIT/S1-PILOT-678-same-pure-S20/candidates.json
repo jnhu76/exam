@@ -1,0 +1,269 @@
+{
+ "arm": "same",
+ "mode": "pure",
+ "examIdSame": "f01495ac-ef79-4c89-a10c-3d678b2a4f08",
+ "examIdsCross": [
+  "1591c560-2b41-41d2-9e50-f58c2849dfa0",
+  "30b4d33e-ad60-47d6-bb3d-4af0977ddddb",
+  "cdddc40d-e196-4118-a2a3-9e8ff7afa303",
+  "b0ad0bc0-6eba-4d10-bfd9-4133d788fc31",
+  "201a66ed-025b-4be8-b9b1-344a19558194",
+  "1b15324d-a6b3-497c-b301-8c29e38819e3",
+  "04c29578-5f3b-40ff-8415-c29c9834dafe",
+  "4b1c148c-8492-4cd3-a9c8-051d36b6d52c",
+  "c7e92938-4b29-419f-a693-728c96cd4f9b",
+  "e7345f2b-4323-4ba5-9514-83d571f02880"
+ ],
+ "submitters": [
+  {
+   "idx": 0,
+   "username": "cap678b-c0000-09f0e5",
+   "candidateId": "09f0e555-dd8b-4f4f-a56d-d7ed50b4208a",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 1,
+   "username": "cap678b-c0001-76badc",
+   "candidateId": "76badc71-46a5-4f22-ba9c-eeb027a98521",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 2,
+   "username": "cap678b-c0002-4514ba",
+   "candidateId": "4514ba1a-c22c-4b1f-b4e8-bd78d1978319",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 3,
+   "username": "cap678b-c0003-37a0db",
+   "candidateId": "37a0dbc4-c17d-46e4-a118-c299631006f7",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 4,
+   "username": "cap678b-c0004-d0a6b8",
+   "candidateId": "d0a6b863-1ec5-4152-bf71-a522a3e62ee8",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 5,
+   "username": "cap678b-c0005-7d700b",
+   "candidateId": "7d700b1a-e00b-4af3-a430-3fb1bbd2163a",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 6,
+   "username": "cap678b-c0006-b5a36e",
+   "candidateId": "b5a36ebe-0e0a-4dc2-af52-20b4a53374f8",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 7,
+   "username": "cap678b-c0007-be51e3",
+   "candidateId": "be51e35c-0791-432e-9ea9-16e5c48c73b8",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 8,
+   "username": "cap678b-c0008-fbd398",
+   "candidateId": "fbd39897-b527-4a90-87a3-c512947879ca",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 9,
+   "username": "cap678b-c0009-5a012a",
+   "candidateId": "5a012a78-236a-43ec-a7cf-6cd5cce46cb1",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 10,
+   "username": "cap678b-c0010-b7ff8a",
+   "candidateId": "b7ff8a49-c002-4946-94b0-02f0b2e1c1de",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 11,
+   "username": "cap678b-c0011-be2888",
+   "candidateId": "be2888a3-5016-456a-a940-5b1d54e0d211",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 12,
+   "username": "cap678b-c0012-f65192",
+   "candidateId": "f651927e-8abd-4fb6-8780-dfddb849d16f",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 13,
+   "username": "cap678b-c0013-ff7676",
+   "candidateId": "ff767647-6563-4dbd-86a5-cbce667803df",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 14,
+   "username": "cap678b-c0014-e13c2a",
+   "candidateId": "e13c2a6d-b34c-4b26-8d49-dd8d31ce2664",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 15,
+   "username": "cap678b-c0015-c4819a",
+   "candidateId": "c4819ae9-6c4e-46e8-84d2-629912879539",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 16,
+   "username": "cap678b-c0016-f13039",
+   "candidateId": "f130399e-c564-409b-9ed9-e24d8031ad80",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 17,
+   "username": "cap678b-c0017-130c2e",
+   "candidateId": "130c2e02-3862-4ab5-b331-e4d19e527a1c",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 18,
+   "username": "cap678b-c0018-7b0813",
+   "candidateId": "7b0813b3-0790-4712-8a27-702f93d75bcf",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  },
+  {
+   "idx": 19,
+   "username": "cap678b-c0019-1e4a66",
+   "candidateId": "1e4a66f5-73f3-4a12-be28-e84f41f817e2",
+   "examId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+  }
+ ],
+ "background": [
+  {
+   "idx": 0,
+   "username": "cap678a-c0000-3efbf7",
+   "candidateId": "3efbf7fd-9f5a-47f9-a35d-01ca4d795766",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 1,
+   "username": "cap678a-c0001-6c8299",
+   "candidateId": "6c829940-c981-4ba4-9eba-9b28919adb6d",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 2,
+   "username": "cap678a-c0002-4c7adb",
+   "candidateId": "4c7adb41-2b06-45a2-8344-a173f8c0dbd0",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 3,
+   "username": "cap678a-c0003-99fc28",
+   "candidateId": "99fc2812-af40-4d3b-9ab3-184a9c1ddddb",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 4,
+   "username": "cap678a-c0004-5e6523",
+   "candidateId": "5e652329-0800-4171-9969-ea40b5099a94",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 5,
+   "username": "cap678a-c0005-ef09e8",
+   "candidateId": "ef09e898-b06e-48ab-975f-417f25673b0c",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 6,
+   "username": "cap678a-c0006-749f6b",
+   "candidateId": "749f6b39-0636-4bb2-81ef-c3409d461449",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 7,
+   "username": "cap678a-c0007-1e3e05",
+   "candidateId": "1e3e05b6-a244-4bf8-a86b-6453d0d7274a",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 8,
+   "username": "cap678a-c0008-528008",
+   "candidateId": "528008b5-fbd9-4c07-8522-c9f6fac8b2ee",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 9,
+   "username": "cap678a-c0009-9a07de",
+   "candidateId": "9a07de30-466a-43ab-b13d-5a57c8f0914c",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 10,
+   "username": "cap678a-c0010-a3b098",
+   "candidateId": "a3b09810-3ed3-4d9f-a23e-578065948f73",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 11,
+   "username": "cap678a-c0011-fd2c7c",
+   "candidateId": "fd2c7c60-b322-40ab-a3ad-2f4eb279826b",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 12,
+   "username": "cap678a-c0012-324cd8",
+   "candidateId": "324cd8ea-c73d-47d5-b3d9-aa502099a1b6",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 13,
+   "username": "cap678a-c0013-e1acc0",
+   "candidateId": "e1acc090-4790-4302-bd73-fda1f0d09458",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 14,
+   "username": "cap678a-c0014-ebdad3",
+   "candidateId": "ebdad32c-5fb3-4cbe-b5e4-4b4f062918fc",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 15,
+   "username": "cap678a-c0015-f3a7a5",
+   "candidateId": "f3a7a5d5-c643-46f8-a529-2942b9b0f48e",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 16,
+   "username": "cap678a-c0016-78b654",
+   "candidateId": "78b6547e-6617-4f0f-b0e7-75d4108efb45",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 17,
+   "username": "cap678a-c0017-48fa97",
+   "candidateId": "48fa972f-6693-45a8-8967-a7363a44c384",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 18,
+   "username": "cap678a-c0018-ce4189",
+   "candidateId": "ce418964-8b55-4904-9e30-927d831d3b94",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  },
+  {
+   "idx": 19,
+   "username": "cap678a-c0019-9f206f",
+   "candidateId": "9f206f99-36e8-4166-8b72-c8a89dc8e678",
+   "examId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+  }
+ ],
+ "proctorA": {
+  "username": "cap900p1795526359196e",
+  "pollExamId": "f01495ac-ef79-4c89-a10c-3d678b2a4f08"
+ },
+ "proctorB": {
+  "username": "cap900p1795526359518s",
+  "pollExamId": "5920bce5-55af-49cb-ac19-b27fcbb1c3d8"
+ }
+}

@@ -1,0 +1,380 @@
+{"tMs":0,"rows":[]}
+{"tMs":251,"rows":[]}
+{"tMs":502,"rows":[]}
+{"tMs":752,"rows":[{"pid":4121,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.406976+08","query_start":"2026-11-24 21:20:57.406976+08","xact_age_ms":4,"query_age_ms":4,"q":"begin","blockers":[]},{"pid":4122,"state":"active","wait_event_type":"Lock","wait_event":"tuple","xact_start":"2026-11-24 21:20:57.400962+08","query_start":"2026-11-24 21:20:57.407102+08","xact_age_ms":10,"query_age_ms":4,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[4120,4123]},{"pid":4123,"state":"active","wait_event_type":"Lock","wait_event":"tuple","xact_start":"2026-11-24 21:20:57.385619+08","query_start":"2026-11-24 21:20:57.405709+08","xact_age_ms":25,"query_age_ms":5,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[4120]},{"pid":4124,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.40059+08","query_start":"2026-11-24 21:20:57.406623+08","xact_age_ms":10,"query_age_ms":4,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4108,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.404983+08","query_start":"2026-11-24 21:20:57.408286+08","xact_age_ms":6,"query_age_ms":3,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4109,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.370894+08","query_start":"2026-11-24 21:20:57.406318+08","xact_age_ms":40,"query_age_ms":4,"q":"insert into \"exam_attempts\" (\"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"st","blockers":[]},{"pid":4119,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.389732+08","query_start":"2026-11-24 21:20:57.408398+08","xact_age_ms":21,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4120,"state":"active","wait_event_type":"Lock","wait_event":"transactionid","xact_start":"2026-11-24 21:20:57.398024+08","query_start":"2026-11-24 21:20:57.405406+08","xact_age_ms":13,"query_age_ms":5,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[4109]}]}
+{"tMs":1004,"rows":[{"pid":4121,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.640858+08","query_start":"2026-11-24 21:20:57.656665+08","xact_age_ms":21,"query_age_ms":5,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]},{"pid":4123,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.624786+08","query_start":"2026-11-24 21:20:57.657051+08","xact_age_ms":37,"query_age_ms":4,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4124,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.659991+08","query_start":"2026-11-24 21:20:57.659991+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"exam_attempts\".\"id\", \"exam_attempts\".\"organization_id\", \"exam_attempts\".\"candidate_id\", \"candidate_profiles\".\"user_id\", \"candidate_profiles\".\"organization_id\", \"exam_attempts\".\"exam_id\", \"exam","blockers":[]},{"pid":4125,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.641048+08","query_start":"2026-11-24 21:20:57.659948+08","xact_age_ms":20,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4118,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.64095+08","query_start":"2026-11-24 21:20:57.657084+08","xact_age_ms":21,"query_age_ms":4,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]},{"pid":4119,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.659876+08","query_start":"2026-11-24 21:20:57.659876+08","xact_age_ms":2,"query_age_ms":2,"q":"select \"exam_attempts\".\"id\", \"exam_attempts\".\"organization_id\", \"exam_attempts\".\"candidate_id\", \"candidate_profiles\".\"user_id\", \"candidate_profiles\".\"organization_id\", \"exam_attempts\".\"exam_id\", \"exam","blockers":[]},{"pid":4120,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:57.624786+08","query_start":"2026-11-24 21:20:57.659876+08","xact_age_ms":37,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]}]}
+{"tMs":1254,"rows":[{"pid":4121,"state":"active","wait_event_type":"Lock","wait_event":"transactionid","xact_start":"2026-11-24 21:20:57.889258+08","query_start":"2026-11-24 21:20:57.898419+08","xact_age_ms":24,"query_age_ms":15,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[4123]},{"pid":4123,"state":"active","wait_event_type":"IO","wait_event":"WalSync","xact_start":"2026-11-24 21:20:57.727721+08","query_start":"2026-11-24 21:20:57.911431+08","xact_age_ms":186,"query_age_ms":2,"q":"commit","blockers":[]},{"pid":4108,"state":"active","wait_event_type":"Lock","wait_event":"tuple","xact_start":"2026-11-24 21:20:57.885482+08","query_start":"2026-11-24 21:20:57.898612+08","xact_age_ms":28,"query_age_ms":15,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[4121]},{"pid":4109,"state":"active","wait_event_type":"Lock","wait_event":"tuple","xact_start":"2026-11-24 21:20:57.888989+08","query_start":"2026-11-24 21:20:57.899102+08","xact_age_ms":24,"query_age_ms":14,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[4108]},{"pid":4119,"state":"active","wait_event_type":"Lock","wait_event":"tuple","xact_start":"2026-11-24 21:20:57.900523+08","query_start":"2026-11-24 21:20:57.912155+08","xact_age_ms":13,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[4108,4109]}]}
+{"tMs":1506,"rows":[{"pid":4122,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.162206+08","query_start":"2026-11-24 21:20:58.162206+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]},{"pid":4123,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.133243+08","query_start":"2026-11-24 21:20:58.162336+08","xact_age_ms":30,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4124,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.162693+08","query_start":"2026-11-24 21:20:58.162693+08","xact_age_ms":0,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]},{"pid":4125,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.162232+08","query_start":"2026-11-24 21:20:58.162232+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]},{"pid":4108,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:20:58.162954+08","query_start":"2026-11-24 21:20:58.162954+08","xact_age_ms":0,"query_age_ms":0,"q":"select \"exam_attempts\".\"id\", \"exam_attempts\".\"organization_id\", \"exam_attempts\".\"candidate_id\", \"candidate_profiles\".\"user_id\", \"candidate_profiles\".\"organization_id\", \"exam_attempts\".\"exam_id\", \"exam","blockers":[]},{"pid":4109,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.154304+08","query_start":"2026-11-24 21:20:58.162269+08","xact_age_ms":9,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4118,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.158834+08","query_start":"2026-11-24 21:20:58.162206+08","xact_age_ms":4,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"fields\", \"created_at\", \"updated_at\" from \"candidate_profiles\" where (\"candidate_profiles\".\"organization_id\" = $1 and \"candidate_profiles\".\"user_id\" = $2)","blockers":[]},{"pid":4119,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.151969+08","query_start":"2026-11-24 21:20:58.162352+08","xact_age_ms":11,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4120,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.149558+08","query_start":"2026-11-24 21:20:58.162194+08","xact_age_ms":14,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":1757,"rows":[{"pid":4118,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.395952+08","query_start":"2026-11-24 21:20:58.41449+08","xact_age_ms":20,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]}]}
+{"tMs":2008,"rows":[{"pid":4121,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.631078+08","query_start":"2026-11-24 21:20:58.650733+08","xact_age_ms":34,"query_age_ms":15,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4124,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.651869+08","query_start":"2026-11-24 21:20:58.663017+08","xact_age_ms":14,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]},{"pid":4125,"state":"active","wait_event_type":"IO","wait_event":"WalSync","xact_start":"2026-11-24 21:20:58.610953+08","query_start":"2026-11-24 21:20:58.665106+08","xact_age_ms":54,"query_age_ms":0,"q":"commit","blockers":[]},{"pid":4108,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.662028+08","query_start":"2026-11-24 21:20:58.663993+08","xact_age_ms":3,"query_age_ms":1,"q":"set transaction isolation level repeatable read","blockers":[]},{"pid":4118,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.662593+08","query_start":"2026-11-24 21:20:58.665121+08","xact_age_ms":3,"query_age_ms":0,"q":"set transaction isolation level repeatable read","blockers":[]},{"pid":4119,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.632223+08","query_start":"2026-11-24 21:20:58.665063+08","xact_age_ms":33,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4120,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:20:58.644839+08","query_start":"2026-11-24 21:20:58.665266+08","xact_age_ms":21,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]}]}
+{"tMs":2260,"rows":[{"pid":4124,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.890178+08","query_start":"2026-11-24 21:20:58.914057+08","xact_age_ms":28,"query_age_ms":4,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4108,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.913109+08","query_start":"2026-11-24 21:20:58.913109+08","xact_age_ms":5,"query_age_ms":5,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]},{"pid":4109,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.897926+08","query_start":"2026-11-24 21:20:58.915905+08","xact_age_ms":20,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]},{"pid":4118,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.90676+08","query_start":"2026-11-24 21:20:58.915103+08","xact_age_ms":11,"query_age_ms":3,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4120,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:58.847903+08","query_start":"2026-11-24 21:20:58.913781+08","xact_age_ms":70,"query_age_ms":4,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]}]}
+{"tMs":2510,"rows":[{"pid":4123,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:59.165358+08","query_start":"2026-11-24 21:20:59.165358+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]},{"pid":4108,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:59.165379+08","query_start":"2026-11-24 21:20:59.165379+08","xact_age_ms":1,"query_age_ms":1,"q":"begin","blockers":[]},{"pid":4109,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:20:59.125402+08","query_start":"2026-11-24 21:20:59.165462+08","xact_age_ms":41,"query_age_ms":1,"q":"insert into \"exam_attempts\" (\"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"st","blockers":[]},{"pid":4118,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:20:59.164431+08","query_start":"2026-11-24 21:20:59.164431+08","xact_age_ms":2,"query_age_ms":2,"q":"select \"exam_attempts\".\"id\", \"exam_attempts\".\"organization_id\", \"exam_attempts\".\"candidate_id\", \"candidate_profiles\".\"user_id\", \"candidate_profiles\".\"organization_id\", \"exam_attempts\".\"exam_id\", \"exam","blockers":[]},{"pid":4119,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:20:59.157917+08","query_start":"2026-11-24 21:20:59.166443+08","xact_age_ms":9,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]}]}
+{"tMs":2761,"rows":[]}
+{"tMs":3011,"rows":[]}
+{"tMs":3262,"rows":[]}
+{"tMs":3514,"rows":[]}
+{"tMs":3765,"rows":[]}
+{"tMs":4016,"rows":[]}
+{"tMs":4267,"rows":[{"pid":4118,"state":"idle in transaction","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:00.922379+08","query_start":"2026-11-24 21:21:00.922904+08","xact_age_ms":1,"query_age_ms":1,"q":"set transaction isolation level repeatable read","blockers":[]}]}
+{"tMs":4518,"rows":[]}
+{"tMs":4769,"rows":[]}
+{"tMs":5019,"rows":[]}
+{"tMs":5270,"rows":[]}
+{"tMs":5521,"rows":[]}
+{"tMs":5773,"rows":[]}
+{"tMs":6024,"rows":[]}
+{"tMs":6275,"rows":[]}
+{"tMs":6527,"rows":[]}
+{"tMs":6777,"rows":[]}
+{"tMs":7028,"rows":[]}
+{"tMs":7279,"rows":[]}
+{"tMs":7531,"rows":[]}
+{"tMs":7782,"rows":[]}
+{"tMs":8033,"rows":[]}
+{"tMs":8285,"rows":[]}
+{"tMs":8536,"rows":[]}
+{"tMs":8787,"rows":[]}
+{"tMs":9038,"rows":[]}
+{"tMs":9290,"rows":[]}
+{"tMs":9541,"rows":[]}
+{"tMs":9792,"rows":[]}
+{"tMs":10043,"rows":[]}
+{"tMs":10295,"rows":[]}
+{"tMs":10546,"rows":[]}
+{"tMs":10797,"rows":[]}
+{"tMs":11049,"rows":[]}
+{"tMs":11298,"rows":[]}
+{"tMs":11549,"rows":[{"pid":4121,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:08.204725+08","query_start":"2026-11-24 21:21:08.204725+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]}]}
+{"tMs":11800,"rows":[]}
+{"tMs":12051,"rows":[]}
+{"tMs":12303,"rows":[]}
+{"tMs":12555,"rows":[]}
+{"tMs":12805,"rows":[]}
+{"tMs":13057,"rows":[]}
+{"tMs":13308,"rows":[]}
+{"tMs":13559,"rows":[]}
+{"tMs":13810,"rows":[]}
+{"tMs":14061,"rows":[]}
+{"tMs":14312,"rows":[]}
+{"tMs":14563,"rows":[]}
+{"tMs":14814,"rows":[]}
+{"tMs":15064,"rows":[]}
+{"tMs":15316,"rows":[]}
+{"tMs":15567,"rows":[]}
+{"tMs":15816,"rows":[]}
+{"tMs":16068,"rows":[]}
+{"tMs":16317,"rows":[{"pid":4124,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:12.973267+08","query_start":"2026-11-24 21:21:12.973267+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]}]}
+{"tMs":16568,"rows":[]}
+{"tMs":16820,"rows":[{"pid":4119,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:13.476956+08","query_start":"2026-11-24 21:21:13.476956+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]}]}
+{"tMs":17071,"rows":[]}
+{"tMs":17322,"rows":[{"pid":4121,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:13.978924+08","query_start":"2026-11-24 21:21:13.978924+08","xact_age_ms":0,"query_age_ms":0,"q":"begin","blockers":[]},{"pid":4122,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:13.962689+08","query_start":"2026-11-24 21:21:13.978529+08","xact_age_ms":16,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4118,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:13.976022+08","query_start":"2026-11-24 21:21:13.978046+08","xact_age_ms":3,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"fields\", \"created_at\", \"updated_at\" from \"candidate_profiles\" where (\"candidate_profiles\".\"organization_id\" = $1 and \"candidate_profiles\".\"user_id\" = $2)","blockers":[]}]}
+{"tMs":17573,"rows":[]}
+{"tMs":17825,"rows":[]}
+{"tMs":18075,"rows":[]}
+{"tMs":18326,"rows":[]}
+{"tMs":18577,"rows":[]}
+{"tMs":18828,"rows":[]}
+{"tMs":19079,"rows":[]}
+{"tMs":19331,"rows":[]}
+{"tMs":19582,"rows":[]}
+{"tMs":19833,"rows":[]}
+{"tMs":20084,"rows":[]}
+{"tMs":20336,"rows":[]}
+{"tMs":20586,"rows":[]}
+{"tMs":20838,"rows":[]}
+{"tMs":21088,"rows":[]}
+{"tMs":21340,"rows":[]}
+{"tMs":21591,"rows":[]}
+{"tMs":21842,"rows":[{"pid":4118,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:18.498141+08","query_start":"2026-11-24 21:21:18.499035+08","xact_age_ms":1,"query_age_ms":0,"q":"select \"exam_attempts\".\"id\", \"exam_attempts\".\"organization_id\", \"exam_attempts\".\"candidate_id\", \"candidate_profiles\".\"user_id\", \"candidate_profiles\".\"organization_id\", \"exam_attempts\".\"exam_id\", \"exam","blockers":[]}]}
+{"tMs":22093,"rows":[]}
+{"tMs":22344,"rows":[]}
+{"tMs":22595,"rows":[]}
+{"tMs":22846,"rows":[]}
+{"tMs":23097,"rows":[]}
+{"tMs":23348,"rows":[]}
+{"tMs":23599,"rows":[]}
+{"tMs":23850,"rows":[{"pid":4124,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:20.492789+08","query_start":"2026-11-24 21:21:20.506746+08","xact_age_ms":14,"query_age_ms":0,"q":"select \"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\" from \"exam_answer_save_receipts\" where (\"exam_answer_save_receip","blockers":[]}]}
+{"tMs":24102,"rows":[]}
+{"tMs":24351,"rows":[]}
+{"tMs":24603,"rows":[]}
+{"tMs":24854,"rows":[]}
+{"tMs":25105,"rows":[]}
+{"tMs":25356,"rows":[]}
+{"tMs":25607,"rows":[]}
+{"tMs":25858,"rows":[]}
+{"tMs":26110,"rows":[]}
+{"tMs":26360,"rows":[]}
+{"tMs":26611,"rows":[]}
+{"tMs":26862,"rows":[]}
+{"tMs":27113,"rows":[]}
+{"tMs":27364,"rows":[]}
+{"tMs":27616,"rows":[]}
+{"tMs":27867,"rows":[]}
+{"tMs":28118,"rows":[]}
+{"tMs":28369,"rows":[]}
+{"tMs":28620,"rows":[]}
+{"tMs":28871,"rows":[]}
+{"tMs":29122,"rows":[]}
+{"tMs":29374,"rows":[]}
+{"tMs":29625,"rows":[{"pid":4109,"state":"active","wait_event_type":"IO","wait_event":"WalSync","xact_start":"2026-11-24 21:21:26.26287+08","query_start":"2026-11-24 21:21:26.281574+08","xact_age_ms":19,"query_age_ms":0,"q":"commit","blockers":[]}]}
+{"tMs":29876,"rows":[]}
+{"tMs":30128,"rows":[]}
+{"tMs":30379,"rows":[]}
+{"tMs":30630,"rows":[]}
+{"tMs":30882,"rows":[]}
+{"tMs":31133,"rows":[]}
+{"tMs":31384,"rows":[]}
+{"tMs":31636,"rows":[]}
+{"tMs":31887,"rows":[]}
+{"tMs":32138,"rows":[]}
+{"tMs":32388,"rows":[]}
+{"tMs":32639,"rows":[{"pid":4108,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:29.280095+08","query_start":"2026-11-24 21:21:29.295886+08","xact_age_ms":16,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":32890,"rows":[{"pid":4124,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:29.546863+08","query_start":"2026-11-24 21:21:29.546863+08","xact_age_ms":0,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]}]}
+{"tMs":33142,"rows":[]}
+{"tMs":33393,"rows":[]}
+{"tMs":33644,"rows":[{"pid":4109,"state":"idle in transaction","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:30.288276+08","query_start":"2026-11-24 21:21:30.29987+08","xact_age_ms":12,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":33895,"rows":[]}
+{"tMs":34146,"rows":[]}
+{"tMs":34397,"rows":[]}
+{"tMs":34648,"rows":[]}
+{"tMs":34900,"rows":[]}
+{"tMs":35151,"rows":[]}
+{"tMs":35402,"rows":[{"pid":4118,"state":"active","wait_event_type":"IO","wait_event":"WalSync","xact_start":"2026-11-24 21:21:32.057306+08","query_start":"2026-11-24 21:21:32.057943+08","xact_age_ms":2,"query_age_ms":1,"q":"update \"exam_attempts\" set \"last_activity_at\" = greatest(\"exam_attempts\".\"last_activity_at\", $1::timestamptz), \"updated_at\" = now() where (\"exam_attempts\".\"organization_id\" = $2 and \"exam_attempts\".\"i","blockers":[]}]}
+{"tMs":35653,"rows":[]}
+{"tMs":35905,"rows":[]}
+{"tMs":36156,"rows":[]}
+{"tMs":36407,"rows":[]}
+{"tMs":36658,"rows":[]}
+{"tMs":36910,"rows":[]}
+{"tMs":37161,"rows":[]}
+{"tMs":37412,"rows":[]}
+{"tMs":37663,"rows":[]}
+{"tMs":37914,"rows":[]}
+{"tMs":38165,"rows":[]}
+{"tMs":38416,"rows":[]}
+{"tMs":38668,"rows":[]}
+{"tMs":38918,"rows":[]}
+{"tMs":39168,"rows":[]}
+{"tMs":39420,"rows":[]}
+{"tMs":39671,"rows":[{"pid":4109,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:36.304234+08","query_start":"2026-11-24 21:21:36.327398+08","xact_age_ms":25,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":39922,"rows":[]}
+{"tMs":40173,"rows":[]}
+{"tMs":40424,"rows":[]}
+{"tMs":40674,"rows":[]}
+{"tMs":40925,"rows":[{"pid":4125,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:37.577316+08","query_start":"2026-11-24 21:21:37.581861+08","xact_age_ms":5,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":41177,"rows":[]}
+{"tMs":41428,"rows":[]}
+{"tMs":41678,"rows":[]}
+{"tMs":41930,"rows":[]}
+{"tMs":42181,"rows":[]}
+{"tMs":42432,"rows":[]}
+{"tMs":42683,"rows":[]}
+{"tMs":42934,"rows":[{"pid":4118,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:39.583488+08","query_start":"2026-11-24 21:21:39.591014+08","xact_age_ms":8,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":43186,"rows":[]}
+{"tMs":43436,"rows":[]}
+{"tMs":43686,"rows":[]}
+{"tMs":43938,"rows":[]}
+{"tMs":44189,"rows":[]}
+{"tMs":44440,"rows":[]}
+{"tMs":44691,"rows":[{"pid":4120,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:41.341014+08","query_start":"2026-11-24 21:21:41.348084+08","xact_age_ms":7,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":44942,"rows":[]}
+{"tMs":45194,"rows":[]}
+{"tMs":45445,"rows":[]}
+{"tMs":45696,"rows":[]}
+{"tMs":45947,"rows":[]}
+{"tMs":46198,"rows":[]}
+{"tMs":46449,"rows":[]}
+{"tMs":46700,"rows":[]}
+{"tMs":46951,"rows":[]}
+{"tMs":47202,"rows":[]}
+{"tMs":47453,"rows":[{"pid":4122,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:44.095554+08","query_start":"2026-11-24 21:21:44.109301+08","xact_age_ms":14,"query_age_ms":0,"q":"insert into \"exam_answer_save_receipts\" (\"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\") values ($1, $2, $3, $4, $5, $","blockers":[]}]}
+{"tMs":47704,"rows":[]}
+{"tMs":47955,"rows":[]}
+{"tMs":48206,"rows":[]}
+{"tMs":48457,"rows":[]}
+{"tMs":48707,"rows":[{"pid":4123,"state":"active","wait_event_type":"IO","wait_event":"WalSync","xact_start":"2026-11-24 21:21:45.363226+08","query_start":"2026-11-24 21:21:45.363807+08","xact_age_ms":1,"query_age_ms":0,"q":"update \"exam_attempts\" set \"last_activity_at\" = greatest(\"exam_attempts\".\"last_activity_at\", $1::timestamptz), \"updated_at\" = now() where (\"exam_attempts\".\"organization_id\" = $2 and \"exam_attempts\".\"i","blockers":[]}]}
+{"tMs":48958,"rows":[]}
+{"tMs":49209,"rows":[]}
+{"tMs":49460,"rows":[]}
+{"tMs":49712,"rows":[]}
+{"tMs":49963,"rows":[]}
+{"tMs":50215,"rows":[]}
+{"tMs":50466,"rows":[]}
+{"tMs":50717,"rows":[]}
+{"tMs":50968,"rows":[]}
+{"tMs":51218,"rows":[]}
+{"tMs":51469,"rows":[]}
+{"tMs":51720,"rows":[]}
+{"tMs":51970,"rows":[]}
+{"tMs":52221,"rows":[]}
+{"tMs":52472,"rows":[{"pid":4123,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:49.128474+08","query_start":"2026-11-24 21:21:49.128474+08","xact_age_ms":1,"query_age_ms":1,"q":"begin","blockers":[]}]}
+{"tMs":52723,"rows":[{"pid":4120,"state":"idle in transaction","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:21:49.367534+08","query_start":"2026-11-24 21:21:49.379529+08","xact_age_ms":13,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":52974,"rows":[]}
+{"tMs":53226,"rows":[]}
+{"tMs":53477,"rows":[]}
+{"tMs":53728,"rows":[]}
+{"tMs":53979,"rows":[]}
+{"tMs":54230,"rows":[]}
+{"tMs":54481,"rows":[]}
+{"tMs":54731,"rows":[]}
+{"tMs":54983,"rows":[]}
+{"tMs":55234,"rows":[]}
+{"tMs":55485,"rows":[{"pid":4123,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:52.119365+08","query_start":"2026-11-24 21:21:52.141767+08","xact_age_ms":23,"query_age_ms":0,"q":"insert into \"exam_answer_save_receipts\" (\"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\") values ($1, $2, $3, $4, $5, $","blockers":[]}]}
+{"tMs":55736,"rows":[]}
+{"tMs":55987,"rows":[]}
+{"tMs":56239,"rows":[]}
+{"tMs":56490,"rows":[]}
+{"tMs":56739,"rows":[]}
+{"tMs":56990,"rows":[]}
+{"tMs":57241,"rows":[]}
+{"tMs":57492,"rows":[]}
+{"tMs":57744,"rows":[]}
+{"tMs":57995,"rows":[]}
+{"tMs":58246,"rows":[]}
+{"tMs":58497,"rows":[]}
+{"tMs":58747,"rows":[]}
+{"tMs":58999,"rows":[]}
+{"tMs":59250,"rows":[]}
+{"tMs":59501,"rows":[]}
+{"tMs":59751,"rows":[]}
+{"tMs":60002,"rows":[]}
+{"tMs":60253,"rows":[]}
+{"tMs":60505,"rows":[]}
+{"tMs":60756,"rows":[]}
+{"tMs":61007,"rows":[]}
+{"tMs":61258,"rows":[]}
+{"tMs":61509,"rows":[]}
+{"tMs":61760,"rows":[]}
+{"tMs":62011,"rows":[]}
+{"tMs":62263,"rows":[]}
+{"tMs":62514,"rows":[]}
+{"tMs":62764,"rows":[{"pid":4123,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:21:59.401945+08","query_start":"2026-11-24 21:21:59.420562+08","xact_age_ms":19,"query_age_ms":0,"q":"insert into \"exam_answer_save_receipts\" (\"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\") values ($1, $2, $3, $4, $5, $","blockers":[]}]}
+{"tMs":63015,"rows":[]}
+{"tMs":63266,"rows":[]}
+{"tMs":63518,"rows":[]}
+{"tMs":63769,"rows":[]}
+{"tMs":64020,"rows":[{"pid":4118,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:00.668417+08","query_start":"2026-11-24 21:22:00.676879+08","xact_age_ms":9,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":64270,"rows":[]}
+{"tMs":64521,"rows":[]}
+{"tMs":64772,"rows":[]}
+{"tMs":65023,"rows":[]}
+{"tMs":65274,"rows":[{"pid":4118,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:01.930323+08","query_start":"2026-11-24 21:22:01.930323+08","xact_age_ms":0,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"username\", \"password_hash\", \"name\", \"role\", \"is_active\", \"email\", \"auth_epoch\", \"created_at\", \"updated_at\" from \"users\" where (\"users\".\"organization_id\" = $1 and \"user","blockers":[]}]}
+{"tMs":65525,"rows":[]}
+{"tMs":65776,"rows":[]}
+{"tMs":66028,"rows":[]}
+{"tMs":66279,"rows":[]}
+{"tMs":66529,"rows":[]}
+{"tMs":66780,"rows":[]}
+{"tMs":67032,"rows":[]}
+{"tMs":67283,"rows":[]}
+{"tMs":67534,"rows":[]}
+{"tMs":67784,"rows":[]}
+{"tMs":68036,"rows":[]}
+{"tMs":68287,"rows":[]}
+{"tMs":68538,"rows":[{"pid":4108,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:05.192921+08","query_start":"2026-11-24 21:22:05.194622+08","xact_age_ms":2,"query_age_ms":0,"q":"set transaction isolation level repeatable read","blockers":[]},{"pid":4119,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:05.185747+08","query_start":"2026-11-24 21:22:05.193884+08","xact_age_ms":9,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":68789,"rows":[]}
+{"tMs":69040,"rows":[{"pid":4124,"state":"active","wait_event_type":"IO","wait_event":"WalSync","xact_start":"2026-11-24 21:22:05.66945+08","query_start":"2026-11-24 21:22:05.69686+08","xact_age_ms":29,"query_age_ms":1,"q":"commit","blockers":[]}]}
+{"tMs":69292,"rows":[]}
+{"tMs":69543,"rows":[]}
+{"tMs":69793,"rows":[{"pid":4118,"state":"active","wait_event_type":"IO","wait_event":"WalSync","xact_start":"2026-11-24 21:22:06.448801+08","query_start":"2026-11-24 21:22:06.449445+08","xact_age_ms":1,"query_age_ms":1,"q":"update \"exam_attempts\" set \"last_activity_at\" = greatest(\"exam_attempts\".\"last_activity_at\", $1::timestamptz), \"updated_at\" = now() where (\"exam_attempts\".\"organization_id\" = $2 and \"exam_attempts\".\"i","blockers":[]}]}
+{"tMs":70045,"rows":[]}
+{"tMs":70296,"rows":[]}
+{"tMs":70547,"rows":[]}
+{"tMs":70798,"rows":[]}
+{"tMs":71049,"rows":[]}
+{"tMs":71300,"rows":[{"pid":4120,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:07.95102+08","query_start":"2026-11-24 21:22:07.956281+08","xact_age_ms":6,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]}]}
+{"tMs":71550,"rows":[]}
+{"tMs":71802,"rows":[]}
+{"tMs":72053,"rows":[]}
+{"tMs":72304,"rows":[]}
+{"tMs":72554,"rows":[{"pid":4118,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:09.194239+08","query_start":"2026-11-24 21:22:09.210308+08","xact_age_ms":16,"query_age_ms":0,"q":"insert into \"exam_answer_save_receipts\" (\"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\") values ($1, $2, $3, $4, $5, $","blockers":[]}]}
+{"tMs":72805,"rows":[]}
+{"tMs":73056,"rows":[]}
+{"tMs":73308,"rows":[{"pid":4125,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:09.950227+08","query_start":"2026-11-24 21:22:09.964029+08","xact_age_ms":14,"query_age_ms":0,"q":"select \"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\" from \"exam_answer_save_receipts\" where (\"exam_answer_save_receip","blockers":[]}]}
+{"tMs":73559,"rows":[]}
+{"tMs":73810,"rows":[]}
+{"tMs":74061,"rows":[]}
+{"tMs":74312,"rows":[]}
+{"tMs":74563,"rows":[]}
+{"tMs":74815,"rows":[]}
+{"tMs":75065,"rows":[]}
+{"tMs":75317,"rows":[]}
+{"tMs":75568,"rows":[]}
+{"tMs":75819,"rows":[{"pid":4109,"state":"active","wait_event_type":null,"wait_event":null,"xact_start":"2026-11-24 21:22:12.462154+08","query_start":"2026-11-24 21:22:12.476768+08","xact_age_ms":15,"query_age_ms":0,"q":"update \"exam_attempts\" set \"answers\" = $1, \"last_activity_at\" = $2, \"updated_at\" = $3 where (\"exam_attempts\".\"organization_id\" = $4 and \"exam_attempts\".\"id\" = $5)","blockers":[]}]}
+{"tMs":76070,"rows":[]}
+{"tMs":76321,"rows":[]}
+{"tMs":76573,"rows":[]}
+{"tMs":76824,"rows":[]}
+{"tMs":77075,"rows":[]}
+{"tMs":77326,"rows":[]}
+{"tMs":77577,"rows":[]}
+{"tMs":77827,"rows":[{"pid":4121,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.471942+08","query_start":"2026-11-24 21:22:14.482616+08","xact_age_ms":12,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4122,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.48215+08","query_start":"2026-11-24 21:22:14.48215+08","xact_age_ms":2,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"user_id\", \"fields\", \"created_at\", \"updated_at\" from \"candidate_profiles\" where (\"candidate_profiles\".\"organization_id\" = $1 and \"candidate_profiles\".\"user_id\" = $2)","blockers":[]},{"pid":4123,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.472861+08","query_start":"2026-11-24 21:22:14.482735+08","xact_age_ms":11,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]},{"pid":4124,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.470191+08","query_start":"2026-11-24 21:22:14.482745+08","xact_age_ms":14,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4125,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.480493+08","query_start":"2026-11-24 21:22:14.482423+08","xact_age_ms":4,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4108,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.482789+08","query_start":"2026-11-24 21:22:14.482789+08","xact_age_ms":1,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"user_id\", \"fields\", \"created_at\", \"updated_at\" from \"candidate_profiles\" where (\"candidate_profiles\".\"organization_id\" = $1 and \"candidate_profiles\".\"user_id\" = $2)","blockers":[]},{"pid":4109,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.471338+08","query_start":"2026-11-24 21:22:14.482966+08","xact_age_ms":13,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"enrollment_id\", \"candidate_id\", \"attempt_no\", \"status\", \"question_snapshot\", \"answers\", \"grading_result\", \"total_score\", \"passed\", \"started_at\", \"deadline_a","blockers":[]},{"pid":4118,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.474076+08","query_start":"2026-11-24 21:22:14.482914+08","xact_age_ms":10,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]},{"pid":4119,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.482164+08","query_start":"2026-11-24 21:22:14.482164+08","xact_age_ms":2,"query_age_ms":2,"q":"select \"exam_attempts\".\"id\", \"exam_attempts\".\"organization_id\", \"exam_attempts\".\"candidate_id\", \"candidate_profiles\".\"user_id\", \"candidate_profiles\".\"organization_id\", \"exam_attempts\".\"exam_id\", \"exam","blockers":[]},{"pid":4120,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:14.479073+08","query_start":"2026-11-24 21:22:14.482617+08","xact_age_ms":5,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"exam_id\", \"candidate_id\", \"status\", \"attempt_count\", \"final_score\", \"final_passed\", \"final_attempt_id\", \"created_at\", \"updated_at\" from \"exam_enrollments\" where (\"exam","blockers":[]}]}
+{"tMs":78077,"rows":[]}
+{"tMs":78328,"rows":[]}
+{"tMs":78579,"rows":[]}
+{"tMs":78830,"rows":[]}
+{"tMs":79082,"rows":[]}
+{"tMs":79333,"rows":[]}
+{"tMs":79583,"rows":[]}
+{"tMs":79835,"rows":[]}
+{"tMs":80086,"rows":[]}
+{"tMs":80338,"rows":[]}
+{"tMs":80588,"rows":[{"pid":4109,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:17.244412+08","query_start":"2026-11-24 21:22:17.2451+08","xact_age_ms":1,"query_age_ms":0,"q":"set transaction isolation level repeatable read","blockers":[]}]}
+{"tMs":80840,"rows":[]}
+{"tMs":81089,"rows":[]}
+{"tMs":81341,"rows":[]}
+{"tMs":81592,"rows":[]}
+{"tMs":81843,"rows":[]}
+{"tMs":82095,"rows":[]}
+{"tMs":82346,"rows":[]}
+{"tMs":82597,"rows":[]}
+{"tMs":82848,"rows":[]}
+{"tMs":83099,"rows":[]}
+{"tMs":83351,"rows":[]}
+{"tMs":83603,"rows":[]}
+{"tMs":83854,"rows":[]}
+{"tMs":84106,"rows":[]}
+{"tMs":84357,"rows":[{"pid":4124,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:21.000735+08","query_start":"2026-11-24 21:22:21.013213+08","xact_age_ms":13,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]}]}
+{"tMs":84608,"rows":[]}
+{"tMs":84859,"rows":[]}
+{"tMs":85110,"rows":[]}
+{"tMs":85362,"rows":[]}
+{"tMs":85613,"rows":[]}
+{"tMs":85864,"rows":[]}
+{"tMs":86115,"rows":[]}
+{"tMs":86366,"rows":[]}
+{"tMs":86617,"rows":[]}
+{"tMs":86868,"rows":[]}
+{"tMs":87118,"rows":[]}
+{"tMs":87370,"rows":[]}
+{"tMs":87621,"rows":[]}
+{"tMs":87872,"rows":[]}
+{"tMs":88124,"rows":[]}
+{"tMs":88376,"rows":[]}
+{"tMs":88627,"rows":[]}
+{"tMs":88878,"rows":[]}
+{"tMs":89128,"rows":[]}
+{"tMs":89379,"rows":[]}
+{"tMs":89631,"rows":[]}
+{"tMs":89882,"rows":[]}
+{"tMs":90133,"rows":[]}
+{"tMs":90383,"rows":[]}
+{"tMs":90634,"rows":[{"pid":4122,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:27.278798+08","query_start":"2026-11-24 21:22:27.289056+08","xact_age_ms":12,"query_age_ms":2,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]}]}
+{"tMs":90885,"rows":[]}
+{"tMs":91137,"rows":[]}
+{"tMs":91387,"rows":[{"pid":4109,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:28.032529+08","query_start":"2026-11-24 21:22:28.043573+08","xact_age_ms":12,"query_age_ms":1,"q":"select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se","blockers":[]}]}
+{"tMs":91638,"rows":[]}
+{"tMs":91889,"rows":[]}
+{"tMs":92140,"rows":[]}
+{"tMs":92391,"rows":[]}
+{"tMs":92643,"rows":[]}
+{"tMs":92894,"rows":[]}
+{"tMs":93145,"rows":[]}
+{"tMs":93397,"rows":[]}
+{"tMs":93648,"rows":[]}
+{"tMs":93898,"rows":[]}
+{"tMs":94149,"rows":[]}
+{"tMs":94399,"rows":[]}
+{"tMs":94650,"rows":[{"pid":4109,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:31.28717+08","query_start":"2026-11-24 21:22:31.305758+08","xact_age_ms":19,"query_age_ms":1,"q":"select \"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\" from \"exam_answer_save_receipts\" where (\"exam_answer_save_receip","blockers":[]},{"pid":4118,"state":"active","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:31.306255+08","query_start":"2026-11-24 21:22:31.306255+08","xact_age_ms":0,"query_age_ms":0,"q":"select \"id\", \"organization_id\", \"user_id\", \"role\", \"is_primary\", \"is_active\", \"created_at\", \"updated_at\" from \"user_role_assignments\" where (\"user_role_assignments\".\"organization_id\" = $1 and \"user_ro","blockers":[]}]}
+{"tMs":94901,"rows":[{"pid":4125,"state":"idle in transaction","wait_event_type":"Client","wait_event":"ClientRead","xact_start":"2026-11-24 21:22:31.544184+08","query_start":"2026-11-24 21:22:31.557407+08","xact_age_ms":14,"query_age_ms":1,"q":"select \"organization_id\", \"attempt_id\", \"question_id\", \"client_seq\", \"answer_identity\", \"legacy_answer\", \"accepted_version\", \"saved_at\" from \"exam_answer_save_receipts\" where (\"exam_answer_save_receip","blockers":[]}]}
+{"tMs":95153,"rows":[]}

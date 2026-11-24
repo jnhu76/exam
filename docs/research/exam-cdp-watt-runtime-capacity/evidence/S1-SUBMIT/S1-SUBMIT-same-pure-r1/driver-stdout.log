@@ -1,0 +1,4 @@
+[s1] S1-SUBMIT-same-pure-r1: arm=same mode=pure n=200 bg=0 → /tmp/run/S1-SUBMIT-same-pure-r1
+[s1] prep done in 10292ms: ok=200/200 failures=0
+[s1] T0 in 40000ms (epoch 2026-11-24T13:25:55.409Z)
+[s1] done: submits ok=200/200 dropped=0 p99=2145ms lagP99=18ms cpuMax=11%(1core)

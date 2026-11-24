@@ -1,0 +1,32 @@
+{
+  "runId": "S1-PILOT-678-same-pure-S20",
+  "arm": "same",
+  "mode": "pure",
+  "submitters": {
+    "total": 20,
+    "byStatus": {
+      "graded": 20
+    },
+    "terminalOk": 20,
+    "mismatches": [],
+    "mismatchCount": 0,
+    "confirmedReceipts": 40,
+    "confirmedAnswersPerCandidate": "2 (save:1 true + save:2 false)",
+    "submittedAtFirst": "2026-11-24 21:20:08.846+08",
+    "submittedAtLast": "2026-11-24 21:20:08.945+08",
+    "perExam": {
+      "f01495ac-ef79-4c89-a10c-3d678b2a4f08": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:20:08.846+08",
+        "lastSubmittedAt": "2026-11-24 21:20:08.945+08"
+      }
+    }
+  },
+  "background": null,
+  "invariants": {
+    "duplicateActiveAttempts": 0,
+    "duplicateTerminalTransitions": 0
+  },
+  "perSubmitter": []
+}

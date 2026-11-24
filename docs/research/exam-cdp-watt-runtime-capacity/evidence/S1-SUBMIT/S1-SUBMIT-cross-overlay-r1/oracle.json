@@ -1,0 +1,93 @@
+{
+  "runId": "S1-SUBMIT-cross-overlay-r1",
+  "arm": "cross",
+  "mode": "overlay",
+  "submitters": {
+    "total": 200,
+    "byStatus": {
+      "graded": 200
+    },
+    "terminalOk": 200,
+    "mismatches": [],
+    "mismatchCount": 0,
+    "confirmedReceipts": 400,
+    "confirmedAnswersPerCandidate": "2 (save:1 true + save:2 false)",
+    "submittedAtFirst": "2026-11-24 21:31:27.685+08",
+    "submittedAtLast": "2026-11-24 21:31:28.34+08",
+    "perExam": {
+      "8c8449c0-1d7d-4f16-9a79-73a78fb732db": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.686+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.34+08"
+      },
+      "bc3ca860-5b15-4a75-9db8-bdfab0f467a0": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.686+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.336+08"
+      },
+      "5752bf18-4a37-44a0-88a5-f2bb4191ecf0": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.702+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.337+08"
+      },
+      "d06e515e-962d-4c75-b6b4-2ae384d30bac": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.719+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.339+08"
+      },
+      "1845a35a-6583-4cc7-b212-0e721bc0fd88": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.685+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.336+08"
+      },
+      "de0ec0b3-3b89-477d-886a-7722d214a113": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.95+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.338+08"
+      },
+      "3264be34-5c17-4468-9880-0f1bdf74eb7a": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.85+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.337+08"
+      },
+      "f0f568ee-faab-4873-8de0-c4071154b991": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.686+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.328+08"
+      },
+      "b75f21a5-3474-437a-84e0-42054967e4ca": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.939+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.338+08"
+      },
+      "89ce06ec-cbc7-41de-92f4-73c2a51823c5": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:31:27.696+08",
+        "lastSubmittedAt": "2026-11-24 21:31:28.334+08"
+      }
+    }
+  },
+  "background": {
+    "total": 20,
+    "byStatus": {
+      "in_progress": 20
+    },
+    "stillInProgress": 20,
+    "receipts": 410
+  },
+  "invariants": {
+    "duplicateActiveAttempts": 0,
+    "duplicateTerminalTransitions": 0
+  },
+  "perSubmitter": []
+}

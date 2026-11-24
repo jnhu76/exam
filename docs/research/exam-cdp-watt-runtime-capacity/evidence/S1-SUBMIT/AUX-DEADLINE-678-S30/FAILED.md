@@ -1,0 +1,1 @@
+FAILED: aux exam created but never published (draft) — all 30 starts returned 409; watcher recorded 0 attempts end-to-end. Fix: publish step added to aux-setup.mjs; fresh round in AUX-DEADLINE-678-S30-r2.

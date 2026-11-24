@@ -1,0 +1,19 @@
+{
+  "runId": "S1-SUBMIT-same-pure-r2",
+  "arm": "same",
+  "mode": "pure",
+  "n": 200,
+  "bgN": 0,
+  "seed": 9001021,
+  "origin": "http://127.0.0.1:8080",
+  "nginxAddr": "172.28.10.2:80",
+  "prepConcurrency": 10,
+  "sourceIpPlan": "submitters 172.28.10.10+k (k<200); bg 172.28.10.210+j (j<20); proctors .230/.231",
+  "arrivalFile": "/evidence/S1-SUBMIT/arrival-p3-200.json",
+  "candidatesFile": "/evidence/S1-SUBMIT/S1-SUBMIT-same-pure-r2/candidates.json",
+  "startedAtEpoch": 1795526792436,
+  "finishedAt": "2026-11-24T13:27:41.494Z",
+  "driverNode": "v24.22.3",
+  "passwordHandling": "credentials via env only; never written to outputs",
+  "outHostDir": "(archived by s1-run.sh via docker cp)"
+}

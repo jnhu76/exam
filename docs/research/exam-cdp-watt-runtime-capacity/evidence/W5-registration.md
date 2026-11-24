@@ -143,3 +143,29 @@ pilot 先行，记录见 [`L2-ARRIVAL/pilot-lock-678.md`](L2-ARRIVAL/pilot-lock-
 
 登记修订规则：预注册条目不得事后为通过而修改（PROTOCOL 修订规则）；如需修订另立修订段并留痕，
 已采样数据不得用新口径重判。
+
+## 10. 执行期修订与补充定义（2026-11-24，C2 开跑前落盘；不改任何阈值与观察终点定义）
+
+以下为 §9 范围内实验的执行选择，依登记修订规则显式留痕：
+
+1. **显式 A/B 两场 seed 扩展（已实现，`evidence/fixtures/seed-capacity.ts`）**：新增 `abField` 组——
+   A 场（cap678 A-field savers，20 名 `cap678a-*` 考生）与 B 场（cap678 B-field submitters，200 名
+   `cap678b-*` 考生），同 `ab` 蓝图（同 course、同 12 题 true_false、同评分配比）；全局 proctor 复用
+   2 名（B 场配 same 名、A 场配 cross 名）。totals 更新：620 合成考生、13 场考试、3 蓝图 course。
+   原 sameField/crossField 组不动（L2 driver 依赖 sameField 不变）。
+2. **S1-678 臂映射**：arm=same 的 submitter = B 场 200 人；arm=cross = crossField 10×20（idx→exam 按
+   20 人分块）；overlay 背景 cohort 两臂统一 = A 场前 20 人（与交卷者永不同场）；proctorA 轮询 B 场、
+   proctorB 轮询 A 场。与 #900 原编排（same 臂背景取 crossField[0]、cross 臂取 sameField 前 20；
+   proctorA→same、proctorB→cross01）的差异由 A/B 显式化而来，对照结构（同场 200 vs 跨场 10×20）不变。
+3. **C2 的 /me 预检口径**：S1 形态被测窗口是交卷风暴，编排无 /me 预检动作（s1-driver.mjs 契约）；
+   「入口到领卷含预检和 429」完整漏斗由 C1（L2 链）覆盖；C2 对账单列此边界，不把"0"冒充测量值。
+4. **截止至应收卷集合清空——采样实现定义（§5.5 的落地）**：aux 场景 = 新建 published timed_window 考试
+   （closeAt=T+150s），N 名合成考生 PREP 后心跳保活至截止；宿主侧每 5s 轮询研究库
+   （terminal/inProgress 时序 → `deadline-drain.jsonl`），终点 = 应收卷（该场全部 in_progress attempts）
+   全部到达终态的时刻 vs closeAt；终态 oracle 核对 reason=deadline、submittedAt=closeAt 精确性、
+   12/12 评分 entry、审计副作用（scanner 收卷为 0 手动审计）。#1071 后 scanner 有界等待的
+   skip-retry 表现为「多周期拖延与否」的直接读数。首轮 S30 为探索观测（无并发叠加）。
+5. **矩阵规模确认**：pilot 校准 + #900 同机先例支持 200+20，**未降档**（§6 计划 4 的"若校准判据指示
+   降档"未触发）。
+6. pilot 与 AUX 失败轮处置：`S1-PILOT-678-*` 两轮 PASS 不入统计；`AUX-DEADLINE-678-S30`（draft 未发布
+   缺陷）FAILED 保留后以 `-r2` 重跑，两轮产物均归档。

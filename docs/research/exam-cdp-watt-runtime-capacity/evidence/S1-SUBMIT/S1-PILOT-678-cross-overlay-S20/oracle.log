@@ -1,0 +1,6 @@
+[s1-oracle] connected to exam_550_e2e (name-guarded exam_550_e2e)
+[s1-oracle] submitters: {"graded":20} terminalOk=20/20 mismatch=0
+[s1-oracle] receipts=40 first=2026-11-24 21:22:14.467+08 last=2026-11-24 21:22:14.572+08
+[s1-oracle] bg: {"in_progress":20} inProgress=20
+[s1-oracle] invariants: dupActive=0 dupTerminal=0
+[s1-oracle] written: /home/hoo/Source/exam-worktrees/exam-678-capacity/docs/research/exam-cdp-watt-runtime-capacity/evidence/S1-SUBMIT/S1-PILOT-678-cross-overlay-S20/oracle.json

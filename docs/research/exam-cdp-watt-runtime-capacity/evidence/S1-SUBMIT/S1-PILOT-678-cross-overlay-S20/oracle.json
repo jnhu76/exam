@@ -1,0 +1,39 @@
+{
+  "runId": "S1-PILOT-678-cross-overlay-S20",
+  "arm": "cross",
+  "mode": "overlay",
+  "submitters": {
+    "total": 20,
+    "byStatus": {
+      "graded": 20
+    },
+    "terminalOk": 20,
+    "mismatches": [],
+    "mismatchCount": 0,
+    "confirmedReceipts": 40,
+    "confirmedAnswersPerCandidate": "2 (save:1 true + save:2 false)",
+    "submittedAtFirst": "2026-11-24 21:22:14.467+08",
+    "submittedAtLast": "2026-11-24 21:22:14.572+08",
+    "perExam": {
+      "8dd4cac7-236f-4037-b9da-57e9b4314583": {
+        "total": 20,
+        "terminal": 20,
+        "firstSubmittedAt": "2026-11-24 21:22:14.467+08",
+        "lastSubmittedAt": "2026-11-24 21:22:14.572+08"
+      }
+    }
+  },
+  "background": {
+    "total": 20,
+    "byStatus": {
+      "in_progress": 20
+    },
+    "stillInProgress": 20,
+    "receipts": 406
+  },
+  "invariants": {
+    "duplicateActiveAttempts": 0,
+    "duplicateTerminalTransitions": 0
+  },
+  "perSubmitter": []
+}
