@@ -14,7 +14,10 @@
 # cwd=/home/hoo/Source/exam 下原样可执行）。
 set -euo pipefail
 
-WORKTREE="/home/hoo/Source/exam/.wt-capacity"
+# 自定位（与 l2-run.sh:26 / driver/run.sh:18 同性质）：harness 目录向上 4 级
+# 即容量 worktree 根——不硬编码 .wt-capacity（#900 旧研究 worktree 已清空，
+# 678 基线改用 exam-worktrees/exam-678-capacity）。
+WORKTREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 RESEARCH="$WORKTREE/docs/research/exam-cdp-watt-runtime-capacity"
 HARNESS="$RESEARCH/harness"
 LOGS="$HARNESS/logs"

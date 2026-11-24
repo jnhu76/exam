@@ -1,7 +1,10 @@
 /**
- * [ARCHIVE DERIVED COPY] #900/#1021 归档脱敏副本：第 139 行的合成 proctor 口令字面量已替换为
- * "<redacted-for-archive>"；原字节版本仅研究机保留（研究 worktree
- * docs/research/exam-cdp-watt-runtime-capacity/evidence/fixtures/seed-capacity.ts）。
+ * [678 BASELINE DERIVED COPY] #900/#1021 归档脱敏副本的 678 基线恢复版：
+ * 归档第 139 行（现 145 行附近）的 proctor 口令占位 "<redacted-for-archive>"
+ * 恢复为 config.ts 的 PROCTOR_PASSWORD 合成常量（env 可覆盖；原 #900 字节版
+ * 口令不可得也无需可得——678 基线是独立合成凭据世代，见 harness/lib/config.ts
+ * 头注）。seed-manifest.json 的 candidateCredentials.passwordConstant 指针
+ * 口径与归档 manifest 保持一致；proctor 口令不在 manifest 记录（同归档口径）。
  */
 /**
  * #900/#1021 容量战役合成 fixture 播种（RESEARCH ONLY）。
@@ -34,6 +37,7 @@ import {
   API_BASE_URL,
   args,
   FIXTURES_DIR,
+  PROCTOR_PASSWORD,
   PUBLIC_ORIGIN,
   RUN_DB,
   RUN_DB_URL,
@@ -141,7 +145,7 @@ async function createProctor(
   const username = `cap900p${Date.now()}${name.slice(-1)}`;
   const created = await admin.json("POST", "/api/users", {
     username,
-    password: "<redacted-for-archive>", // 脱敏；见文件头
+    password: PROCTOR_PASSWORD, // 合成常量（env 可覆盖）；见文件头
     name,
     role: "Proctor",
   });
