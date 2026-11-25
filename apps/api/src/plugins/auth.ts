@@ -91,6 +91,7 @@ export function buildAuthPlugin(
       try {
         user = await createUserRepo(fastify.db).findByOrganizationAndId(
           {
+            kind: "user" as const,
             actorId: payload.actorId,
             organizationId: payload.organizationId,
             role: payload.role,
@@ -130,6 +131,7 @@ export function buildAuthPlugin(
       // user_role_assignments. users.role / JWT role are compatibility
       // projections only — never authority.
       const lookupCtx = {
+        kind: "user" as const,
         actorId: user.id,
         organizationId: user.organizationId,
         role: user.role as Role,
@@ -174,6 +176,7 @@ export function buildAuthPlugin(
       }
 
       const ctx: RuntimeRequestContext = {
+        kind: "user" as const,
         actorId: user.id,
         organizationId: user.organizationId,
         role: authority.authority.primaryRole as Role,

@@ -136,6 +136,7 @@ interface StartCloseFixture {
 
 function makeCtx(orgId: string, actorId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId,
     organizationId: orgId,
     role: "Admin" as Role,

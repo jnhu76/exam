@@ -360,6 +360,7 @@ describe("terminal grading vs extendExam — Exam authority race (#1038)", () =>
       updatedAt: now,
     });
     adminCtx = {
+      kind: "user" as const,
       actorId: adminId,
       organizationId: ctx.org.id,
       role: "Admin",

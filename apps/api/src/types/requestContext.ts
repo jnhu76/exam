@@ -27,9 +27,15 @@
 import type { RequestContext } from "@exam/domain";
 import type { PermissionKey, RoleKey } from "@exam/authz";
 
-export interface RuntimeRequestContext extends RequestContext {
+/**
+ * Request context for authenticated HTTP requests. The principal is a
+ * discriminated union (ADR-030 D3); runtime authentication only issues the
+ * `user` variant today, and the capability fields apply to whichever
+ * principal the request carries.
+ */
+export type RuntimeRequestContext = RequestContext & {
   /** Every active assigned role for the actor (compatibility + multi-role). */
   roles: readonly RoleKey[];
   /** Authoritative capability union — what every capability gate reads. */
   capabilities: readonly PermissionKey[];
-}
+};

@@ -120,6 +120,7 @@ describe("attempt routes", () => {
       const attemptId = startResponse.json().id as string;
 
       const candidateCtx = {
+        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate" as const,
@@ -974,6 +975,7 @@ describe("attempt routes", () => {
       // frozen attempt and materialize the workset via the same production
       // helper the crashed submit would have used.
       const adminCtx = {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         role: "Admin" as const,
@@ -1297,6 +1299,7 @@ describe("attempt routes", () => {
 
       const attemptRepo = createAttemptRepo(ctx.db);
       const candidateCtx = {
+        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate" as const,
@@ -1336,6 +1339,7 @@ describe("attempt routes", () => {
     it("DB invariant: answers unchanged after rejected save (regression guard for route-level rejection)", async () => {
       const attemptRepo = createAttemptRepo(ctx.db);
       const candidateCtx = {
+        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate" as const,
@@ -2055,6 +2059,7 @@ describe("attempt routes", () => {
 
       const enrollmentRepo = createEnrollmentRepo(ctx.db);
       const candidateCtx = {
+        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate" as const,

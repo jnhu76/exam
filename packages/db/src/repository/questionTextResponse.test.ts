@@ -24,6 +24,7 @@ describe("repo round-trip: text_response + submitted_answers", () => {
   const orgId = randomUUID();
   const courseId = randomUUID();
   const ctx: RequestContext = {
+    kind: "user" as const,
     actorId: randomUUID(),
     organizationId: orgId,
     role: "Admin",

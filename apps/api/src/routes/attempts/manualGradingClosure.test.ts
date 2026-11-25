@@ -182,6 +182,7 @@ async function seedAttempt(
   });
 
   const requestContext = {
+    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: orgId,
     targetOrganizationId: orgId,
@@ -228,6 +229,7 @@ async function seedGradingEntries(
   answers: AnswerRecord[],
 ): Promise<void> {
   const requestContext = {
+    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     targetOrganizationId: ctx.org.id,
@@ -349,6 +351,7 @@ describe("manual grading terminal closure", () => {
     // Attempt projection.
     const attemptRepo = createAttemptRepo(ctx.db);
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,

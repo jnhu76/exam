@@ -471,6 +471,7 @@ describe("exam_assigned notifications on enrollment (#299)", () => {
     // this cross-org), then offer the foreign profile id to the route.
     const foreignOrg = await createOrganizationRepo(ctx.db).create(
       {
+        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -485,6 +486,7 @@ describe("exam_assigned notifications on enrollment (#299)", () => {
     );
     const foreignUser = await createUserRepo(ctx.db).create(
       {
+        kind: "user" as const,
         actorId: "system",
         organizationId: foreignOrg.id,
         role: "Admin",

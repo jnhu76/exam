@@ -28,6 +28,7 @@ import { runBackfill } from "../backfill-submitted-answers.js";
 const now = new Date();
 
 export const SYSTEM_CTX: RequestContext = {
+  kind: "user" as const,
   actorId: crypto.randomUUID(),
   organizationId: "",
   role: "Admin",

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type RequestContext } from "@exam/domain";
+import { type UserRequestContext } from "@exam/domain";
 import jwt from "jsonwebtoken";
 
 /**
@@ -10,9 +10,12 @@ import jwt from "jsonwebtoken";
  * claim is missing, malformed, or negative — there is no legacy fallback —
  * so tokens issued before the revocation contract fail closed.
  */
+// The JWT is an account credential and deliberately projects the `user`
+// principal's identity fields only: the principal discriminant and the
+// candidate-session fields are request-time facts, not token claims.
 export interface JwtPayload extends Omit<
-  RequestContext,
-  "permissions" | "sessionId" | "targetOrganizationId"
+  UserRequestContext,
+  "kind" | "permissions" | "sessionId" | "targetOrganizationId"
 > {
   /** Credential generation this token was issued under (non-negative integer). */
   authEpoch: number;

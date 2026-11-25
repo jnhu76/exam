@@ -14,6 +14,7 @@ function createContext(
   targetOrganizationId?: string,
 ): RequestContext {
   return {
+    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role,

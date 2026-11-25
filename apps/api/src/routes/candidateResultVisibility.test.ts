@@ -99,6 +99,7 @@ describe("candidate result visibility projection", () => {
 
   function candidateCtx() {
     return {
+      kind: "user" as const,
       actorId: ctx.candidate.id,
       organizationId: ctx.org.id,
       role: "Candidate" as const,

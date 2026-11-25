@@ -125,6 +125,7 @@ function richQuestionSnapshot(): QuestionSnapshot[] {
 
 function context(organizationId: string, actorId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId,
     organizationId,
     role: "Candidate",

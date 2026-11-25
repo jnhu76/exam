@@ -345,6 +345,7 @@ describe("deterministic operationId race recovery", () => {
 
     // ── 3. Build the request context and record pre-race deadlines ───────
     const adminCtx: RequestContext = {
+      kind: "user" as const,
       actorId: adminId,
       organizationId: org.id,
       role: "Admin",

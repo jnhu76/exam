@@ -159,6 +159,7 @@ async function seedAttempt(
   });
 
   const requestContext = {
+    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: orgId,
     targetOrganizationId: orgId,
@@ -236,6 +237,7 @@ async function seedGradingEntries(
   answers: AnswerRecord[],
 ): Promise<void> {
   const requestContext = {
+    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     targetOrganizationId: ctx.org.id,
@@ -746,6 +748,7 @@ describe("grading queue routes", () => {
     });
 
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -834,6 +837,7 @@ describe("grading queue routes", () => {
 
     // Persistence falsiness (`score || null`) is caught here.
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -884,6 +888,7 @@ describe("grading queue routes", () => {
     expect(second.statusCode).toBe(409);
 
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -937,6 +942,7 @@ describe("grading queue routes", () => {
 
     // And no grading entry was lazily created.
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1015,6 +1021,7 @@ describe("grading queue routes", () => {
     expect(res.statusCode).toBe(200);
 
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1080,6 +1087,7 @@ describe("grading queue routes", () => {
       cookies: { "auth-token": ctx.adminToken },
     });
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1129,6 +1137,7 @@ describe("grading queue routes", () => {
     expect(body.gradingStatus).toBe("fully_graded");
 
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1200,6 +1209,7 @@ describe("grading queue routes", () => {
     // before the response (recordSensitiveReadAudit), so the row is
     // queryable immediately — no eventual-consistency drain needed.
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1362,6 +1372,7 @@ describe("grading queue routes", () => {
 
     // Terminal truth persists — score is NOT recomputed to 45.
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1649,6 +1660,7 @@ describe("grading queue routes", () => {
     );
 
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1876,6 +1888,7 @@ describe("grading queue — strict manual-work completion boundary", () => {
 
   async function readEntry(attemptId: string, questionId: string) {
     const requestContext = {
+      kind: "user" as const,
       actorId: strictCtx.admin.id,
       organizationId: strictCtx.org.id,
       targetOrganizationId: strictCtx.org.id,
@@ -1992,6 +2005,7 @@ describe("grading queue — strict manual-work completion boundary", () => {
     });
 
     const reqCtx = {
+      kind: "user" as const,
       actorId: strictCtx.admin.id,
       organizationId: strictCtx.org.id,
       targetOrganizationId: strictCtx.org.id,
@@ -2059,6 +2073,7 @@ describe("grading queue — strict manual-work completion boundary", () => {
     const entry = await readEntry(attemptId, "q1");
     expect(entry?.earnedScore).toBe(60);
     const reqCtx = {
+      kind: "user" as const,
       actorId: strictCtx.admin.id,
       organizationId: strictCtx.org.id,
       targetOrganizationId: strictCtx.org.id,

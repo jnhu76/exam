@@ -632,6 +632,7 @@ export async function createOrgRoleUser(
  */
 export function candidateRequestContext(t: IsolatedAttemptOrg) {
   return {
+    kind: "user" as const,
     actorId: t.candidateUserId,
     organizationId: t.orgId,
     role: "Candidate" as const,

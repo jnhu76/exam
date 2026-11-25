@@ -340,6 +340,7 @@ describe("permission boundary", () => {
 
     function adminCtx() {
       return {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -929,6 +930,7 @@ describe("permission boundary", () => {
 
     function adminCtx() {
       return {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -1051,6 +1053,7 @@ describe("permission boundary", () => {
   describe("identity-authority zero-write evidence — denied mutations", () => {
     function adminCtx() {
       return {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -1459,6 +1462,7 @@ describe("permission boundary", () => {
 
     function adminCtx() {
       return {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,

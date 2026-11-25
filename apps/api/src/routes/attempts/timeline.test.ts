@@ -67,6 +67,7 @@ describe("attempt routes", () => {
 
     function makeAdminCtx(t: IsolatedAttemptOrg): RequestContext {
       return {
+        kind: "user" as const,
         actorId: t.adminUserId,
         organizationId: t.orgId,
         role: "Admin",
@@ -232,6 +233,7 @@ describe("attempt routes", () => {
         label: "Timeline",
       });
       const otherCtx: RequestContext = {
+        kind: "user" as const,
         actorId: other.adminUserId,
         organizationId: other.orgId,
         role: "Admin",

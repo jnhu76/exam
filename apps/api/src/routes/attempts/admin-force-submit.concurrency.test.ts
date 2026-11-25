@@ -571,6 +571,7 @@ describe("deterministic force-submit operationId races", () => {
     );
 
     const adminCtx: RequestContext = {
+      kind: "user" as const,
       actorId: adminId,
       organizationId: org.id,
       role: "Admin",

@@ -1,5 +1,4 @@
 import type {
-  Role,
   Permission,
   QuestionType,
   AttemptStatus,
@@ -30,6 +29,7 @@ import type {
   GraderExamAssignmentStatus,
   GraderExamAssignmentOutcome,
 } from "./enums.js";
+import { Role } from "./enums.js";
 import type {
   ContentDocumentV1,
   ContentMode,
@@ -683,17 +683,90 @@ export interface AuditLog {
 // ── Request Context (§3.1) ───────────────────────────────────────
 
 /**
- * Authenticated request context carrying the actor's identity,
- * organization, role, and permissions. Passed to all repository and
- * command functions as the first argument (`ctx`).
+ * Authenticated request principal discriminant (ADR-030 D3).
+ *
+ * `user` is every account-backed actor (staff, and account-bound candidates),
+ * including the synthetic System actor used by background scanners.
+ * `candidate_session` is the org-anchored, exam-scoped credential session
+ * introduced by ADR-030. It is NOT a `users` row and MUST NOT forge
+ * `actorId`: the raw candidate id lives only in `candidateId`.
  */
-export interface RequestContext {
-  actorId: string;
+export type RequestPrincipalKind = "user" | "candidate_session";
+
+/** Fields shared by every authenticated request principal. */
+export interface RequestContextBase {
   organizationId: string;
   role: Role;
   permissions: Permission[];
   sessionId: string;
   targetOrganizationId?: string;
+}
+
+/** Account-backed principal — the only principal kind production issues today. */
+export interface UserRequestContext extends RequestContextBase {
+  kind: "user";
+  /** The `users.id` of the authenticated account, or the synthetic system id. */
+  actorId: string;
+}
+
+/**
+ * Credential-session principal (ADR-030 D3; not issued until the roster
+ * admission slice). `actorId` stays the empty string — the candidate identity
+ * is never disguised as a user id; audit projection resolves
+ * `candidate:<candidateId>` from {@link candidateId}.
+ */
+export interface CandidateSessionRequestContext extends RequestContextBase {
+  kind: "candidate_session";
+  actorId: "";
+  candidateId: string;
+  examId: string;
+}
+
+/**
+ * Authenticated request context carrying the actor's identity, organization,
+ * role, and permissions. Passed to all repository and command functions as
+ * the first argument (`ctx`).
+ */
+export type RequestContext =
+  | UserRequestContext
+  | CandidateSessionRequestContext;
+
+/**
+ * Builds a credential-session request context (ADR-030 D3).
+ *
+ * Not reachable in production until the roster admission slice issues
+ * sessions; this constructor exists so the principal shape is explicit and
+ * testable rather than an ad-hoc object literal. `actorId` is deliberately
+ * empty: callers that need an audit actor must go through the audit writer's
+ * `resolveAuditActor`, which projects `candidate:<candidateId>`.
+ */
+export function createCandidateSessionRequestContext(input: {
+  organizationId: string;
+  candidateId: string;
+  examId: string;
+  sessionId: string;
+}): CandidateSessionRequestContext {
+  if (
+    !input.organizationId ||
+    !input.candidateId ||
+    !input.examId ||
+    !input.sessionId
+  ) {
+    throw new Error(
+      "Candidate session context requires organizationId, candidateId, examId and sessionId",
+    );
+  }
+  return {
+    kind: "candidate_session",
+    actorId: "",
+    organizationId: input.organizationId,
+    role: Role.Candidate,
+    permissions: [],
+    sessionId: input.sessionId,
+    targetOrganizationId: input.organizationId,
+    candidateId: input.candidateId,
+    examId: input.examId,
+  };
 }
 
 /** Lightweight context for public branding endpoints that do not require authentication. */

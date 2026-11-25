@@ -122,6 +122,7 @@ describe("candidate submit outcome — attempt.submit.completed (#1007)", () => 
 
   function sharedCandidateCtx(): RequestContext {
     return {
+      kind: "user" as const,
       actorId: ctx.candidate.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,

@@ -298,6 +298,7 @@ describe("EXAM-668 — shared candidate deadline reader lock relations", () => {
       jwtSecret,
     );
     const mkCtx = (actorId: string, role: Role): RequestContext => ({
+      kind: "user" as const,
       actorId,
       organizationId: org.id,
       role,

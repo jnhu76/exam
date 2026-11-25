@@ -489,6 +489,7 @@ describe("deterministic misconduct-mark operationId races", () => {
       jwtSecret,
     );
     const adminCtx: RequestContext = {
+      kind: "user" as const,
       actorId: adminId,
       organizationId: org.id,
       role: "Admin",

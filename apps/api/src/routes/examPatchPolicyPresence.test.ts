@@ -70,6 +70,7 @@ describe("exam PATCH policy-field presence semantics (#1040)", () => {
 
   function adminCtx() {
     return {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,

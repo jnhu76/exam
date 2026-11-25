@@ -142,6 +142,7 @@ describe("admin force-submit / time-grant command outcome telemetry (#1008)", ()
 
   function makeAdminCtx(t: IsolatedAttemptOrg) {
     return {
+      kind: "user" as const,
       actorId: t.adminUserId,
       organizationId: t.orgId,
       role: "Admin" as const,
