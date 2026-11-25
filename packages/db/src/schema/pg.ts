@@ -169,16 +169,30 @@ export const users = pgTable(
   ],
 );
 
-/** Candidate profiles table — stores candidate-specific field values per user. */
+/**
+ * Candidate profiles table — candidate field values with optional account
+ * binding (ADR-030 D2 / Q5-a).
+ *
+ * `user_id` is nullable: account-less (roster) candidates own a profile row
+ * without a users row. The unique index still enforces one profile per
+ * (organization, bound user); PostgreSQL treats NULLs as distinct, so
+ * multiple unbound profiles coexist and the roster registration key owns
+ * their de-duplication (later slice).
+ *
+ * `source` records provenance. New account writers rely on the 'account'
+ * default; the roster materialization path must pass 'roster' explicitly.
+ */
 export const candidateProfiles = pgTable(
   "candidate_profiles",
   {
     id: id(),
     organizationId: organizationId().references(() => organizations.id),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id),
+    userId: text("user_id").references(() => users.id),
     fields: jsonb("fields").$type<Record<string, unknown>>().notNull(),
+    source: text("source")
+      .$type<"account" | "roster">()
+      .notNull()
+      .default("account"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -186,6 +200,10 @@ export const candidateProfiles = pgTable(
     uniqueIndex("candidate_profiles_org_user_unique").on(
       table.organizationId,
       table.userId,
+    ),
+    check(
+      "candidate_profiles_source_check",
+      sql`${table.source} IN ('account', 'roster')`,
     ),
   ],
 );

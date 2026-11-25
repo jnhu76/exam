@@ -384,7 +384,13 @@ describe("exam_assigned notifications on enrollment (#299)", () => {
       .select()
       .from(candidateProfiles)
       .where(eq(candidateProfiles.id, candidateProfileId));
-    return profile!.userId;
+    // This suite only creates account-backed candidates via POST /candidates.
+    if (profile?.userId == null) {
+      throw new Error(
+        `Expected account-backed candidate ${candidateProfileId}, got userId=${String(profile?.userId)}`,
+      );
+    }
+    return profile.userId;
   }
 
   it("a new enrollment with email creates exactly 1 Inbox + 1 Email outbox row", async () => {

@@ -448,7 +448,15 @@ export const AUDIT_ACTION_DEFINITIONS = {
     "atomic",
     "authority",
     "medium",
-    z.object({ examId: identifier, candidateId: identifier }).strict(),
+    // notificationSkipped (ADR-030 D6): the enrolled profile has no bound
+    // user account, so the account-addressed Inbox/Email legs were skipped.
+    z
+      .object({
+        examId: identifier,
+        candidateId: identifier,
+        notificationSkipped: z.literal("unbound_candidate").optional(),
+      })
+      .strict(),
   ),
   [AuditAction.EnrollmentRemove]: definition(
     "active",
@@ -545,7 +553,15 @@ export const AUDIT_ACTION_DEFINITIONS = {
     "atomic",
     "privileged_mutation",
     "low",
-    z.object({ resultsPublishedAt: z.string().datetime() }).strict(),
+    // skippedUnboundCandidateCount (ADR-030 D6): how many result-visible
+    // candidates had no bound account and therefore received no Inbox row.
+    // The count stays bounded inside the audit metadata size cap.
+    z
+      .object({
+        resultsPublishedAt: z.string().datetime(),
+        skippedUnboundCandidateCount: z.number().int().nonnegative().optional(),
+      })
+      .strict(),
   ),
   [AuditAction.ExamOpen]: definition(
     "deprecated",

@@ -279,9 +279,13 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
 
       const itemsWithUsers = await Promise.all(
         items.map(async (c) => {
-          const user = await userRepo.findById(ctx, c.userId);
-          // INVARIANT: candidate_profiles.user_id is a tenant FK and the user
-          // repo is org-scoped, so a null user here is tenant-graph
+          // An unbound profile has no users row (ADR-030 D2). This surface
+          // requires a user-backed identity, so a missing bound user fails
+          // closed below instead of fabricating an empty identity.
+          const user =
+            c.userId === null ? null : await userRepo.findById(ctx, c.userId);
+          // INVARIANT: a bound candidate_profiles.user_id is a tenant FK and
+          // the user repo is org-scoped, so a null user here is tenant-graph
           // corruption. Fail closed — never fabricate an empty identity
           // (same contract as the recovery queue's RECOVERY_QUEUE_CANDIDATE_BROKEN).
           if (!user) {
@@ -503,7 +507,13 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
       const updated = await executeInTransaction(fastify.db, async (tx) => {
         const txCandidateRepo = createCandidateRepo(tx);
         const txUserRepo = createUserRepo(tx);
-        const targetUser = await txUserRepo.findById(ctx, candidate.userId);
+        // An unbound profile has no user leg to update (ADR-030 D2); the
+        // response assembly below still fails closed on the missing identity.
+        const boundUserId = candidate.userId;
+        const targetUser =
+          boundUserId === null
+            ? null
+            : await txUserRepo.findById(ctx, boundUserId);
         const activeChanged =
           data.isActive !== undefined &&
           targetUser !== null &&
@@ -512,11 +522,12 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           await txCandidateRepo.update(ctx, id, { fields: data.fields });
         }
         if (
-          data.name !== undefined ||
-          data.isActive !== undefined ||
-          emailProvided
+          (data.name !== undefined ||
+            data.isActive !== undefined ||
+            emailProvided) &&
+          boundUserId !== null
         ) {
-          await txUserRepo.update(ctx, candidate.userId, {
+          await txUserRepo.update(ctx, boundUserId, {
             ...(data.name !== undefined ? { name: data.name } : {}),
             ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
             ...(emailProvided ? { email: data.email ?? null } : {}),
@@ -524,11 +535,11 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
         }
         const changed = await txCandidateRepo.findById(ctx, id);
         if (!changed) return null;
-        if (activeChanged) {
+        if (activeChanged && boundUserId !== null) {
           await recordAtomicHttpAudit(tx, request, ctx, {
             action: data.isActive ? "user.reactivated" : "user.disabled",
             targetType: "user",
-            targetId: candidate.userId,
+            targetId: boundUserId,
           });
         }
         return changed;
@@ -538,10 +549,10 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           .code(404)
           .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
       }
-      const user = await createUserRepo(fastify.db).findById(
-        ctx,
-        updated.userId,
-      );
+      const user =
+        updated.userId === null
+          ? null
+          : await createUserRepo(fastify.db).findById(ctx, updated.userId);
       const changedFields = [
         ...(data.fields ? ["fields"] : []),
         ...(data.name !== undefined ? ["name"] : []),
@@ -684,7 +695,13 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
                 await txCandidateRepo.update(ctx, existing.id, {
                   fields,
                 });
-                await createUserRepo(tx).update(ctx, existing.userId, { name });
+                // ADR-030 D2: profile field updates follow live semantics; an
+                // unbound profile has no user leg to update.
+                if (existing.userId !== null) {
+                  await createUserRepo(tx).update(ctx, existing.userId, {
+                    name,
+                  });
+                }
                 return { kind: "updated" as const, userId: existing.userId };
               }
               if (!passwordHash) {
@@ -727,7 +744,9 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           );
           if (outcome.kind === "updated") {
             existingUsernames.add(username);
-            userIdMap.set(username, outcome.userId);
+            if (outcome.userId !== null) {
+              userIdMap.set(username, outcome.userId);
+            }
             updated++;
             continue;
           }
