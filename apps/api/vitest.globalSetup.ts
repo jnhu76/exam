@@ -81,6 +81,7 @@ import {
   type TestDbBootstrapOutcome,
 } from "@exam/db/testDbBootstrap";
 import { SOURCE_FIXTURE_MARKER } from "@exam/source-fixture";
+import { isWorkerDatabaseMode } from "./src/routes/testDatabase.js";
 
 // #794 permanent canary for the MAIN-PROCESS resolution context. This file
 // is loaded by vitest's main-process module runner, which ignores Vite
@@ -129,16 +130,22 @@ function probeTcp(host: string, port: number): Promise<boolean> {
 
 /**
  * Whether this invocation runs in worker-database isolation and therefore
- * needs the run-level exclusion lease. Mirrors `resolveDbIsolation` in
- * `@exam/db/testScope` (default `worker-database`; unset/empty = the
- * default) WITHOUT calling the full scope resolver: `resolveTestScope` also
- * resolves the worker identity, which correctly fails in this pre-worker
- * process (VITEST=true without VITEST_POOL_ID — the round-3 fail-fast). Only
- * the raw isolation mode is needed here.
+ * needs the run-level exclusion lease.
+ *
+ * The authority is the API adapter's selector (`isWorkerDatabaseMode` in
+ * `src/routes/testDatabase.ts`): worker-database is an EXPLICIT opt-in
+ * (`TEST_DB_ISOLATION=worker-database`). Every other value — including unset,
+ * the documented local serial lane — selects per-file schema isolation, which
+ * owns no `VITEST_POOL_ID`-derived slot databases and therefore must not take
+ * the cluster-scoped lease. The @exam/db package setup gates its worker-slot
+ * lease the same way (`packages/db/vitest.globalSetup.ts`).
+ *
+ * Calling the adapter's pure selector (instead of `resolveTestScope`, which
+ * also resolves the worker identity and correctly fails in this pre-worker
+ * process) keeps the gate and the actual database path on one authority.
  */
 export function requiresRunLease(env: NodeJS.ProcessEnv): boolean {
-  const raw = (env.TEST_DB_ISOLATION ?? "").trim();
-  return (raw === "" ? "worker-database" : raw) === "worker-database";
+  return isWorkerDatabaseMode(env);
 }
 
 /**

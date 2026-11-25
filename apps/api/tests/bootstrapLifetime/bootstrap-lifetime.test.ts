@@ -36,10 +36,11 @@ import { resolveTestScope } from "@exam/db/testScope";
  * lock-file election in fixture-support.ts), so the proof holds whichever
  * order the child runner picks.
  *
- * The child runs under ./vitest.child.config.ts: no globalSetup (the outer
- * run holds the run lease), include pinned to the two fixtures, dedicated
- * per-invocation TEST_WORKER_ID slot DB that can never collide with the
- * outer run's VITEST_POOL_ID slots.
+ * The child runs under ./vitest.child.config.ts: no globalSetup (the child is
+ * the parent's fixture, not an independent invocation, and never acquires the
+ * run lease; in worker-database mode the parent holds it), include pinned to
+ * the two fixtures, dedicated per-invocation TEST_WORKER_ID slot DB that can
+ * never collide with the outer run's VITEST_POOL_ID slots.
  */
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const API_DIR = join(__dirname, "../..");

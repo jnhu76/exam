@@ -15,10 +15,10 @@ import { resolveParallelism } from "../../vitest.parallelism.js";
 /**
  * Dedicated config for the slot-reuse CHILD vitest runs ONLY (spawned by
  * slot-reuse-isolation.test.ts). It intentionally omits the parent config's
- * `globalSetup`: that hook acquires the cluster-scoped run lease on the
- * canonical `postgres` database, and the OUTER run already holds that lease
- * for the whole duration of this proof — a child going through the parent's
- * globalSetup would be (correctly) rejected as a second worker-database run.
+ * `globalSetup`: that hook gates the cluster-scoped run lease by isolation
+ * mode. The child is the parent's fixture, not an independent invocation, so
+ * it never acquires the lease (in worker-database mode the OUTER run holds it
+ * for the whole proof).
  *
  * The children are fixture runners orchestrated by the parent, not
  * independent test invocations: the parent's globalSetup has already probed
