@@ -37,6 +37,15 @@ The old application release **never writes `user_id = NULL`** and never sets
 0048 is therefore additive and the old release is compatible with the
 migrated schema **while the R1 window holds** (no unbound rows exist).
 
+This additive premise is pinned automatically by
+`packages/db/src/migrations/0048-r1-compatibility.test.ts` (nullable column,
+retained FK/unique index, `source` default/CHECK, `NULLS DISTINCT`, and the
+unchanged NOT NULL notification recipient):
+
+```bash
+pnpm --filter @exam/db test src/migrations/0048-r1-compatibility.test.ts
+```
+
 ## 2. Preconditions (all must hold)
 
 1. The previous release image pair is available (online pull or offline
