@@ -123,13 +123,19 @@ export function createCandidateRepo(db: Database) {
       );
     },
     /**
-     * Candidates under the given filters with pagination. Filtering (user
-     * name/username search, course-scope enrollment EXISTS) happens in SQL
-     * BEFORE limit/offset and BEFORE the total count — never post-pagination;
-     * `items` and `total` share one WHERE. EXISTS predicates cannot multiply
-     * rows, so multi-enrollment candidates stay single entries. An EMPTY
-     * course-id set yields `{ items: [], total: 0 }` by contract.
-     * Ordering matches the generic listPaginated (createdAt, id).
+     * Candidates under the given filters with pagination. Filtering (source
+     * provenance, user name/username search, course-scope enrollment EXISTS)
+     * happens in SQL BEFORE limit/offset and BEFORE the total count — never
+     * post-pagination; `items` and `total` share one WHERE. EXISTS predicates
+     * cannot multiply rows, so multi-enrollment candidates stay single
+     * entries. An EMPTY course-id set yields `{ items: [], total: 0 }` by
+     * contract. Ordering matches the generic listPaginated (createdAt, id).
+     *
+     * The DEFAULT institution candidate list is account-source only (ADR-030
+     * D1): roster-source profiles belong to a specific exam's roster view,
+     * not the institution's account directory. This also keeps the default
+     * search (which EXISTS-filters on users.name/username) coherent: an
+     * unbound profile has no searchable account fields and is not listed.
      */
     async listFiltered(
       ctx: TenantContext | RequestContext,
@@ -143,7 +149,10 @@ export function createCandidateRepo(db: Database) {
         return { items: [], total: 0 };
       }
       const orgId = resolveOptionalOrganizationId(ctx);
-      const conditions = [eq(candidateProfiles.organizationId, orgId)];
+      const conditions = [
+        eq(candidateProfiles.organizationId, orgId),
+        eq(candidateProfiles.source, "account"),
+      ];
       if (filters.search && filters.search.trim()) {
         const term = filters.search.trim();
         conditions.push(

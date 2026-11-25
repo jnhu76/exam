@@ -22,6 +22,7 @@ import { executeInTransaction } from "@exam/db/types";
 import { Permission } from "@exam/authz";
 import {
   CandidateIdentityConflictError,
+  ConflictError,
   UserAlreadyExistsError,
   ValidationError,
   AuthzUnavailableError,
@@ -197,7 +198,10 @@ const cookieAuth = [{ cookieAuth: [] }] as const;
 const candidateItemSchema = z.object({
   id: z.string().uuid(),
   organizationId: z.string().uuid(),
-  userId: z.string().uuid(),
+  // Nullable: a roster-source profile may exist before any account binding
+  // (ADR-030 D2 / Q5-a). The account-source default list never emits null;
+  // PATCH-by-id for an unbound profile does.
+  userId: z.string().uuid().nullable(),
   fields: z.record(z.unknown()),
   name: z.string(),
   username: z.string(),
@@ -466,6 +470,7 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           200: candidateItemSchema,
           400: ErrorResponseSchema,
           404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
         },
       },
     },
@@ -474,6 +479,12 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
      *
      * When updating fields, validates them against configured candidate fields
      * and checks identity uniqueness against other candidates.
+     *
+     * An unbound roster profile has no account leg: its identity fields can be
+     * corrected (live semantics), while name/isActive/email are account
+     * attributes and are rejected explicitly (409) instead of being silently
+     * dropped. The response always carries the account projection, with the
+     * established placeholder when no account is bound.
      */
     async (request, reply) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
@@ -504,12 +515,23 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
       // explicit write (blank -> null clears it); "field absent" is a no-op.
       const emailProvided =
         request.body != null && "email" in (request.body as object);
+      const boundUserId = candidate.userId;
+      // An unbound roster profile has no account leg. Reject account-level
+      // writes explicitly instead of silently dropping them; identity-field
+      // corrections remain live-profile writes (EXSEM-015).
+      if (
+        boundUserId === null &&
+        (data.name !== undefined ||
+          data.isActive !== undefined ||
+          emailProvided)
+      ) {
+        throw new ConflictError(
+          "Candidate has no bound user account; name/isActive/email cannot be updated",
+        );
+      }
       const updated = await executeInTransaction(fastify.db, async (tx) => {
         const txCandidateRepo = createCandidateRepo(tx);
         const txUserRepo = createUserRepo(tx);
-        // An unbound profile has no user leg to update (ADR-030 D2); the
-        // response assembly below still fails closed on the missing identity.
-        const boundUserId = candidate.userId;
         const targetUser =
           boundUserId === null
             ? null
@@ -566,19 +588,20 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           metadata: { changedFields },
         });
       }
-      // Same fail-closed contract as the list route: an unresolvable user
-      // link is tenant-graph corruption, never an empty identity.
-      if (!user) {
+      // A BOUND profile whose user link no longer resolves is tenant-graph
+      // corruption (fail closed). An UNBOUND profile is expected (ADR-030
+      // D2) and projects the established placeholder.
+      if (updated.userId !== null && !user) {
         throw new AuthzUnavailableError(
           `CANDIDATE_USER_BROKEN: profile ${updated.id} user ${updated.userId}`,
         );
       }
       return {
         ...updated,
-        name: user.name,
-        username: user.username,
-        isActive: user.isActive,
-        email: user.email,
+        name: user?.name ?? "-",
+        username: user?.username ?? "-",
+        isActive: user?.isActive ?? false,
+        email: user?.email ?? null,
         createdAt: updated.createdAt.toISOString(),
         updatedAt: updated.updatedAt.toISOString(),
       };
