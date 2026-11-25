@@ -12,8 +12,10 @@
 
 2026-11-24 增量修订（均为 as-built 精确化与裁决面扩展，不改变任何决定方向，
 状态保持 PROPOSED）：as-built 第 9 条按代码实查补全考生侧归属核对点全景
-（save / take / heartbeat 三处事务内核对；start 引擎入口 candidateId 绑定；
-restore 独立双路径——路由事务外投影读 + 事务内恢复命令，签名无 candidateId）；
+（save / take / heartbeat 三处事务内核对——其中 heartbeat 的"事务内"定性已被
+2026-11-25 修订修正为事务外投影读 + 状态条件写；start 引擎入口 candidateId
+绑定；restore 独立双路径——路由事务外投影读 + 事务内恢复命令，签名无
+candidateId）；
 D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为 user）并新增
 待裁决项 Q11；D6 读面清单补管理端候选搜索的 `users` EXISTS 第 6 处耦合，并将
 "实现时全库重扫"义务化。同日评审退修：初版修订误将 restore 写为
@@ -21,11 +23,29 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
 命令唯一生产调用点为 start 路由 `attempts.candidate.ts:709`；restore 路由
 `attempts.candidate.ts:1373` 直调 `restoreInterruptedAttempt`）。
 
+2026-11-25 增量修订（独立语义/权限评审与四路代码追踪核证后的退修；仍为
+as-built 精确化、关系声明修正与可实施性补全，不改变 D1 路径方向，状态保持
+PROPOSED）：按代码实查修正 as-built——附件只经 `LoadAttemptResponse` 家族
+（`GET /attempts/:id`、start、submit、restore）下发，take 快照结构上不含附件
+且 SPA 无消费者；heartbeat **无事务**（事务外投影读 + 状态条件写，WHERE 不含
+`candidate_id`）；restore 的 capability 不携带候选身份、事务内无 candidateId
+复核，归属由事务外两次读与 attempt 行不可变身份建立；start 的 `in_progress`
+resume 分支直接返回完整题面与已确认答案，且 start 是 READ COMMITTED。D6 的
+"5 处 innerJoin" 数量成立，但耦合面还包含恢复面 `leftJoin` + fail-closed
+503、own-scope 归属判据、`userId` 非空 wire 契约与写侧 `recipient_user_id
+NOT NULL` 通知依赖。据此：关系声明改为 `amends ADR-010`（凭证会话考生主体）
+与 `amends ADR-012`（具名的租约定性范围）；D3 增加 pre-attempt "准入会话"
+权威记录与五场景 × 四阶段矩阵；D8 补齐换机新租约交付协议、受保护入口的精确
+插入点与逐入口线协议、终态只读豁免、takeover 的截止对账/锁序/零补偿交互与
+线性化契约；D2/D6 重扫义务改为按"引用 `candidateProfiles.userId`"分类；
+Q4 增加"首轮限定无附件试卷"选项；Q11 修正"遥测归属不随绑定变化"的错误
+表述；新增 Q12（换机授权默认范围）。
+
 ## Metadata
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-11-23（proposed；2026-11-24 增量修订见 Status） |
+| Date | 2026-11-23（proposed；2026-11-24、2026-11-25 增量修订见 Status） |
 | Decision owners | jnhu76 |
 | Tracking | [#645](https://github.com/jnhu76/exam/issues/645)（产品问题）、[#678](https://github.com/jnhu76/exam/issues/678)（能力组合载体。本草案引用的设计素材原文出自其正文折叠的**工程演进基线 r3**（2026-11-20）§7.1/§7.2/§8；r4（2026-11-23）将该基线保留为历史依据，其现行验收口径是正文无编号的"#645 身份与换机"段，两者语义一致。下文引作"#678 r3 基线 §x.y"） |
 | Related | #587（账号登录 Argon2 包络，正交）、#316（受控/严格入场的二次身份核验，`related`，不吸收其 scope） |
@@ -34,24 +54,44 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
 
 按 [`docs/adr/README.md`](README.md) 关系词表显式声明：
 
-- **depends on [ADR-010](ADR-010-scoped-rbac-architecture.md)** — 能力 × 资源
-  关系的授权权威不变。本 ADR 不新增授权系统，不把名册凭证或租约变成影子
-  RBAC；租约是**作答会话持有证明**，不是权限来源。
-- **depends on [ADR-012](ADR-012-candidate-recovery-contract.md)** — 其并发
-  客户端语义的冻结规则（"Device takeover must invalidate or supersede the
+- **amends [ADR-010](ADR-010-scoped-rbac-architecture.md)**（具名范围：考生请求
+  主体）— ADR-010 的 Actor 模型是 User 与 System Actor，授权是 capability ×
+  resource。本 ADR 在**名册/凭证路径**上新增一个 org-anchored 的**考生凭证
+  会话主体**（D3）：它不是 `users` 行、不是系统身份、不来自
+  `user_role_assignments`，能力与归属由凭证 scope 限定在单场考试。ADR-010
+  的 capability × resource、own-scope、反枚举 404 与资源隐藏对其余主体及该
+  主体的非凭证范围继续有效。
+- **depends on [ADR-010]（上述具名范围之外）** — 能力 × 资源关系的授权权威
+  不变。本 ADR 不新增通用授权系统，不把名册凭证或租约变成影子 RBAC；租约是
+  **作答会话持有证明**，不是权限来源，永不进入 `ctx.capabilities`。
+- **amends [ADR-012](ADR-012-candidate-recovery-contract.md)**（具名范围：
+  single-writer 的定性）— ADR-012「Concurrent-Client Semantics」把服务端
+  active session/lease 列为协作式 UX 适配器，并冻结 "Single-writer control is
+  a cooperative UX mechanism, NOT a security boundary"。本 ADR 在**受保护
+  入口的持有证明**这一范围内把它升级为 post-auth 的 deny-only 会话持有因子：
+  只拒绝、不授予，不替代版本权威，也不改变 ADR-012 的完整性结论。
+- **depends on [ADR-012]（其余条款）** — 其 `Idempotent replay`、`Submission
+  must be idempotent`、"Device takeover must invalidate or supersede the
   previous active writer"、"High-risk supervised device takeover may require
-  operator approval"）是本 ADR 作答租约与授权换机协议的上游决策；本 ADR 将其
-  具体化为可实现的租约对象、交接事务与受保护入口清单。
+  operator approval" 与换机遥测事件词汇仍是本 ADR 租约与换机协议的上游决策。
+  **D8 明确：租约/代际校验不得先于已确认回执的幂等 replay 与已交卷的幂等
+  返回**，因此上述两条不变量不被修改。
 - **specializes [ADR-021](ADR-021-exam-semantic-authority-adoption.md)**（即
   EXSEM 语料）— 本 ADR **依赖并细化 EXSEM-015**：`(organizationId,
   candidateId)` 仍是 attempt 的稳定历史归属权威（见 D1）。本 ADR 不 supersede
   任何 EXSEM 条款；`REPORTING_IDENTITY_POLICY` 与
-  `AUDIT_GRADE_IDENTITY_POLICY` 保持原语义。若 Owner 未来改选路径②（见 Q1），
-  必须按 [`exam-semantic-boundaries.md`](../architecture/exam-semantic-boundaries.md)
-  §6 的五步程序走显式 superseding decision，不得以本 ADR 的修订悄悄替代。
+  `AUDIT_GRADE_IDENTITY_POLICY` 保持原语义。Q6/Q10-a 若被采纳为冻结的准入
+  证据，本 ADR 的 ACCEPTED 文本必须按
+  [`exam-semantic-boundaries.md`](../architecture/exam-semantic-boundaries.md)
+  §6 记录一次具名、范围受限的说明（只解释准入证据边界，不改变 EXSEM-015 的
+  归属句，也不产生报表身份重放；见 D5）。若 Owner 未来改选路径②（见 Q1），
+  必须按同一 §6 程序走显式 superseding decision，不得以本 ADR 的修订悄悄替代。
 - **related [ADR-022](ADR-022-product-capability-composition.md)** — 入场机制
   与 Deployment Product Profile 是正交轴：任何获准的入场机制都不得被固定为
-  Minimal/Standard 的判别条件。
+  Minimal/Standard 的判别条件。但"正交"不等于"无需产品能力登记"：名册入场与
+  单端作答成为受支持能力时，必须新增 `admission.roster` 与
+  `attempt.single_device` 能力 id，并同步更新 catalog、preset 与漂移 oracle
+  （见 D3/D7）。
 
 ## Context
 
@@ -81,10 +121,17 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
    （`packages/db/src/schema/pg.ts`，`candidateProfiles` 表定义）。管理端
    `POST /candidates` 在同一事务内创建 User 行与档案行（`apps/api/src/routes/candidate.ts`
    的路由文档注释与其事务实现）。**当前不存在没有账号的档案。**
-2. **成绩导出经账号二次内联。** `listGradedByExam` 以
+2. **成绩导出与管理读面经账号二次内联。** `listGradedByExam` 以
    `examAttempts → candidateProfiles → users` 双 `innerJoin` 组装考生展示字段
-   （`packages/db/src/repository/attemptRepo.ts`）。**无账号考生会在导出结果中
-   结构性缺席**，即使其 attempt、评分与终态投影完整存在。
+   （`packages/db/src/repository/attemptRepo.ts:758-770`）。一旦出现无账号档案，
+   **无账号考生会在导出与成绩列表中结构性缺席**，而其 attempt、评分与终态投影
+   完整存在；同一读面的 `total` 与 `stats` 走不 JOIN 的 `countGradedByExam` /
+   `getGradedStats`，仍会把他计入，导致统计与列表自相矛盾（尾页可能为空）。
+   该缺席今天是**不可达**的：`candidate_profiles.user_id` 是
+   `NOT NULL REFERENCES users(id)`，只有 Q5 落地后才成为可达状态。同类问题还
+   包括**写侧**：结果发布与报名在事务内写 `notifications.recipient_user_id
+   NOT NULL REFERENCES users(id)`（`packages/db/src/schema/pg.ts:1439-1441`），
+   无账号考生会使整场发布/报名回滚，而不只是"导出少人"（见 D2/D6）。
 3. **审计 actor 无 FK，命令回执 actor 有复合 FK。** `audit_logs.actor_id` 是
    **无外键的非空 `text`**（表约束仅一个索引）。`attempt_command_receipts.actor_id`
    虽也是非空 `text`，但受**复合外键 `(organization_id, actor_id) →
@@ -97,11 +144,18 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
    主体"在 `audit_logs` **零迁移即可表示**；命令回执侧若要承载考生主体，必须
    放宽/改造该复合 FK 或另建结构化存储——且考生侧命令今天并不落此表——这是
    须呈报 Owner 的显式取舍（见 D4、Q3），不是零迁移。
-4. **附件无服务端通道。** 题目附件是自由 URL（`packages/domain/src/types.ts`
-   的 `Attachment { url, type, name }`），在考生快照响应中原样透传
-   （`apps/api/src/routes/attempts.shared.ts`），由浏览器直读。API 路由层无
-   任何上传/下载/代理附件端点。**换机后无法在服务端收回已展示或已直读的附件**；
-   是否补建受保护通道是 scope 决策（Q4），本 ADR 不预判。
+4. **附件无服务端通道，且考生 UI 不消费附件。** `Attachment { url, type, name }`
+   的 `url` 在契约里只是 `z.string()`（无 `.url()`、无 scheme/host 校验，
+   `packages/contracts/src/question.ts:36-40`）；发布快照与 attempt 快照只复制
+   **URL 字符串**，不冻结字节、无内容哈希（`examCommands.ts:105`）。附件随
+   `toCandidateAttemptResponse` 出现在 `GET /attempts/:id`、`start`、`submit`、
+   `restore` 的 `LoadAttemptResponse` 家族（`attempts.shared.ts:118`），但
+   **考生实际消费的 take 快照结构上不含附件**（`attempts.shared.ts:210-262`），
+   SPA 也不渲染（`TakeExamPage.tsx:1856` 硬编码 `attachments: []`）。API 层无
+   任何上传/下载/代理/签名端点，附件字节从不经过本系统；原 URL 由出题人自由
+   填写、指向外部宿主。因此换机后**已下发的 URL 无法由服务端收回**。
+   `GET /attempts/:id` 与 start 响应也没有 `Cache-Control: no-store`（只有
+   take 设置，`attempts.candidate.ts:940`）。
 5. **账号会话无考试连续性特化。** 登录签发 HS256 JWT、固定 24h 有效期，载荷
    含 `authEpoch` 吊销代际（`packages/auth/src/session.ts`）；无滑动刷新。
    #645 的"自然到期 vs 显式吊销"区分今天靠 24h 窗口覆盖大部分考试时长。
@@ -116,21 +170,48 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
 8. **合成审计主体已有先例。** 后台扫描器使用闭集合成 id（`system:deadline-scanner`
    等）+ 专用 Role + 编译期/运行期越界即抛（`packages/authz/src/systemActor.ts`）。
    这是"非 users 审计主体"的仓库内既有模式。
-9. **考生入口的归属核对点已定位。** 事务内核对有三处：save 在锁后核对
-   `currentAttempt.candidateId !== candidateProfile.id`（`apps/api/src/routes/attempts.candidate.ts`
-   的 save 路由）；take 快照在同一事务内 `ensureAttemptDeadlineReconciled`
-   截止对账之后核对 `reconciled.candidateId`（同文件 take 路由）；heartbeat
-   先经 `getOwnedAttempt` 归属投影读、再以状态条件写
-   `refreshLastActivityIfInProgress` 落笔（同文件）。start 入口由引擎命令
-   `startOrRestoreAttempt`（`packages/exam-engine/src/attemptCommands.ts`，
-   唯一生产调用点为 start 路由）以 candidateId 参数在同一事务内绑定归属，
-   其 disrupted 分支转入恢复命令。恢复入口是独立路径：`POST
-   /attempts/:attemptId/restore` 在**事务外**经 `getOwnedAttempt`
-   （`findByIdAndCandidate`）做归属投影读，事务内 `lockEnrollmentAndAttempt`
-   取得锁定 capability 后调 `restoreInterruptedAttempt`
-   （`packages/exam-engine/src/restoreInterruption.ts`，签名无 candidateId，
-   归属经 capability 传递）。恢复因此有两条调用路径（restore 直连与 start 的
-   disrupted 分支），未来加入"作答代际"条件时两条路径的落点都必须覆盖。
+9. **考生入口的归属核对点已定位，但强度与事务边界不一。** save 与 take 在
+   事务内、A 行锁之后核对 `currentAttempt.candidateId !== candidateProfile.id`
+   （save 在协议准备之后、`saveAnswer` 之前，`attempts.candidate.ts:1073`；
+   take 在截止对账**之后**，同文件 `:905`）。heartbeat **没有事务**：事务外
+   `getOwnedAttempt` 投影读 + 单条状态条件写 `refreshLastActivityIfInProgress`
+   （同文件 `:1266`、`:1271`），其 WHERE 只有 org / id / `status='in_progress'`，
+   **不含 `candidate_id`，也没有任何代际谓词**（`packages/db/src/repository/attemptRepo.ts:490-496`）。
+   start 的 candidateId 由事务外 `ctx.actorId` 派生后作为参数进入
+   `startOrRestoreAttempt`，在 **READ COMMITTED** 事务内以 Enrollment 锁绑定；
+   其 `in_progress` 分支**直接返回**活跃 attempt（含 `questionSnapshot`、
+   `answers` 与附件 URL），不查准入（`packages/exam-engine/src/attemptCommands.ts:321-323`）；
+   `disrupted` 分支转入恢复命令。restore 是独立双路径：`POST
+   /attempts/:attemptId/restore` 先 preHandler `requireOwnAttempt`、再事务外
+   `getOwnedAttempt`（`attempts.candidate.ts:1327`），事务内
+   `lockEnrollmentAndAttempt`（`:1350`）后调用 `restoreInterruptedAttempt`
+   （`:1373`）。该命令**签名无 candidateId/代际**，capability 只含
+   `enrollmentId`/`attemptId` 与仓库亲和性（`packages/exam-engine/src/lockSeam.ts:37-45`），
+   **不携带候选身份**，所以事务内没有 candidateId 复核；归属由 attempt 行的
+   不可变身份反查 enrollment 加上事务外两次读建立。恢复有两条调用路径
+   （restore 直连与 start 的 disrupted 分支），任何代际条件必须显式进入该
+   命令并落在 A 锁之后、状态变更之前。
+10. **"无账号档案"的耦合面不是单一 JOIN 缺席。** 除 D6 列出的 5 处
+    `candidateProfiles.userId → users` innerJoin（`attemptRepo.ts:701,769`、
+    `attemptGradingEntryRepo.ts:323,379`、`gradingQueueRepo.ts:49`）与 1 处
+    `users` EXISTS 搜索过滤外，至少还有三类：①`recoveryRepo.ts` 三处
+    `leftJoin(users)` 后对 `displayName === null` 直接抛
+    `AuthzUnavailableError`（503 fail-closed，`:967-971`、`:1486-1490`、
+    `:2464-2468`）；②管理端候选列表/PATCH 逐行 `findById` 失败即 503
+    （按分页页失效），且 `ownAttemptCapability` / `examEligibilityCapability` /
+    `scoreCapability` / `examEligibilityResolver` 的
+    `ownerUserId === ctx.actorId` 判据会把无账号档案判为"非本人"（404/403）；
+    ③wire 契约把 `userId` 声明为非空 UUID，且结果发布/报名通知在事务内写
+    `recipient_user_id NOT NULL`（见第 2 条）。只按 innerJoin/EXISTS 重扫会
+    漏掉 ①②③（D2/D6 据此改写义务）。
+11. **租约/代际没有任何现存载体或并发机制可复用。** `exam_attempts` 列集合
+    无 lease/generation 字段；attempt 没有"每 enrollment 至多一个活跃"的
+    partial unique 约束（单活跃只由 Enrollment 行锁 + 同事务读保证，另有
+    `(organization_id, enrollment_id, attempt_no)` 唯一兜底）；heartbeat 无
+    事务；`attempt_command_receipts.command_type` 的 CHECK 只允许
+    `force_submit`/`misconduct_mark`，其复合 FK 要求 actor 是 `users` 行。
+    因此"加一个代际条件"实际需要新增列/表、条件写或锁内比较，并为换机命令
+    选定回执与授权入口（D8）。
 
 ### 为什么现在决策
 
@@ -146,19 +227,26 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
 
 `candidateId` 继续作为 attempt 的稳定历史主体（EXSEM-015、
 `CANDIDATE_IDENTITY_AUTHORITY = STABLE_ORGANIZATION_SCOPED_CANDIDATE_ID` 不变）。
-本 ADR 对 EXSEM-015 的唯一细化是：
+本 ADR 对 EXSEM-015 **归属语义**的唯一细化是：
 
 > **candidateId 的授予不再以先存在 `users` 行为前提。** 名册核验可以在不存在
 > （或不使用）长期账号的情况下创建考生档案；"档案必有账号"从产品不变量降级
 > 为一种可选绑定状态（D2）。
 
+请求主体是另一个决策面（D3 的考生凭证会话），不在 EXSEM-015 的归属语义内，
+也不能用"归属不变"推出"主体可省略"。
+
 由此：
 
 - attempt、答案、评分、回执的归属字段全部不变；
 - 已有账号考生的历史数据零迁移；
-- "临时身份不得污染机构级档案"通过档案创建的授权边界保证：无账号档案只能由
-  获授权的名册/考务入口创建，且其字段语义与账号档案一致（同一
-  `candidate_profiles` 行类型，不建第二套"考生"表）。
+- "临时身份不得污染机构级档案"通过**来源维度 + 授权入口**保证：无账号档案
+  只能由获授权的名册/考务入口创建，其字段语义与账号档案一致（同一
+  `candidate_profiles` 行类型，不建第二套"考生"表），但必须带来源标记
+  （`account` / `roster`），管理端候选列表与导出默认只列 `account` 来源，
+  名册来源仅在按考试/名册视图下可见；名册档案可经 D2 的认领流程绑定账号，
+  绑定后来源标记保留（历史不重写）；两类档案的保留期一致（随考试与机构
+  清理规则），不因"临时"而单独缩短或延长。
 
 **不采纳**在本 ADR 中引入考试范围持久参与者并把 candidateId 降为映射（路径②）。
 路径②保留为 fallback：若产品要求临时记录完全独立于机构档案（#678 r3 基线 §7.1 的
@@ -170,7 +258,7 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
 
 ```text
 档案绑定状态：UNBOUND ──bind(proof)──▶ BOUND(account)   （单调，普通路径单向）
-特权更正：BOUND(A) → BOUND(B) 仅经显式授权命令 + 审计证据
+特权更正：BOUND(A) → BOUND(B) 仅经显式授权命令 + 审计证据 + 二次复核
 认领（claim）已有档案：必须先通过归属验证，成功后也是一次 bind 事件
 ```
 
@@ -180,38 +268,159 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
   （保留原记录 + 授权人员裁决），不做自动合并。
 - 绑定不重写历史归属：`BOUND(A)` 期间产生的 attempt 永久归属该 candidateId，
   账号变化不追溯（D5）。
+- **访问随当前绑定迁移（显式风险接受）。** 现有 own-scope 授权读的是**当前**
+  `candidate_profiles.user_id`，因此一次 bind/认领之后，新账号会获得该档案
+  名下全部历史 attempt（答案、成绩、client-events 引用）的 own-scope 访问权。
+  这是本 ADR 的明示取舍，不是副作用：普通 bind（未绑定 → 绑定）不构成转权，
+  因为原状态没有可被剥夺的账号读者；**特权更正（BOUND(A)→BOUND(B)）是高影响
+  授予**，必须同时满足：显式授权命令、D5 的绑定事件证据、操作者与复核者分离，
+  且审计记录前后指向；首个切片不开放自助认领，只做获授权人员核验（Q5）。
+- **唯一索引与冲突解决。** `candidate_profiles_org_user_unique` 在
+  `(organization_id, user_id)` 上；一旦目标用户已有本机构档案 P2，把 P1 绑到
+  该用户会违反唯一索引。裁决：**拒绝**（`CANDIDATE_IDENTITY_CONFLICT`），不做
+  自动解绑/归并；只有显式归并决定（保留原记录 + 授权裁决）才能消除冲突。
+  `user_id` 可空后 PostgreSQL 唯一索引对 `(org, NULL)` 不生效，因此未绑定档案
+  的去重**不能依赖该索引**：由名册行的注册键承担（`exam_roster_entries`
+  的 `(organization_id, exam_id, registration_key)` 唯一；D3），同一名册行
+  至多物化一个 `candidate_profiles` 行。
 - **获准后的实现义务（数据模型决策见 Q5）**：解除
-  `candidate_profiles.user_id NOT NULL`（或将绑定移入独立表），并核对所有默认
-  "档案必有账号"的调用者——已知的结构性调用点是第 2 条 as-built 硬约束
-  （成绩导出、阅卷队列与监考面板共 5 处经 `candidateProfiles.userId → users`
-  的 innerJoin，清单见 D6 的义务化）与管理端列表组装（含管理端候选搜索对
-  `users` 的 EXISTS 过滤，同见 D6）。
+  `candidate_profiles.user_id NOT NULL`（或将绑定移入独立表），并核对**所有
+  引用 `candidateProfiles.userId` / `candidate_profiles.user_id` 的位置**，
+  而不是只按 innerJoin 模式重扫。至少四类必须逐点处置：
+  1. **JOIN 缺席**：D6 列的 5 处 innerJoin（成绩/导出、监考两用、阅卷列表与
+     计数、阅卷详情解析）；
+  2. **leftJoin + fail-closed**：`recoveryRepo` 三处事故/恢复读面在
+     `displayName === null` 时 503，以及管理端候选列表/PATCH 的逐行 503
+     ——它们不是"缺席"，改造时必须定义无账号档案的期望投影（占位/可空），
+     不得把 503 当作正常缺席；
+  3. **归属判据**：`ownAttemptCapability`、`examEligibilityCapability`、
+     `scoreCapability` 与 `examEligibilityResolver` 的
+     `ownerUserId === ctx.actorId` 比较；无账号/凭证会话必须改为按
+     `candidateId` + 会话 scope 判定，否则拿到租约也进不了任何入口；
+  4. **wire 契约与写侧依赖**：候选 API 的 `userId: z.string().uuid()` 非空
+     声明必须允许 `null`（或改用来源视图），且结果发布/报名通知在事务内写
+     `notifications.recipient_user_id NOT NULL` —— 无账号考生会让整场发布/
+     报名回滚，必须先定义"无账号跳过收件人写入或改写为无收件人事实"的语义，
+     不得用吞错掩盖。
 
 在获准前，现有 `POST /candidates` 行为不变。
 
-### D3 — 名册入场与单场准考凭证
+### D3 — 名册入场、单场准考凭证与准入会话
 
 名册入场是第二条入场机制（首个新能力切片：一场考试、一个考点、一个名册）。
 它表示"某次考试接受了谁参加"；学号、座位等可预测值只用于**定位**名册记录，
-不是秘密，也不是持有证明（#645：identity ≠ proof）。
+不是秘密，也不是持有证明（#645：identity ≠ proof）。学号/座位/注册键是
+**admission selector**；**admission proof** 只能是一次性高熵凭证。
 
-**单场准考凭证（admission credential）**是名册场景的持有证明，约束：
+**名册实体（获准后新增，Q10-a 的冻结载体）：**
 
 ```text
-凭证范围 = organization + exam + 名册记录（enrollment/admission）+ 操作范围
-开始后再绑定具体 attempt
-不授予跨考试历史读取权（同一考生的其他考试、同场他人、其他机构数据不可达）
+exam_roster_entries: organization_id + exam_id + registration_key（规范化后的
+  学号/外部注册键）唯一；冻结的登记快照字段（登记时值，write-once）；
+  candidate_profile_id（物化后回填）；status（registered/claimed/revoked）
+admission_credentials: org + exam + roster_entry_id、token_digest（SHA-256，
+  不存明文）、issued_at/expires_at、consumed_at、revoked_at、issued_by、
+  operation_id；单语句 CAS 消费
 ```
 
-- **机制范式（推荐，见 Q2）**：高熵随机码 + SHA-256 摘要存储 + 单语句 CAS
-  消费（复用 `packages/auth/src/tokens.ts` 范式）。**不使用 Argon2**：凭证是
-  高熵能力令牌，不是低熵口令；#587 的口令包络不适用于此路径。
-- **生命周期**：机构/考务核验后发放 → 首次兑换签发作答租约（D8）→ 已消费的
-  凭证不兑换成绩、不签发第二份活跃租约 → 撤销（考务显式吊销）后下一个受保护
-  操作被拒，扫码重放无法重建已撤销授权。
-- **与 `exam_admissions` 的关系**：凭证兑换最终收敛到同一 start/attempt 命令
-  与准入事实；凭证是名册场景下的发放/持有/撤销账本，不建立第二套准入权威。
-- 学号重号、复用、已有档案冲突由获授权人员处理；认领已有档案走 D2 的归属验证。
+**档案物化：** 名册登记（或首次兑换，取更早者）在**同一事务**内按 roster row
+幂等创建 `candidate_profiles`（`user_id = NULL`、来源 `roster`），并把
+`candidate_profile_id` 回填 roster 行；冻结登记快照只写在 roster 行，不改写
+`candidate_profiles.fields` 的 live 语义。不得在每次请求时懒创建，也不得为
+同一 roster row 物化第二份档案（roster 注册键唯一 + 回填 CAS）。
+
+**凭证范围与机制范式（推荐，见 Q2）：**
+
+```text
+凭证范围 = organization + exam + 名册记录（roster entry/admission）+ 操作范围
+不授予跨考试历史读取；不兑换成绩；不签发第二份活跃会话/租约
+机制 = 高熵随机码 + SHA-256 摘要存储 + 单语句 CAS 消费（tokens.ts 范式）
+不使用 Argon2：凭证是高熵能力令牌，不是低熵口令；#587 的口令包络不适用
+```
+
+**准入会话（pre-attempt 权威记录，获准后新增）：** 凭证首次兑换时，在**同一
+事务**内 CAS 消费凭证并创建 `admission_sessions` 行：`organization_id`、
+`exam_id`、`roster_entry_id`、`candidate_profile_id`、`token_digest`、
+`issued_at/expires_at/revoked_at`、`bound_attempt_id`（start 时原子回填）、
+`created_by_credential_id`。它是"已兑换、尚未创建 attempt"期间**唯一**承接
+授权的记录，消除"开始后才绑定 attempt"与"首次兑换即签发租约"之间的空档
+（租约是 attempt 级对象，会话是 attempt 之前的主体）。有效期由
+冻结的考试策略 `admissionSessionTtlSeconds` 决定，默认覆盖到 `closeAt` +
+迟到入场缓冲，服务器时间是唯一权威；自然到期只发生在考试窗口结束之后，
+**不得**在受支持的等待/作答中把考生踢出（#645 验收 12/15）。自然到期与
+显式撤销分离：只有显式撤销（凭证/名册/会话/租约）立即生效。
+会话令牌在兑换响应中以 HttpOnly + SameSite=Strict cookie 下发（受限 kiosk
+可用显式 header），**禁止放入 URL/query/body**；写请求另行要求同源校验
+（`Sec-Fetch-Site` 等价断言）。
+
+**考生会话主体（amends ADR-010 的具名范围）：** 准入会话是一个 org-anchored、
+考试范围的请求主体，**不是 `users` 行**。`RequestContext` 必须扩展为带
+principal 判别（`user` | `candidate_session`），**禁止把 `candidateId` 伪装成
+`ctx.actorId`**。凭证主体不查 `users`、不查 `user_role_assignments`；其能力集
+固定为该考试范围内的 Candidate own-scope 子集（`ExamTake`、`AttemptViewOwn`、
+`AttemptStart`、`AttemptAnswerSave`、`AttemptSubmit`、`AttemptRestore`、
+`AttemptHeartbeatSend`），并与凭证 scope 取交集：
+
+- 所有 candidate 读入口（考试列表/详情、attempt 读面、结果面）对凭证主体
+  只能返回本会话 `examId` 的资源；同一考生的其他考试、同场他人、其他机构
+  一律不可达（`GET /candidate/exams` 只列该场，而不是该 candidate 的全部
+  enrollment）；
+- 归属比较改用 `attempt.candidateId === principal.candidateId` 且
+  `attempt.examId === principal.examId`，不再要求 `ownerUserId === actorId`；
+- 审计 actor 使用 D4 的 `candidate:<candidateId>` 命名空间；`ctx.actorId`
+  保持"用户 id 或空"的语义，不伪造。
+
+**凭证生命周期：** 核验发放（`issued`）→ 首次兑换（`consumed`，同事务创建
+准入会话）→ 已消费凭证不兑换成绩、不签发第二份会话/租约 → 撤销（`revoked`）
+后下一个受保护操作被拒。凭证有 TTL（`credentialTtlSeconds`，服务器时间权威）；
+过期或撤销后由获授权人员**重发**新凭证（新 operationId、审计前后指向），重发
+不是"复活"旧凭证。**"兑换成功但 start 失败"不是死胡同**：凭证已消费后，
+授权由准入会话承接，start 可重试；只有会话被显式撤销或过期才需要重发。
+准入会话的撤销/重建是独立命令（`session.revoke` / `session.reissue`），重建
+同时撤销旧会话并写审计；不得通过重扫静态码隐式重建。
+学号重号、复用、已有档案冲突由获授权人员处理；认领已有档案走 D2 的归属验证。
+
+**授权入口（ADR-010 capability × resource × audit；不得只写"获授权"）：**
+
+| 命令 | Permission / scope | 审计 action |
+| --- | --- | --- |
+| 名册登记/更正/撤销 | `ExamRosterManage`（`exam.roster.manage`），scope = `Scope.Exam` | `admission.roster.register` / `admission.roster.update` |
+| 凭证发放/重发/撤销 | `ExamAdmissionCredentialIssue` / `ExamAdmissionCredentialRevoke`（`exam.admission.credential.issue` / `.revoke`），scope = `Scope.Exam` | `admission.credential.issue` / `admission.credential.revoke` |
+| 准入会话撤销/重建 | `ExamAdmissionSessionRevoke` / `ExamAdmissionSessionReissue`（`exam.admission.session.revoke` / `.reissue`），scope = `Scope.Exam` | `admission.session.revoke` / `admission.session.reissue`（重建同时撤销旧会话并审计） |
+| 档案绑定/认领 | `CandidateBindingBind`（`candidate.binding.bind`），scope = `Scope.Candidate` | `candidate.binding.bind` / `candidate.binding.claim` |
+| 特权更正 | `CandidateBindingRebind`（`candidate.binding.rebind`），scope = `Scope.Candidate` | `candidate.binding.rebind` |
+
+首个切片的默认授予是 **Admin-only**；Teacher 的 `ExamEnrollmentManage` 仍只
+覆盖已有账号档案的 enrollment，不自动获得名册/凭证/绑定命令。**不得复用
+`CandidateCreate`**（它在同一事务创建 `users` 行，与无账号档案冲突），也不得
+把上述命令挂到 `attempt.force_submit` 等语义不符的能力上。Teacher/Proctor 的
+scoped 授予是独立激活决定。所有新命令必须逐条登记 route registry 与
+auditPolicy。
+
+**准入会话与 `exam_admissions` 的关系：** 准入会话是"持有证明 + 考试范围
+授权"；`exam_admissions` 仍是"是否允许 START"的唯一准入权威。start 事务内
+（Enrollment 锁之后）消费 admission 并与 attempt 创建原子提交；准入会话在
+同一事务回填 `bound_attempt_id` 并铸造租约（D8）。两者不得合并，也不得互相
+推导。
+
+**等待期行为矩阵（五场景 × 四阶段；服务器时间为权威）：**
+
+| 场景 | S0 兑换前（凭证已发放） | S1 已兑换未排队（会话存在） | S2 排队中（admission 行存在） | S3 attempt 已创建（租约存在） |
+| --- | --- | --- | --- | --- |
+| 凭证自然到期 | 凭证过期即不可兑换；考务重发（审计 + operationId） | 凭证已消费，到期不再影响；连续性由会话承接，**不踢出** | 同 S1；admission 行不受影响 | 不适用（凭证已退出） |
+| 断线重连 | 重新出示未消费凭证 | 用会话 token 重连，仅刷新 lastSeen（绝对上限内，不重发凭证） | 同 S1；queue/status 用会话 | 持有租约者沿用原租约；无租约走"清 Cookie 重扫" |
+| 主动撤销 | 撤销凭证，下次兑换被拒 | 撤销会话（必要时同时取消 admission 行）；下一个受保护操作被拒；审计 | 同 S1，且 admission 行进入取消/终止路径 | 撤销租约并推进代际（D8 `revoke` 模式）；旧端全部受保护入口失效；撤销 ≠ 交卷 |
+| 清 Cookie 重扫 | 未消费，重扫可兑换 | 凭证已消费：静态码重扫**不得**铸造第二份会话；须考务核验后重建会话（`session.reissue`，同时撤销旧会话） | 同 S1 | 账号路径由新端登录；名册路径先由考务重建会话，再由新端发起 `takeover-request`；随后 D8 授权换机 |
+| 授权换机 | 无 attempt 可换：命令返回 `no_active_attempt`，不推进代际 | 同 S0；改走会话重发 | 同 S0 | D8 换机事务 |
+
+**静态准考码与凭证的分层：** 可打印 QR/学号/座位只承载 selector（定位名册
+行），本身不是秘密；高熵凭证单独交付（打印件上的独立码、考务终端展示，或
+一次性链接转成手动输入），一次性兑换。拍照/复制得到的是已消费凭证，不能
+重建授权。禁止把 selector 本身当 proof，也禁止把凭证放进 URL 查询参数。
+
+**与产品能力的关系：** 名册入场登记为 `admission.roster`，与
+`admission.account` 并列，不是 Minimal/Standard 的判别条件；是否在某个部署
+默认启用由 ADR-022 的 resolved configuration 决定（D7）。
 
 ### D4 — 无账号考生的审计主体
 
@@ -223,29 +432,67 @@ D8 受保护入口表补 `client-events` advisory 行（归属链核验主体为
 - 系统动作（截止收卷等）继续走 `systemActor` 闭集。
 
 表示机制（推荐，见 Q3）：在 `audit_logs.actor_id`——无 FK 的非空 `text`
-（as-built 第 3 条）——使用**闭集前缀约定**，如 `candidate:<candidateId>`
-（与 `system:<scanner>` 同构）；该字段零迁移即可承载。命令回执表
-`attempt_command_receipts` 则不同：其 actor 受复合 FK `(organization_id,
-actor_id) → users` 的 DB 强制、`command_type` 被 CHECK 限定为工作人员命令
-（`force_submit`/`misconduct_mark`），考生侧命令今天并不落此表。若获准后需要
-考生侧命令回执的主体归属，须在"放宽/改造该复合 FK"与"另建结构化存储/列"之间
-做显式取舍（Q3）；不得把 `candidate:<id>` 静默写入现有复合 FK 列——INSERT 会被
-数据库拒绝。
+（as-built 第 3 条）——使用 `candidate:<candidateId>` 命名空间（与
+`system:<scanner>` 同构）。但"同构"必须落实为**机制**，不是字符串约定：
+
+- 新增 `candidateActorId` 模块：品牌类型、唯一构造器与解析器；运行时断言
+  前缀匹配、后缀是 UUID、且 `candidate_profiles.organization_id` 等于审计行
+  的 `organization_id`；越界即抛（照 `systemActor` 的模式）。
+- **区分 actor 与 target**：`actor_id` 是动作执行者。工作人员对考生执行的
+  动作必须 `actor = staff`、`targetType = 'candidate'` / `metadata` 指向考生；
+  只有考生本人确实是执行者时（如 save 被接受、凭证兑换）才写
+  `candidate:<id>`。不得把 staff 动作伪装成考生自述。
+- **读侧与展示**：审计读模型以 `leftJoin(users)` 取 `actorName`，
+  `candidate:<id>` 会得到 null；必须定义候选命名空间的展示规则（从
+  `candidate_profiles`/`users` 解析可读名称，或显式渲染为"名册考生"），并且
+  不得因 actorName 为空而丢行。
+- **显式契约修订**：`docs/contracts/observability.md` 把 `actorId` 定义为
+  "user id" / `system`/`deadline_scanner`，`security-model` 把
+  `userId = ctx.actorId` 作为权威事实。D4 是对这两份文件的**具名修订**：新增
+  `candidate:<candidateId>` 命名空间、运行时校验与读侧投影；修订随本 ADR 的
+  ACCEPTED 文本一起生效，不得由实现静默扩展。
+- **回执表分名**：`exam_answer_save_receipts` 是考生 save 的 replay 元数据
+  （append-only、随 attempt 级联删除），不是本节的"命令回执"；
+  `attempt_command_receipts` 是工作人员命令的 audit-grade 回执（复合 FK +
+  `command_type` CHECK）。考生侧命令今天不落后者；若未来需要考生侧命令回执，
+  按 Q3 在"放宽/改造复合 FK"与"另建结构化存储/列"之间显式取舍。不得把
+  `candidate:<id>` 静默写入现有复合 FK 列——INSERT 会被数据库拒绝。
+- 新增审计 action 必须登记到 `packages/authz/src/auditActions.ts` 闭集与
+  auditPolicy（至少：`admission.roster.register`、`admission.credential.issue`、
+  `admission.credential.revoke`、`admission.session.revoke`、
+  `candidate.binding.bind`、`candidate.binding.claim`、
+  `candidate.binding.rebind`、`attempt.lease.takeover`、`attempt.lease.revoke`）。
+  既有 `AUDIT_GRADE_IDENTITY_POLICY = NOT_CURRENTLY_SUPPORTED` 不变（D5）。
+
 时间调整与中断事件的 `actorId`（可空 FK users）语义不变——它们仍只记录工作
-人员动作。本条款**不引入**"审计级历史身份重放"能力；`AUDIT_GRADE_IDENTITY_POLICY
-= NOT_CURRENTLY_SUPPORTED` 保持不变（D5）。
+人员动作。本条款**不引入**"审计级历史身份重放"能力；边界见 D5。
 
 ### D5 — 历史归属与不可变身份证据
 
 - **归属永不重写**：绑定、认领、特权更正、归并都不修改既有 attempt 的
   `candidateId` 或任何已冻结事实。
 - **不可变身份证据（最小充分集，推荐，见 Q6）**：
-  1. 名册行在入场时登记的标识字段（机构确认的参与者记录）；
-  2. 凭证发放、兑换、撤销与换机交接的审计记录（append-only）；
-  3. 绑定/认领/更正事件账本（操作者、依据、前后指向）。
-- 普通展示与报表仍读**当前**身份资料与字段定义（EXSEM-015 后半句、
-  `REPORTING_IDENTITY_POLICY` 不变）；"重现考试当时姓名/字段定义"的审计级
-  重放仍是独立的未来能力，需要时另走显式决策。
+  1. 名册行在入场时登记的标识字段（机构确认的参与者记录，write-once）；
+  2. 凭证发放、兑换、撤销、准入会话与换机交接的审计记录（append-only）；
+  3. 绑定/认领/更正事件账本（操作者、依据、前后指向）。账本默认由
+     `audit_logs` 承载（action + metadata 记录前后指向）；若 Q5 选择独立
+     绑定表，则由该表成为账本，不保留双写。
+- **边界：这是准入/授权证据，不是报表身份重放。** 上述证据回答"谁在何时被
+  授权进入这场考试、以什么身份被核验"，由审计与名册读写面使用；它**不**冻结
+  `candidate_profiles.fields` 的字段定义，也**不**提供"按考试当时字段定义
+  渲染姓名/资料"的读面，更不得导出为考生/报表身份投影。普通展示与报表仍读
+  **当前**身份资料与字段定义（EXSEM-015 后半句、`REPORTING_IDENTITY_POLICY`
+  不变）。因此：
+  - `REPORTING_IDENTITY_POLICY` 不变；
+  - `AUDIT_GRADE_IDENTITY_POLICY = NOT_CURRENTLY_SUPPORTED` 不变：本 ADR 没有
+    新增任何"重建考试当时身份制品"的产品读写面；
+  - 会把常量翻转的行为是：新增按历史字段定义渲染/导出的 API、报表或审计读
+    面，或把名册冻结快照当作通用身份重放源。这些都必须另走显式决策。
+- **Q6/Q10-a 的 EXSEM §6 记录义务。** 若 Owner 采纳 Q10-a 的"入场冻结登记
+  快照"，本 ADR 的 ACCEPTED 文本必须按 `exam-semantic-boundaries.md` §6 记录
+  一次具名、范围受限的说明：点名 EXSEM-015 后半句的边界，声明该冻结只服务
+  准入证据与审计，不改变归属句、不产生报表身份重放、不改变上述两个常量。
+  不得只在本 ADR 里断言"常量不变"而不记录该说明。
 
 ### D6 — 结果交付默认值
 
@@ -254,58 +501,129 @@ actor_id) → users` 的 DB 强制、`command_type` 被 CHECK 限定为工作人
 
 ```text
 交卷 → 本次交卷确认（所有考生，含无账号）
-成绩定稿 → 发布门（EXSEM-018 权威不变）
-无账号考生 → 由获授权机构人员经现有成绩导出流程线下交付
+成绩定稿 → 发布门（EXSEM-018 权威不变；必须以 resultsPublishedAt 为前置）
+无账号考生 → 由获授权机构人员经"面向考生交付"的发布门后导出线下交付
 ```
 
-- **获准后的实现义务**：成绩导出与阅卷工作面必须包含无账号考生。已知的结构性
-  障碍是经 `candidateProfiles.userId → users` 的 innerJoin——全库考生路径
-  （排除测试）共 5 处：`attemptRepo.ts` 两处（`listGradedByExam` 成绩列表与
-  `listByExam` 监考面板全状态列表）、`attemptGradingEntryRepo.ts` 两处
-  （`listPendingManualQueue` 阅卷待办队列与 `countPendingManualQueue` 队列
-  计数）、`gradingQueueRepo.ts` 一处（`findCandidateWithUser` 档案+用户解析）。
-  另有第 6 处不同性质的耦合：管理端候选搜索以 EXISTS 子查询按
-  `users.name`/`users.username` 过滤（`candidateRepo.ts` 的分页列表），无账号
-  考生在该搜索面结构性不可见。上述清单是起草时点快照；实现时必须以全库重扫
-  （`innerJoin(users`、对 `users` 的 EXISTS 子查询等耦合模式）代替硬编码
-  清单逐点核对。无账号考生在这些读面同样结构性缺席；改造时不得弱化机构隔离
-  与发布可见性语义。
+- **发布门是交付前置，不是仅"成绩定稿"。** 现有管理端成绩导出
+  （`GET /exams/:id/scores` 与 `GET /exams/:id/export/scores`）只校验
+  exam finished / no unresolved / graded，**不检查 `resultsPublishedAt`**，
+  且管理端全量视图按设计绕过 `resultVisibility`。因此不得把该管理端导出
+  直接当作考生交付通道。实现义务：面向考生的交付（含线下）必须使用经过
+  `resultsPublishedAt` 校验的交付面，或在 staff 交付步骤中显式校验发布
+  状态并把该确认写入审计；发布前确需交付的属于例外，必须显式列出并请
+  Owner 裁决，不得默认。
+- **获准后的实现义务：无账号考生必须出现在导出与阅卷工作面。** 已知的
+  结构性障碍按四类处理（"5 处 innerJoin"的数量正确，但清单只是示例）：
+  1. JOIN 缺席：`attemptRepo.ts` 两处（`listGradedByExam` 成绩列表/导出、
+     `listByExam` 监考面板全状态列表）、`attemptGradingEntryRepo.ts` 两处
+     （阅卷待办列表与计数）、`gradingQueueRepo.ts` 一处（档案+用户解析）。
+     改 LEFT JOIN 时机构谓词必须移入 `ON`，否则 `NULL = org` 为 UNKNOWN，
+     行仍被过滤（`recoveryRepo` 的 `leftJoin(..., and(join, org))` 是正确
+     范式）；`candidateUser.name` 等未防护解引用必须同步处理。
+  2. `leftJoin` + fail-closed：`recoveryRepo` 三处事故聚合/恢复上下文/
+     事故队列在 `displayName === null` 时 503；管理端候选列表/PATCH 逐行
+     失败即 503（按分页页失效）。必须定义无账号档案的期望投影，不得把
+     503 当正常缺席。
+  3. EXISTS 过滤：管理端候选搜索按 `users.name`/`users.username` 过滤，
+     无账号考生结构性不可见；必须决定"名册来源不计入默认搜索/列表"还是
+     "按名册字段搜索"。
+  4. 归属判据、wire 契约与写侧依赖：own-scope 的
+     `ownerUserId === ctx.actorId`、`userId: z.string().uuid()` 非空契约、
+     以及结果发布/报名通知的 `recipient_user_id NOT NULL` 事务内写。
+  上述清单是起草时点快照；实现时必须以**全库重扫引用
+  `candidateProfiles.userId` / `candidate_profiles.user_id` 的位置**作为
+  唯一口径（含 innerJoin、leftJoin、EXISTS、`==`/`===` 比较、按 userId 的
+  等值查询、wire 契约与事务内通知写入），不得以"改 innerJoin"代替完整
+  处置。改造时不得弱化机构隔离与发布可见性语义。
 - 已消费的准考凭证不兑换成绩；自助查分默认**不开放**（若开放，另行核验并签发
   只读结果凭证，独立定义有效期与撤销——见 Q8）。
 - 已有账号考生的查分遵循原有权限与可见性。
 
-### D7 — 迁移顺序与两段回退
+### D7 — 迁移顺序、租约上线与两段回退
 
 迁移顺序（每步独立可验证，获准后按切片实施）：
 
 ```text
 1. 收敛现有账号路径的主体解析与资源授权（不新增表）
-2. 补可选绑定表示，核对现有一对一假设的调用者
-3. 切换读取（导出等调用点支持无账号档案）
-4. 最后才开放创建无账号档案与名册凭证发放
+2. 补可选绑定表示（来源维度、可空 user_id/独立表），按 D2 的四类清单核对调用者
+3. 切换读取（导出、阅卷、监考、恢复、通知写入支持无账号档案）
+4. 新增受保护路由与授权词汇（capability/scope/preset/audit action/route registry）
+5. 开放名册档案创建、凭证发放与准入会话（仍不启用租约 enforcement）
+6. 上线租约/代际：新增表与列（默认空）；在途 attempt 由首次授权请求签发租约，
+   或按冻结策略一次性回填；先 shadow（只记录"会拒绝"）、再灰度 enforcement、
+   最后全量
+7. 最后才启用 requireSingleActiveDevice 的发布校验（draft 可编辑；已发布不可改）
 ```
+
+**在途 attempt 的上线规则：** 部署时没有租约/代际的 attempt 必须被显式纳入
+——要么在首个受保护请求按当前会话签发租约（该请求视为首持有），要么由运维
+一次性回填；不得直接开启 enforcement 把在途考生锁在外面。上线前的 attempt
+视为"代际 0"，旧端与新端都按代际 0 处理，直到首次换机推进代际。回退时：
+R1 可整体关闭 enforcement 并**保留**已签发的租约行（不删除、不复活旧代际）；
+R2 必须保留已开考人员的租约/会话校验与作答、恢复路径，只关闭新入场与凭证
+发放；不得通过回退让已被换机撤销的旧租约重新可用。
 
 **两段回退门槛（每段都可独立退回而不破坏已提交事实）：**
 
 - **R1（无账号数据出现前）**：新表示只有读侧扩展时，可整体恢复旧读取路径；
   此时不存在需要保留的新事实。
 - **R2（首位无账号考生出现后）**：可以关闭新的无账号入场与凭证发放入口，但
-  **必须保留**已开考人员的恢复（restore）、阅卷与查分/交付路径——关闭入口不
-  是撤销已接受的履约义务（与 ADR-022 D5 的 downgrade 原则同构）。
+  **必须保留**已开考人员的作答、恢复（restore）、会话/租约校验、阅卷与
+  查分/交付路径——关闭入口不是撤销已接受的履约义务（与 ADR-022 D5 的
+  downgrade 原则同构）。"恢复"在此同时包括作答 restore 命令与恢复操作所需的
+  只读上下文；含无账号考生的机构若这些读面仍因 `users` 依赖 503，R2 不能
+  声称成立。
 
-回退不要求删除已提交事实（不可变），只关闭新写入入口。
+回退不要求删除已提交事实（不可变），只关闭新写入入口。产品能力
+（`admission.roster`、`attempt.single_device`）的默认组合不在本 ADR 预判：
+任何默认启用变更必须同时更新 catalog、preset 与 ADR-022 的漂移 oracle。
 
 ### D8 — 作答租约（answer lease）与授权换机
 
-对要求单端作答的考试，以**作答租约**同时控制作答期的读取与写入。租约是
-attempt 上的**作答会话持有证明**，与账号层 `authEpoch`（其吊销范围是用户凭据）
-正交；作答写入代际按 attempt 管理。
+**策略载体与适用范围。** "要求单端作答"是 per-exam 策略，必须落在已发布考试
+的冻结配置里：新增 `controlFlags.requireSingleActiveDevice`（draft 期可编辑，
+发布后随 `controlFlags` 冻结；已发布考试仍只允许改 `openAt`/`closeAt`），并由
+发布期校验拒绝运行时无法履行的组合；实现必须同步更新 `ControlFlags` 类型、
+`UNSUPPORTED_CONTROL_FLAGS`、发布校验与能力登记。已创建 attempt 只受其创建
+时的冻结策略约束，考试进行中修改配置不影响在途 attempt。该能力登记为产品
+能力 `attempt.single_device`（D7、ADR-022 登记义务）。
 
-**租约语义：**
+**授权定性。** 租约是 **post-auth 会话持有因子**：只 deny、不 grant，永不进入
+`ctx.capabilities`；任何有效租约仍须先通过 authenticate → capability +
+ownership。它不替代 EXSEM-007 的版本/幂等/冲突权威，也不替代 EXSEM-008 的
+冻结权威；**租约不承担答案完整性**（那是 EXSEM-007/008 的职责），只承担会话
+持有，因此 ADR-012 的 "not a security boundary" 在完整性意义上仍然成立；
+相对 ADR-012 的具名修改仅限"持有证明可拒绝访问"这一点，见 Relationships。
+
+**租约对象（获准后新增存储）：**
 
 ```text
-签发：首次入场（账号路径或凭证兑换）至多产生一个活跃租约（首并发兑换亦然）
-持有：服务端以请求携带的有效租约识别作答会话
+attempt_leases: organization_id + attempt_id（(organization_id, attempt_id)
+  复合 FK → exam_attempts）、generation、holder_kind
+  （account_session | admission_session）、holder_session_id、
+  token_digest（SHA-256，高熵一次性令牌，不存明文）、
+  issued_at/expires_at/revoked_at/superseded_at
+每个 attempt 至多一个活跃租约（partial unique：revoked_at/superseded_at 为空）
+租约的查询与写入一律带 org anchor；token 只在对应 holder 会话中兑换，
+  绝不出现在 URL/query
+```
+
+**签发与持有：**
+
+```text
+签发：attempt 创建事务内铸造（账号路径绑定登录会话；名册路径绑定准入会话）；
+  首并发只产生一个活跃租约（partial unique + CAS）
+下发：start/claim 的响应以 Set-Cookie（HttpOnly + SameSite=Strict）下发租约
+  令牌；响应体、前端存储与日志均不含令牌
+有效期：活跃租约随 attempt 存活（终止/撤销/被取代才失效），不得设置短 TTL
+  在作答中把持有者踢出；handoff 才是短 TTL 对象
+持有：服务端以请求携带的租约令牌识别作答会话；令牌只经 HttpOnly +
+  SameSite=Strict cookie（浏览器）或显式 header（受限 kiosk），
+  禁止 body/URL/query；写请求另行要求同源校验（Sec-Fetch-Site 等价断言）
+请求校验以"租约令牌 + 同一 attempt 归属"为准，不以 holder_session_id 相等
+  为条件（账号 JWT 到期重登不改变持有证明）；holder_session_id 只用于
+  handoff 目标绑定与审计
 持有当前租约时：刷新、重连、扫码重试沿用原授权
 拿不出当前租约时（清 Cookie、换浏览器、换机）：即使坐在原机位，
   也须经考务重新核验与授权交接
@@ -313,53 +631,161 @@ attempt 上的**作答会话持有证明**，与账号层 `authEpoch`（其吊�
 静态准考码在有活跃租约时不得兑换出第二份活跃租约
 ```
 
-**授权换机（authorized takeover）事务：**
-
 ```text
-换机命令携带唯一操作标识（operationId 幂等；同一操作重复送达只产生一次交接）
-事务内核对：资格 + attempt 当前状态 + 预期旧代际
-提交时：推进作答代际 + 记录交接（操作人、受影响考生、授权依据）
-两个针对同一旧代际的不同换机指令至多一个生效（其余进入冲突分支）
+attempt_lease_handoffs: organization_id + attempt_id、request_id、generation、
+  operation_id、target_session_id、expires_at、consumed_at
+  （服务端一次性记录，不向操作员或不安全通道传输任何 bearer secret）
 ```
 
+**授权换机（authorized takeover）协议：**
+
+```text
+1. 新端先用自己的会话发起换机请求（POST /attempts/:attemptId/lease/takeover-request，
+   authenticate + 新端账号/准入会话）：服务器返回短时 request id（绑定
+   attempt + 新端会话，不授予任何权限）。操作员控制台只看到/输入该 request id，
+   不能代替新端持有租约。
+2. 考务在目标 attempt 上执行换机命令（operationId + 预期旧代际 + request id +
+   授权依据），同一事务内推进代际并创建一次性 handoff 记录：绑定
+   org + attempt + 新代际 + operationId + request 对应的新端会话，短 TTL
+   （默认 300 秒，服务器时间为权威）。handoff 不返回给操作员、不写入 URL，
+   审计只记录 handoff id 与新旧代际。
+3. 新端调用 POST /attempts/:attemptId/lease/claim（authenticate，
+   Scope.Attempt）：服务端按 attempt + request id + 新端会话匹配未消费且未
+   过期的 handoff，CAS 消费；成功后在同一事务内铸造新租约并把旧租约标记
+   superseded。handoff 重放/并发兑现至多一次成功；会话不符一律按未持有处理。
+4. 交接提交后旧租约立即失效；旧端后续请求按入口线协议被拒。
+   handoff 过期未兑现时，attempt 停在"新代际、无持有者"：旧端不可恢复，
+   新端只能重新发起 request 并由考务重发 handoff（同一 operationId 幂等
+   返回原结果；新 operationId 可以再次推进代际）。不得让过期 handoff 把
+   attempt 永久锁死。
+```
+
+**换机事务（EXSEM-014 + 规范锁序）：**
+
+```text
+Enrollment → Attempt → Exam（与 restore/scanner 同序）
+→ ensureAttemptDeadlineReconciled（先对账；已过期则冻结为 submitted）
+→ 终态（submitted/graded/voided）→ 返回 terminal，不推进代际、不生成 handoff
+→ 否则核对状态（in_progress|disrupted）与预期旧代际
+→ 写 attempt_command_receipts（扩 command_type='lease_takeover'）仲裁 operationId
+→ 推进代际 + 写 handoff 记录 + 审计（操作人、考生、依据、旧/新代际）
+→ 刷新 lastActivityAt = greatest(lastActivityAt, now)
+→ disrupted 情况：同时写入 0 补偿的交接 outcome（eligibleSeconds = 0，
+   不写 deadlineAt、不插 adjustment），使后续恢复不可能触发 bounded_grace
+```
+
+REPEATABLE READ 下 A 行上的并发修改以 40001 失败并由 `executeInTransaction`
+整事务重试；重试后按新快照重新判定状态/代际，`(organization_id, operation_id)`
+唯一约束保证同一操作只产生一次交接。两个针对同一旧代际的不同指令至多一个
+生效，另一个进入冲突分支。
+
+**授权、审计与回执入口（ADR-010 受保护路由）：**
+
+- 新增 `Permission.AttemptDeviceTakeover`（`attempt.device.takeover`），
+  scope = `Scope.Attempt`；route registry 新增
+  `POST /attempts/:attemptId/lease/takeover-request`（考生会话侧，仅生成
+  request id）、`POST /attempts/:attemptId/lease/takeover`（staff，模式
+  `handoff` | `revoke`）与 `POST /attempts/:attemptId/lease/claim`
+  （考生会话侧，兑现 handoff）。`takeover-request` / `claim` 使用现有
+  own-attempt 归属（账号会话）或凭证会话 scope，不需要 staff 权限；它们
+  只产生/消费受限的一次性记录，不授予作答权。
+- `revoke` 与 `takeover` 共用同一事务与权限：`revoke` 同样推进代际但不生成
+  handoff（安全撤销，区别于交接）；两者都写审计
+  `attempt.lease.takeover` / `attempt.lease.revoke`。
+- `attempt_command_receipts` 复用为唯一 `(org, operation_id)` 仲裁者：迁移扩展
+  `command_type` CHECK 到 `('force_submit','misconduct_mark','lease_takeover')`，
+  `actor` 是 staff users 行（复合 FK 仍成立），`result_payload` 记录旧/新代际
+  与 handoff 标识，`request_payload` 记录 attemptId + 预期代际。
+- 首个切片的默认授予是 **Admin-only**；Proctor 若需执行换机，必须经
+  `proctorAccess` / preset 的显式授予（与 `attempt.force_submit` /
+  `misconduct` 的 admin-only 现状一致），该授予是独立产品决定（Q12）。
+
 **失效边界 = 交接事务提交时刻。** 此后，该 attempt 的所有受保护入口都必须
-校验当前租约：
+校验当前租约。下表给出**精确插入点**，实现不得另择更早/更晚的位置：
 
-| 受保护入口 | 现有落点 |
+| 受保护入口 | 代际/持有校验的插入点与方式 |
 | --- | --- |
-| 题面 / 状态 / 剩余时间读取（`GET /attempts/:id` 等） | 归属核对处 |
-| take 快照（`GET /candidate/attempts/:attemptId/take`） | 截止对账同一入口 |
-| 保存 | 锁内主体核对处（`attempts.candidate.ts` 已定位）加代际条件 |
-| 心跳 | 状态条件写处（同文件已定位）加代际条件 |
-| 恢复（restore） | 两条调用路径均须校验：`POST /attempts/:attemptId/restore`（事务外 `getOwnedAttempt` 投影读 + 事务内 `restoreInterruptedAttempt`，锁 enrollment → attempt）与 start 路由 `startOrRestoreAttempt` 的 disrupted 分支（转入同一恢复命令） |
-| 提交 | `submitAttempt`/`submitAndGradeAttempt` 锁内复核 |
-| 附件读取 | 当前无服务端通道；若建通道必须经租约校验（Q4） |
-| 客户端遥测（`POST /client-events`） | advisory 写入口：attempt 归属链按 owner user 与当前登录 user 比对（`clientEventReferenceNormalizer.ts` 的 `ownerUserId === actorId`；当前 user↔profile 一对一下与 candidate 核验等价），事件本身非权威（`clientEvents.ts` 契约注释）；换机后是否加代际条件见 Q11 |
+| 题面 / 状态 / 剩余时间读取（`GET /attempts/:id`） | `getOwnedAttempt` 之后、响应构造之前；代际与 attempt 内容必须来自同一快照语句或同一事务。状态派生面（`GET /candidate/exams`、`GET /candidate/exams/:examId`）对非当前持有者必须隐藏 attempt 状态/动作字段，而不是继续返回 |
+| take 快照（`GET /candidate/attempts/:attemptId/take`） | A 行锁内、`ensureAttemptDeadlineReconciled` **之前**（避免非持有者触发对账写）；归属核对保持在现有位置 |
+| 保存 | A 行锁内。代际校验必须**晚于** known-receipt 识别、**早于**任何写入：replay 返回原结果，新写入才拒绝 |
+| 心跳 | 条件 UPDATE 的 WHERE 加代际谓词（与 org/id/status 同句）；零行时按归属已通过的前提分类 status 终态 vs 代际失效，返回对应线协议 |
+| 恢复（restore） | 两条调用路径均须校验，且必须在 `lockEnrollmentAndAttempt` / `findByIdForUpdate` 之后、任何状态变更或补偿之前。期望代际必须是 `restoreInterruptedAttempt` 的显式输入（新参数或 capability 扩展），不得只放在事务外投影读 |
+| 提交 | `submitAndGradeAttempt` 的 A 锁内；`graded`/已提交幂等返回**先于**代际比较，其余路径在 reconciliation/submit 写之前校验。不得把代际条件塞进 `submitAttempt`——它无 candidate 参数且被惰性对账与截止扫描器复用 |
+| start（新建 / resume / disrupted） | 三个分支都必须校验：新建分支以准入会话/账号会话为持有证明并在创建事务内铸租约；`in_progress` resume 分支在 A 锁内、返回 attempt 之前校验（该分支会返回完整题面、已确认答案与附件 URL）；`disrupted` 分支转入 restore，按 restore 规则校验 |
+| 排队（`POST /attempts/:examId/queue`） | 名册路径要求准入会话（S1/S2）；账号路径沿用登录会话。不得用静态码或 candidateId 充当持有证明 |
+| 附件读取 | 当前无服务端通道。**已交付的外部 URL 无法由服务端收回**；Q4-a 只能约束"新交付"（发布时导入服务端存储 + 快照改写为 opaque ref + 下载端点经租约/代际校验）；Q4-d 则首轮禁止含附件试卷。Q4-b/c 下该行不构成可撤销承诺 |
+| 终态只读面（已交卷/已评分结果、`GET /scores/attempts/:attemptId` 的已发布结果） | **豁免**租约持有证明，但保留 authenticate + capability + ownership；租约不参与终态读取 |
+| 客户端遥测（`POST /client-events`） | advisory 写入口，见 Q11；当前归属证明要求 `ownerUserId === actorId`，无账号/未绑定档案无法锚定 attempt，且无账号考生无法通过 authenticate |
 
-**分支语义：**
+**检查顺序（不可重排）：** authenticate（401，不泄露）→ capability +
+ownership（403/404；所有权失败一律 404）→ 持有证明/代际（旧代际 →
+`LEASE_REVOKED`）。未知/不匹配的令牌与旧代际返回同一语义，不构成对他人
+attempt 的存在性 oracle。
 
-- 可验证为**该作答的旧租约** → 统一进入撤销分支（线协议状态码见 Q7；
-  `409 LEASE_REVOKED` 为候选），前端得到专用冲突响应后停止该卷的写入与重试，
-  提示"本次作答已在另一设备继续"，忽略晚到的旧响应；
+**分支语义与逐入口线协议：**
+
+- `save`：HTTP 200 + `{accepted:false, reason:"LEASE_REVOKED"}`（扩展
+  `SaveAnswerRejectReasonEnum` 与 OpenAPI/契约；前端停止该卷写入与重试）；
+- `take` / `restore` / `start`（resume）/ `submit` / `heartbeat`：`409` +
+  语义码 `LEASE_REVOKED`；
+- **已确认操作的幂等返回优先于代际拒绝**：save 的 known-receipt replay 与
+  submit 的 `graded`/already-submitted 幂等返回必须先于代际比较（保持
+  ADR-012 的 `Idempotent replay` 与 `Submission must be idempotent`）；只有
+  会产生新写入或新状态转换的请求才进入 `LEASE_REVOKED`。这是 D8 的硬性
+  条款，实现不得把代际判断前移到协议准备阶段；
+- **同代际内**，EXSEM-007 的版本/幂等/冲突协议与 `exam_answer_save_receipts`
+  的 replay 元数据完全保留；租约只在写入并发边界多核验一个"当前代际"条件，
+  不改变保存协议语义。不可变的 **staff 命令回执**仍只属于
+  `attempt_command_receipts`，两者不得混称；
+- 可验证为**该作答的旧租约** → 撤销分支：前端得到专用冲突响应后停止该卷的
+  写入与重试，提示"本次作答已在另一设备继续"，忽略晚到的旧响应；
 - 未知凭证或越权资源 → 继续走现有认证、授权与资源隐藏规则（不泄露存在性）；
-- 服务端截止收卷以**系统身份**按领域规则执行，不受考生租约影响。
+- 服务端截止收卷以**系统身份**按领域规则执行，不受考生租约影响；提交入口的
+  租约条件不得进入 `submitAttempt` 的通用语义（它被系统路径复用）。
 
-**交错语义：**
+**线性化（逐入口类型）：**
 
-- 旧端先提交成功 → 新端读取已交卷状态（幂等已交卷路径不变）；
-- 换机先提交（代际已推进）→ 旧端的后续写入失效；
-- 服务端已确认的旧答案可恢复；旧端尚未获得服务器确认的草稿只能提示"未获确认"；
-- **同代际内**，EXSEM-007 的版本、幂等与冲突协议及不可变命令回执完全保留——
-  租约不改变保存协议语义，只在写入并发边界多核验一个"当前代际"条件。
+- 写入（save / submit / restore / start-resume / heartbeat）：A 行锁内比较，
+  或把代际放进同一条条件 UPDATE 的 WHERE。REPEATABLE READ 下快照早于换机
+  提交的锁定读以 40001 失败，事务重试后必然读到新代际并拒绝；READ COMMITTED
+  的 start 在锁定读上直接看到最新已提交行。
+- 只读（GET / take / 状态面）：代际与内容必须在同一语句或同一事务快照中
+  读取（take 已持 A 锁；GET 需新增一次带代际的同快照读）。"请求开始"定义
+  为该语句开始；在换机提交之后开始的请求一定看不到旧代际。
+- 不允许"先读投影、后条件写"的跨语句组合承担持有证明（heartbeat 现状）。
 
-**手动提交 × 换机 × 截止收卷**：全部在既有事务与并发协议内对账（EXSEM-013/014
-纪律），恰有一个冻结答案集与一份评分工作集；租约不引入新的计时真相
-（EXSEM-011/012 不变）。
+**终态策略：** 终态 attempt 不参与换机（返回 terminal，不推进代际、不生成
+handoff）；旧端先提交成功后，新端读取已交卷/已发布结果属终态只读豁免，
+不受租约约束；旧端的提交重放返回幂等结果，不产生第二份冻结答案或评分
+工作集。
 
-**与 ADR-012 的关系**：本条款将其"Device takeover must invalidate or supersede
+**交错矩阵（每条交错逐格判定，替代"各自收敛"的性质描述）：**
+
+| 交错 | attempt 终态 | 提交事实 | 旧端可观察 | 新端可观察 |
+| --- | --- | --- | --- | --- |
+| 旧端提交先，换机后 | submitted/graded；换机返回 terminal，不推进代际 | `submissionReason=candidate`，`submittedAt` 为旧端提交时刻 | 重放返回幂等结果 | 终态只读结果（发布门后） |
+| 换机先，旧端提交前 | 代际已推进；旧端新写入/提交被拒 | 若对账已冻结则为 `deadline`；否则等待新端提交 | `LEASE_REVOKED` | 持有新租约，可提交 |
+| 换机与截止收卷交错 | 先对账：已过期则冻结为 submitted，换机返回 terminal | `submissionReason=deadline` | 提交重放返回 `deadline_frozen` 幂等结果 | 看到终态，不再持有作答权 |
+| 换机与手动提交并发 | A 锁串行化，先提交者决定终态 | 先提交者的 reason | 旧端要么幂等结果、要么 `LEASE_REVOKED` | 同左（按代际） |
+| 旧端 save 与换机并发 | 提交前已接受的 save 保留为服务器确认答案 | 不产生第二份答案集 | 换机后新 clientSeq 被拒 | 可恢复已确认答案；未确认草稿不恢复 |
+
+**与计时真相的交互（EXSEM-011/012、ADR-013）：** 换机事务刷新
+`lastActivityAt`（`greatest`），使交接窗口不被心跳扫描器误判为断开；若换机时
+attempt 已 `disrupted`，换机命令写入 **0 补偿**的交接 outcome（不写
+`deadlineAt`、不插 adjustment），新端恢复只重建该 outcome，不会触发
+`bounded_grace`。因此租约不引入新的计时真相；"要求换机换补时"的激励被显式
+关闭（ADR-013 的 operator 信任分级在此具体化为零授予）。
+
+**缓存与载体：** 所有返回 attempt/题面/答案/附件的考生响应
+（`GET /attempts/:id`、start、take、submit、restore 与状态面投影）必须设置
+`Cache-Control: no-store`。租约/准入会话令牌只走 HttpOnly +
+SameSite=Strict cookie 或显式 header，禁止 URL/query/body 传递。
+
+**与 ADR-012 的关系**：本条款把其"Device takeover must invalidate or supersede
 the previous active writer / High-risk supervised device takeover may require
-operator approval"具体化为上述事务与入口清单；换机的遥测沿用其
-`device_takeover_requested/succeeded/failed` 事件词汇与字段白名单。
+operator approval"具体化为上述事务、协议与入口清单；具名 amends 的范围见
+Relationships。换机的遥测沿用其 `device_takeover_requested/succeeded/failed`
+事件词汇与字段白名单；旧端交接后的 `client-events` 见 Q11。
 
 ## Independent boundaries（本 ADR 不吸收、不授权）
 
@@ -381,6 +807,14 @@ operator approval"具体化为上述事务与入口清单；换机的遥测沿�
    "No device/session binding"）。
 5. **#587 账号登录包络。** Argon2 口令验证的成本与运行包络不因名册/租约路径
    改变；反之，高熵凭证也不得被口令硬化语义拖累。
+6. **附件资产存储与 Asset authority（`ContentDocumentV2`）。** Q4-a 的"导入
+   服务端可控存储 + 快照改写为 opaque ref"需要资产实体、生命周期与回源策略，
+   本 ADR 不定义该模型；Q4-d 是首轮显式避免引入该依赖的路径。附件 URL 的
+   scheme/host 校验策略同样属于该独立设计，不得在租约入口里临时发明。
+7. **自助认领/账号合并策略。** 首个切片只做获授权人员核验；联系方式验证码
+   认领、两档案归并、批量名册导入的冲突策略是独立的产品/安全决定。本 ADR
+   只规定冲突必须**拒绝**（`CANDIDATE_IDENTITY_CONFLICT`）而非自动解绑，
+   不预判归并算法。
 
 ## Open questions（待 Owner 裁决；每项含选项与推荐）
 
@@ -388,15 +822,16 @@ operator approval"具体化为上述事务与入口清单；换机的遥测沿�
 | --- | --- | --- | --- |
 | Q1 | 归属路径确认 | ① 保留 `(organizationId, candidateId)` + 账号改可选绑定（本 ADR 主路径）；② 引入考试范围持久参与者，candidateId 降为映射，分阶段迁移 | **①**。对 EXSEM-015 仅依赖+细化，历史数据零迁移；②须按 EXSEM §6 显式 superseding，且"迁移中只有一个权威、旧记录可读"的证明成本高。触发②的条件：产品要求临时记录完全独立于机构档案 |
 | Q2 | 准考凭证载体 | a. 高熵随机码 + SHA-256 + CAS（tokens.ts 范式）；b. HMAC 结构化码（可离线校验但引入密钥分发）；c. 无码、纯考务人工核验 | **a**，首个切片单机制；与 #645 "高熵令牌用 fast hash/HMAC 而非口令硬化"一致，且复用已验证范式 |
-| Q3 | 无账号审计主体表示 | a. `audit_logs.actor_id` 用闭集前缀约定 `candidate:<candidateId>`（该字段无 FK，零迁移）；命令回执保持 staff-only 语义；b. 考生侧命令归属出现需求时，为回执另建结构化存储/列；c. 放宽/改造回执复合 FK（`attempt_command_receipts_actor_fk`）；d. 仅写 metadata JSON | **a** 起步，需要时 **b**；**c** 仅在证明需要 DB 级一致性/检索时评估——放宽会拆掉迁移 0028 落地的"跨机构 actor 不可入账"身份图强制，属须呈报 Owner 的显式取舍；d 不利于检索与约束，不推荐 |
-| Q4 | 附件受保护通道 | a. 服务端代理通道，经租约校验后回源/回存储；b. 短时效签名 URL，换机提交时失效；c. 维持自由 URL 直读（Owner 接受正式机考验收缺口） | **a**（与租约同一校验点，失效语义最干净）；b 需要额外签名基础设施；c 与 #678 r3 基线 §7.2 "附件等直读通道若允许旧授权继续下载，则正式机考的验收尚未完成"相抵触（r4 现行段同义要求"交接提交后旧端的新请求覆盖题面、附件、详情/状态、恢复、保存、心跳、提交"），仅可作为非正式考试场景的显式接受 |
-| Q5 | 账号绑定表示与认领验证 | a. `candidate_profiles.user_id` 改可空（保留一对一唯一索引）；b. 独立绑定表（保留绑定历史/归并证据）；认领验证：授权人员核验 vs 自动化（已有联系方式验证码） | **a** 为最小迁移 + 认领先走获授权人员核验，自动化认领在 a 落地后按需追加；b 保留为需要绑定历史审计时的演进方向 |
+| Q3 | 无账号审计主体表示 | a. `audit_logs.actor_id` 用 `candidate:<candidateId>` 命名空间（该字段无 FK，零迁移），并以品牌类型 + 构造器/解析器 + 前缀/UUID/org 范围断言实现（照 `systemActor` 机制）；命令回执保持 staff-only 语义；b. 考生侧命令归属出现需求时，为回执另建结构化存储/列；c. 放宽/改造回执复合 FK（`attempt_command_receipts_actor_fk`）；d. 仅写 metadata JSON | **a** 起步，需要时 **b**；**c** 仅在证明需要 DB 级一致性/检索时评估——放宽会拆掉迁移 0028 落地的"跨机构 actor 不可入账"身份图强制，属须呈报 Owner 的显式取舍；d 不利于检索与约束，不推荐 |
+| Q4 | 附件受保护通道 | a. 服务端代理通道：发布时把附件导入服务端可控存储、把冻结快照改写为 opaque ref、下载端点经租约/代际校验——三件事缺一不可；b. 短时效签名 URL + 校验时复查 lease/generation（b 不是 a 的替代，只是传输层）；c. 维持自由 URL 直读（显式接受正式机考缺口）；d. **首轮缩小范围**：要求单端作答的考试在发布时禁止任何题级附件（所有题 `attachments` 为空），含附件试卷不启用该策略 | **d 作为首个切片**（可诚实关闭验收第 3 条的附件维度），**a 作为随后目标**；b 无法收回已交付 URL、过期前也无法失效；c 与 #678 r3 基线 §7.2 "附件等直读通道若允许旧授权继续下载，则正式机考的验收尚未完成"相抵触（r4 现行段同义要求"交接提交后旧端的新请求覆盖题面、附件、详情/状态、恢复、保存、心跳、提交"），仅可作为非正式考试场景的显式接受 |
+| Q5 | 账号绑定表示与认领验证 | a. `candidate_profiles.user_id` 改可空（保留一对一唯一索引）；b. 独立绑定表（保留绑定历史/归并证据）；认领验证：授权人员核验 vs 自动化（已有联系方式验证码） | **a** 为最小迁移 + 认领先走获授权人员核验，自动化认领在 a 落地后按需追加；a 的唯一索引只约束**已绑定**行（`(org, NULL)` 不冲突），未绑定去重由名册注册键承担，目标用户已有档案时的冲突按 D2 拒绝而非自动解绑；b 保留为需要绑定历史审计时的演进方向 |
 | Q6 | 身份证据粒度（D5 最小集确认） | D5 列出的三件套（名册登记字段 / 凭证与交接审计 / 绑定事件账本）vs 更强的考试当时档案字段冻结 | **三件套**。普通报表仍按 EXSEM-015 读 live；字段冻结等于引入审计级身份重放，须翻转 `AUDIT_GRADE_IDENTITY_POLICY`，成本另评 |
-| Q7 | 租约失效线协议 | a. `409` + 语义码 `LEASE_REVOKED`（#678 r3 基线 §7.2 候选；r4 现行段未定状态码）；b. `403`；c. `404` 折叠进资源隐藏 | **a**：显式冲突语义驱动前端"停止写入与重试"的专用分支；b 混淆权限语义；c 无法区分"未持有"与"已失效"，前端无法给出正确提示 |
+| Q7 | 租约失效线协议（逐入口） | a. 写面统一 `409` + `LEASE_REVOKED`，但 save 继续用 200 + `{accepted:false, reason}` 并扩展 `SaveAnswerRejectReasonEnum`；b. 所有入口统一 409；c. 全部折叠进 404 资源隐藏 | **a**：save 的既有拒绝通道是 200 + reason 闭集（`STALE_VERSION`…`INVALID_ANSWER`），改成 409 会改变前端分支/重试语义；扩枚举 + OpenAPI/契约同步是显式清单。take/restore/start-resume/submit/heartbeat 用 409。b 破坏 save 契约；c 无法区分"未持有"与"已失效" |
 | Q8 | 无账号考生自助查分 | a. 默认不开放，仅授权人员导出交付；b. 开放只读结果凭证（独立有效期/撤销） | **a**（首个切片）；b 另立设计评审后再裁 |
 | Q9 | 回退门槛确认 | D7 两段（R1 旧读取可恢复；R2 关新入场但保留恢复/阅卷/查分）vs 单段（整体开关） | **两段**：R2 是履约义务边界，单段会把"已开考人员"误伤为可丢弃状态 |
-| Q10 | 名册登记字段是否入场冻结 | a. 冻结登记快照（作为准入事实的一部分）；b. 只存引用、读时取 live 档案 | **a**：名册行是机构在入场时刻确认的事实，冻结才可解释"当时是谁在考"；live 投影语义（EXSEM-015 普通报表）不变 |
-| Q11 | 换机后旧端 `client-events` 遥测写入 | a. 加代际条件：交接提交后旧端遥测随其他入口一并失效（该入口归属核验主体是 user——`ownerUserId === actorId`——D2 解绑后不随 candidate 绑定状态变化，代际条件落点同以 user 会话为载体）；b. 保持 advisory 无条件接受，旧端换机后产生的遥测作为其继续操作的取证证据留存 | **b**：该入口契约是 advisory 非权威（事件从不单独构成处罚/状态/截止依据），拒绝写入会改动"接受无条件"契约；交接后旧端的遥测恰是旧端仍存活、仍在操作的证据，对取证有价值。若 Owner 要求失效面整齐覆盖遥测，选 a 并同步修订 `client-events` 契约注释 |
+| Q10 | 名册登记字段是否入场冻结 | a. 冻结登记快照（写入 `exam_roster_entries`，作为准入事实的一部分）；b. 只存引用、读时取 live 档案 | **a**：名册行是机构在入场时刻确认的事实，冻结才可解释"当时是谁在考"；采纳时必须按 D5 记录 EXSEM §6 具名说明；live 投影语义（EXSEM-015 普通报表）不变 |
+| Q11 | 换机后旧端 `client-events` 遥测写入 | a. 加代际条件：交接提交后旧端遥测随其他入口一并失效（落点以租约/代际为载体，不依赖 user 会话）；b. 保持 advisory 无条件接受（前提仍是有效认证会话），旧端换机后产生的遥测作为其继续操作的取证证据留存；c. 仅对已绑定账号考生保留 b，名册/未绑定路径禁用遥测 | **b（仅限已绑定账号考生）**：该入口契约 advisory 非权威，拒绝写入会改动"接受无条件"契约。但 `ownerUserId` 就是 `candidate_profiles.user_id`，绑定/rebind 会改变它——旧文"不随 candidate 绑定状态变化"错误。无账号考生今天无法通过 authenticate，且引用证明要求非空 `ownerUserId`，故 Q11-b 的取证承诺只对已绑定账号考生成立；名册路径若要遥测，必须先实现 candidate-anchored 引用证明（`attempt.candidateId === principal.candidateId` + org），否则按 c 禁用。若 Owner 要求失效面整齐覆盖遥测，选 a 并同步修订 `client-events` 契约注释 |
+| Q12 | 换机授权默认范围 | a. Admin-only（首个切片）；b. Proctor 经显式 `proctorAccess`/preset 授予；c. Teacher/course-scoped | **a**：与 `attempt.force_submit`/`misconduct` 的 admin-only 现状一致，避免首个切片扩大 Proctor 的 attempt 写权限；b 作为独立 scoped 激活，需同时定义 preset、route registry 与审计；c 语义不成立（换机是考试现场的 attempt 操作） |
 
 ## Consequences
 
@@ -407,21 +842,37 @@ operator approval"具体化为上述事务与入口清单；换机的遥测沿�
 - 四种入场机制（账号/名册/临时/联邦）收敛到同一条 attempt 路径，符合
   #645 "ONE ENGINE / MULTIPLE ADMISSION"目标；本 ADR 只落地前两者，后两者有
   明确的独立入口。
-- 换机获得可证明的失效边界（交接事务提交）与完整的受保护入口清单，满足
-  ADR-012 的接管规则而无需改状态机。
+- 换机获得可证明的失效边界（交接事务提交）、逐入口的插入点与线协议，满足
+  ADR-012 的接管规则而无需改状态机；新端通过一次性 handoff 记录取得新租约，
+  不把新租约交给操作员控制台。
 - 审计主体条款的 `audit_logs` 侧零迁移成本（该字段无 FK）；命令回执侧的归属
   是显式取舍而非零成本——其复合 FK 与 staff-only CHECK 是既有 DB 强制
-  （见 Q3）。
+  （见 Q3）。`candidate:` 命名空间按 `systemActor` 的机制（构造器/解析器/
+  范围断言）实现，而不是字符串约定。
+- 准入会话把"已兑换、未创建 attempt"的授权空档显式化，使凭证自然到期不会
+  在等待/作答中踢出考生（#645 验收 12/15），且清 Cookie/撤销/换机各有确定
+  行为。
 - 两段回退把"关入口"与"弃履约"解耦，与 ADR-022 D5 的降级原则同构。
 
 ### Costs / risks
 
-- `candidate_profiles.user_id` 可空化（Q5-a）触及现有唯一索引与若干组装查询，
-  需要迁移与调用点核对（已定位导出双 join 为第一处）。
+- `candidate_profiles.user_id` 可空化（Q5-a）触及现有唯一索引、授权判据、
+  wire 契约、恢复面 fail-closed 与写侧通知依赖，需要迁移与逐点核对（D2/D6
+  的四类清单）；唯一索引对 `(org, NULL)` 不生效，未绑定去重改由名册注册键
+  承担。
+- 新增名册、凭证、准入会话、租约、handoff 五类存储与相应审计/权限/路由条目；
+  迁移与上线顺序必须按 D7，不得先开 enforcement。
 - 租约给每个受保护入口增加一次代际校验；已知热点是保存与心跳（条件写处），
-  需在实现时验证真实 PG 下的并发语义（见验收条款）。
+  需在实现时验证真实 PG 下的并发语义（见验收条款）。`GET /attempts/:id` 等
+  只读面为满足线性化需要新增一次带代际的同快照读，属于读放大成本。
 - 附件通道（Q4）在裁决前，正式机考的换机验收在该维度不完整——这是**现状**，
-  不是本 ADR 引入的缺口。
+  不是本 ADR 引入的缺口。若选 Q4-d，首轮功能性缺口是"含附件试卷不能启用
+  单端作答"；若选 Q4-a，需先做附件存储导入与快照改写（与 Asset authority
+  独立）。
+- 换机把 Proctor 的 attempt 写权限问题显式化：首个切片默认 Admin-only，
+  现场换机若必须由 Proctor 执行，需要额外的 scoped 激活决定（Q12）。
+- 名册来源的考生档案与账号档案共表：默认列表/导出过滤依赖来源维度，若实现
+  遗漏，会把考场临时人员写进机构候选总表。
 
 ## Rejected alternatives
 
@@ -449,17 +900,42 @@ operator approval"具体化为上述事务与入口清单；换机的遥测沿�
 **获准后，首个切片（一场考试、一个考点、一个名册）实现时必须以真实 PostgreSQL
 逐条证明：**
 
-1. 授权换机操作幂等：同一 operationId 重复送达只产生一次交接；
+1. 授权换机操作幂等：同一 operationId 重复送达只产生一次交接（`attempt_command_receipts`
+   的 `(organization_id, operation_id)` 唯一）；
 2. 两个针对同一旧代际的换机指令至多一个生效；
-3. 换机提交后，新端恢复原 attempt、已确认答案与原有效截止；旧端新发起的题面、
-   附件、状态、恢复、保存、心跳、提交全部失效；
+3. 换机提交后，新端凭一次性 handoff 取得新租约并恢复原 attempt、已确认答案与
+   原有效截止；旧端新发起的题面、状态、恢复、保存、心跳、提交全部失效。
+   **附件维度按 Q4 条件化**：Q4-a 下要求旧端经代理的附件请求失效；Q4-d 下
+   该条只对"无附件试卷"成立（附件维度为空）；Q4-b/c 下必须显式标注该维度
+   未覆盖，不得整条勾选；
 4. 清 Cookie 后重扫不能取得第二份活跃租约；有活跃租约时静态准考码兑换不产生
-   第二租约；
-5. 同代际内的版本、幂等与不可变回执语义与既有账号路径完全一致；
-6. 旧端先提交 / 换机先提交、手动提交与截止收卷的交错各自收敛到恰一个冻结
-   答案集与一份评分工作集；
-7. 无账号考生的结果可由授权人员按发布规则经导出交付（导出包含无账号者）；
-8. 现有账号路径回归通过（入场、作答、恢复、提交、查分、导出）。
+   第二租约；handoff 只绑定新端会话、操作员控制台不能兑现；handoff 过期后
+   重发不锁死 attempt；
+5. 同代际内的版本、幂等与 `exam_answer_save_receipts` replay 语义与既有账号
+   路径完全一致；`attempt_command_receipts` 的 staff 语义未被考生主体污染；
+   **换机后，已确认 save 的 replay 仍返回原 accepted 结果，而不是
+   `LEASE_REVOKED`**；
+6. 旧端先提交 / 换机先提交、手动提交与截止收卷的交错按 D8 交错矩阵逐格收敛
+   到恰一个冻结答案集与一份评分工作集；
+7. 无账号考生的结果可由授权人员经**发布门之后**的交付面导出（导出包含无账号
+   者，且 `resultsPublishedAt` 前置被证明；不得使用不校验发布状态的管理端
+   全量导出直接交付）；
+8. 现有账号路径回归通过（入场、作答、恢复、提交、查分、导出）；
+9. 准入会话连续性矩阵（D3 的五场景 × 四阶段）逐格可证：凭证自然到期不把
+   等待/作答中的考生踢出，显式撤销立即生效，兑换未 start 可重试；
+10. 换机在 `disrupted` attempt 上产生 **0 补偿**（无 adjustment、`deadlineAt`
+    不变、不触发 `bounded_grace`）；在 `in_progress` 上刷新
+    `lastActivityAt`，交接窗口不被心跳扫描器 disrupt；
+11. 所有返回 attempt/题面/答案/附件的考生响应带 `Cache-Control: no-store`；
+12. 终态 attempt 的换机返回 terminal 且不推进代际；终态只读面在无租约时仍可
+    读（受 authenticate + capability + ownership 约束）。
+
+**范围声明：** 本 ADR 与首个切片只覆盖 Mode A（账号）与 Mode B（名册）；
+Mode C（provisional）与 Mode D（联邦 LaunchGrant/外部结果）仍在 Independent
+boundaries 中排除，因此 #645 的第 5/6/7/9/10/16/17 条等验收不能由本 ADR 或
+首个切片关闭。任何"已满足 #645 全部验收"的表述都是错误的。
 
 以上任何一条要求修改 EXSEM 冻结语义或 Accepted ADR 时，停止并走显式
-superseding/amending 决策，不得在本 ADR 内隐式扩张。
+superseding/amending 决策，不得在本 ADR 内隐式扩张；Relationships 已具名
+声明的 `amends ADR-010`（考生凭证会话主体）与 `amends ADR-012`（single-writer
+定性范围）随本 ADR 的 ACCEPTED 文本一并生效，不在此停止条件内。
