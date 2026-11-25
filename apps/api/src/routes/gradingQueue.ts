@@ -130,7 +130,9 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
         examId: r.exam.id,
         examTitle: r.exam.title,
         candidateId: r.candidateProfile.id,
-        candidateName: r.candidateUser.name,
+        // Unbound roster profiles have no account name (ADR-030 D2); the
+        // pending work item still appears with the established placeholder.
+        candidateName: r.candidateUser?.name ?? "-",
         submittedAt: r.attempt.submittedAt
           ? r.attempt.submittedAt.toISOString()
           : null,
@@ -280,7 +282,7 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
         examId: attempt.examId,
         examTitle: exam.title,
         candidateId: candidate.profile.id,
-        candidateName: candidate.user.name,
+        candidateName: candidate.user?.name ?? "-",
         gradingStatus: attempt.gradingStatus ?? "auto_graded",
         questions,
       });

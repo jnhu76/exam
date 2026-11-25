@@ -17,7 +17,7 @@ import {
 import { resolveOrganizationId } from "./baseRepo.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, eq, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 
 type AttemptSelect = typeof examAttempts.$inferSelect;
 type CandidateSelect = typeof candidateProfiles.$inferSelect;
@@ -684,6 +684,12 @@ export function createAttemptRepo(db: Database) {
      * users to include candidate name. Unlike listGradedByExam, this returns
      * attempts in ANY status (not just graded). Used by the proctor dashboard
      * status aggregation (P2C-J5).
+     *
+     * The User link is OPTIONAL: candidate_profiles.user_id is nullable
+     * (ADR-030 D2), so an unbound profile projects with
+     * `candidateUser: null` (callers render the established placeholder).
+     * A BOUND profile whose same-org User does not resolve stays dropped —
+     * that is the pre-existing cross-org/corruption contract, not absence.
      */
     async listByExam(ctx: TenantContext | RequestContext, examId: string) {
       const orgId = resolveOptionalOrganizationId(ctx);
@@ -698,18 +704,26 @@ export function createAttemptRepo(db: Database) {
           candidateProfiles,
           eq(examAttempts.candidateId, candidateProfiles.id),
         )
-        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .leftJoin(
+          users,
+          and(
+            eq(candidateProfiles.userId, users.id),
+            eq(users.organizationId, orgId),
+          ),
+        )
         .where(
           and(
             eq(examAttempts.organizationId, orgId),
             eq(examAttempts.examId, examId),
             eq(candidateProfiles.organizationId, orgId),
-            eq(users.organizationId, orgId),
+            // Unbound (user_id NULL) is expected and included; a bound row
+            // whose same-org User did not join remains excluded.
+            or(isNull(candidateProfiles.userId), isNotNull(users.id)),
           ),
         )) as {
         attempt: AttemptSelect;
         candidateProfile: CandidateSelect;
-        candidateUser: UserSelect;
+        candidateUser: UserSelect | null;
       }[];
     },
 
@@ -735,12 +749,14 @@ export function createAttemptRepo(db: Database) {
         eq(examAttempts.examId, examId),
         eq(examAttempts.status, "graded"),
         isNotNull(examAttempts.score),
-        // Same-org predicates on the joined profile/User (same shape as
-        // listByExam): exam_attempts.candidate_id and
-        // candidate_profiles.user_id are global FKs, so a caller-org attempt
-        // could otherwise project a foreign-org candidate identity.
+        // Same-org predicate on the joined profile (same shape as
+        // listByExam): exam_attempts.candidate_id is a global FK, so a
+        // caller-org attempt could otherwise project a foreign-org candidate
+        // identity. The User predicate lives in the LEFT JOIN ON; the
+        // null-tolerant arm keeps unbound profiles visible while still
+        // dropping a bound row whose same-org User does not resolve.
         eq(candidateProfiles.organizationId, orgId),
-        eq(users.organizationId, orgId),
+        or(isNull(candidateProfiles.userId), isNotNull(users.id)),
       );
 
       if (options.passFilter === "passed") {
@@ -752,7 +768,7 @@ export function createAttemptRepo(db: Database) {
       type GradedRow = {
         attempt: AttemptSelect;
         candidateProfile: CandidateSelect;
-        candidateUser: UserSelect;
+        candidateUser: UserSelect | null;
       };
 
       const allResults = (await db
@@ -766,7 +782,13 @@ export function createAttemptRepo(db: Database) {
           candidateProfiles,
           eq(examAttempts.candidateId, candidateProfiles.id),
         )
-        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .leftJoin(
+          users,
+          and(
+            eq(candidateProfiles.userId, users.id),
+            eq(users.organizationId, orgId),
+          ),
+        )
         .where(baseWhere)) as GradedRow[];
 
       return sortAndPaginateGraded(allResults, options);
@@ -916,7 +938,7 @@ function sortAndPaginateGraded(
   allResults: Array<{
     attempt: AttemptSelect;
     candidateProfile: CandidateSelect;
-    candidateUser: UserSelect;
+    candidateUser: UserSelect | null;
   }>,
   options: {
     sortBy?: "score" | "submittedAt" | "candidateName";
@@ -932,7 +954,13 @@ function sortAndPaginateGraded(
       return ((a.attempt.score ?? 0) - (b.attempt.score ?? 0)) * sortDir;
     }
     if (sortBy === "candidateName") {
-      return a.candidateUser.name.localeCompare(b.candidateUser.name) * sortDir;
+      // Unbound profiles have no account name; the established placeholder
+      // keeps the ordering deterministic and total.
+      return (
+        (a.candidateUser?.name ?? "-").localeCompare(
+          b.candidateUser?.name ?? "-",
+        ) * sortDir
+      );
     }
     const aTime = a.attempt.submittedAt?.getTime() ?? 0;
     const bTime = b.attempt.submittedAt?.getTime() ?? 0;

@@ -136,7 +136,9 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
       const notPassedLabel = "不及格";
 
       const rows = results.map((r) => ({
-        考生姓名: r.candidateUser.name,
+        // Unbound roster profiles have no account name (ADR-030 D2); the
+        // delivery row must still be exported with the placeholder.
+        考生姓名: r.candidateUser?.name ?? "-",
         ...fieldPairs.reduce(
           (acc, fp) => {
             acc[fp.label] = r.candidateProfile.fields[fp.key] ?? "";

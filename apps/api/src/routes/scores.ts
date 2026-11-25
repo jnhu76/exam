@@ -284,7 +284,9 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
         ({ attempt, candidateProfile, candidateUser }) => ({
           attemptId: attempt.id,
           candidateId: attempt.candidateId,
-          candidateName: candidateUser.name,
+          // Unbound roster profiles have no account name (ADR-030 D2);
+          // the row still appears with the established placeholder.
+          candidateName: candidateUser?.name ?? "-",
           candidateFields: candidateProfile.fields,
           examId: attempt.examId,
           examTitle: exam.title,

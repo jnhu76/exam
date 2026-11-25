@@ -418,7 +418,7 @@ describe("attemptGradingEntryRepo", () => {
     expect(found).toBeDefined();
     expect(found!.pendingCount).toBe(2);
     expect(found!.exam.title).toBe("Test Exam");
-    expect(found!.candidateUser.name).toBe("Grader");
+    expect(found!.candidateUser?.name).toBe("Grader");
   });
 
   it("listPendingManualQueue excludes completed_manual entries from pending count", async () => {

@@ -207,6 +207,28 @@ describe("exam-eligibility capability preHandler", () => {
     expect(reply.sent[0]?.code).toBe(403);
   });
 
+  it("denies an unbound profile owner (ownerUserId null) in both denial modes", async () => {
+    // ADR-030 D2: a profile with no user link cannot be owned by any account
+    // actor. null must fail closed, never compare equal to an empty/absent
+    // actor id.
+    nextResolution = resolved({ ownerUserId: null });
+    const req = makeReq("Candidate");
+
+    const notFoundReply = makeReply();
+    await build("resource_not_found")(
+      req,
+      notFoundReply as unknown as FastifyReply,
+    );
+    expect(notFoundReply.sent[0]?.code).toBe(404);
+
+    const deniedReply = makeReply();
+    await build("permission_denied")(
+      req,
+      deniedReply as unknown as FastifyReply,
+    );
+    expect(deniedReply.sent[0]?.code).toBe(403);
+  });
+
   // ── Enrollment missing ──
 
   it("returns 404 (resource_not_found mode) when enrollment is missing", async () => {
