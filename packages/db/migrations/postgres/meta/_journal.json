@@ -335,6 +335,13 @@
       "when": 1788900000012,
       "tag": "0047_candidate_fields_org_identity_uidx",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1788900000013,
+      "tag": "0048_candidate_profile_unbound_identity",
+      "breakpoints": true
     }
   ]
 }
