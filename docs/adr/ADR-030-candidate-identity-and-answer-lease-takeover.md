@@ -2,8 +2,23 @@
 
 ## Status
 
-**PROPOSED (2026-11-23).** 本 ADR 为评审草案，尚不具约束力。在 Owner 显式采纳
-（转 ACCEPTED）之前：
+**ACCEPTED (2026-11-26).** Owner 已对全部待裁决项（Q1–Q12、Q5.1/Q5.2、
+C1–C4 与部署预设遗留项）逐项裁决并写回（裁决原文：
+`/home/hoo/Source/exam-worktrees/task-645/Owner-裁决-2026-11-26.md`；
+写回提交 `943ac3aa`），转 ACCEPTED 前文本缺陷（B1 审计动作、B2 导出口径）
+已在同轮修复，独立复核（1 轮，零阻塞）通过后本 ADR 转为 ACCEPTED。裁决
+语义以 Open questions 表"Owner 裁决"列与 D 条款落点为准；字母与行为描述
+不一致处以行为描述为准。获准后义务仍然有效：首个切片按验收条款与 Owner
+续跑顺序（先修文本 → 独立复核 → W2 验证通知推论 → W4 完整考试验收）
+实施；EXSEM-019 纪律不变——能力登记（`admission.roster`、
+`attempt.single_device` 进入 catalog/preset/漂移 oracle）完成前，不得声称
+上述能力"已支持"。
+
+以下为 PROPOSED 期间的历史记录（保留原文；其停止条款随本 ADR 的采纳
+已满足，"不得据此实现"的限制由上文获准后义务取代）：
+
+2026-11-23（PROPOSED 起）：本 ADR 为评审草案，不具约束力。在 Owner 显式
+采纳（转 ACCEPTED）之前：
 
 - 不得据此实现任何数据模型、Schema 变更、名册、准考凭证、作答租约或换机功能；
 - 不得将本文件中的任何"获准后义务"引用为已支持能力（EXSEM-019 纪律）；
@@ -51,7 +66,7 @@ Q4 增加"首轮限定无附件试卷"选项；Q11 修正"遥测归属不随绑�
 不撞"已有 outcome"fail-closed）；补充 `Scope.Candidate` runtime resolver 与
 audit writer `resolveAuditActor(ctx)` 投影的实现义务。
 
-2026-11-26 增量修订（Owner 裁决写回；状态保持 PROPOSED）：Owner 已对
+2026-11-26 增量修订（Owner 裁决写回；随后转 ACCEPTED）：Owner 已对
 Q1–Q12、Q5.1/Q5.2、C1–C4 与部署预设遗留项逐项下达裁决，全部裁决已落回
 Open questions 表（新增"Owner 裁决"列，含决定内容与用户可见判据）与 D 条款
 相应位置；选项字母与行为描述不一致处一律以**行为描述**为准（Q5.1=解绑为
@@ -60,8 +75,8 @@ Open questions 表（新增"Owner 裁决"列，含决定内容与用户可见判
 两种启用顺序）。同轮修复转 ACCEPTED 前文本缺陷：D3/D4 补
 `admission.roster.revoke`（名册行生命周期 register/update/revocation 闭环）
 与 `candidate.binding.unbind` 审计动作（B1）；D1/D6 分开写候选档案导出与
-成绩交付导出的对象与权限（B2）。独立复核通过前本 ADR 不转 ACCEPTED，上述
-裁决仍不得据此实现（EXSEM-019）。
+成绩交付导出的对象与权限（B2）。独立复核通过后本 ADR 已于同日转 ACCEPTED
+（见上）；D5 的 EXSEM §6 具名说明（B3）已随 ACCEPTED 文本落地。
 
 ## Metadata
 
@@ -103,13 +118,13 @@ Open questions 表（新增"Owner 裁决"列，含决定内容与用户可见判
   candidateId)` 仍是 attempt 的稳定历史归属权威（见 D1）。本 ADR 不 supersede
   任何 EXSEM 条款；`REPORTING_IDENTITY_POLICY` 与
   `AUDIT_GRADE_IDENTITY_POLICY` 保持原语义。Q6/Q10-a 已由 Owner 裁决采纳
-（2026-11-26）为冻结的准入证据（冻结范围=解释此次准入所需的最少名册字段），
-本 ADR 的 ACCEPTED 文本必须按
-[`exam-semantic-boundaries.md`](../architecture/exam-semantic-boundaries.md)
-§6 记录一次具名、范围受限的说明（只解释准入证据边界，不改变 EXSEM-015 的
-归属句，也不产生报表身份重放；见 D5）。路径②未被采纳（Q1 裁决①）；若
-Owner 未来改选路径②（见 Q1），必须按同一 §6 程序走显式 superseding
-decision，不得以本 ADR 的修订悄悄替代。
+  （2026-11-26）为冻结的准入证据（冻结范围=解释此次准入所需的最少名册字段），
+  本 ADR 已按
+  [`exam-semantic-boundaries.md`](../architecture/exam-semantic-boundaries.md)
+  §6 记录具名、范围受限的说明（见 D5；只解释准入证据边界，不改变
+  EXSEM-015 的归属句，也不产生报表身份重放）。路径②未被采纳（Q1 裁决①）；
+  若 Owner 未来改选路径②（见 Q1），必须按同一 §6 程序走显式 superseding
+  decision，不得以本 ADR 的修订悄悄替代。
 - **related [ADR-022](ADR-022-product-capability-composition.md)** — 入场机制
   与 Deployment Product Profile 是正交轴：任何获准的入场机制都不得被固定为
   Minimal/Standard 的判别条件。但"正交"不等于"无需产品能力登记"：名册入场与
@@ -243,10 +258,10 @@ decision，不得以本 ADR 的修订悄悄替代。
 #645 的 21 条验收全部未勾选，其第 21 条明确要求：**设计经独立语义/安全评审前
 不得实现**。#678 r3 基线 §7.1 建议优先评审路径①，r4 现行"#645 身份与换机"段
 同义保留（"先评审身份 ADR：优先考虑稳定 `(organizationId, candidateId)`"）。
-本 ADR 把路径①成文为 PROPOSED
-决策，供 Owner 评审；同时保留路径②为显式 fallback 及其 supersession 程序。
+本 ADR 把路径①成文为决策，供 Owner 评审；同时保留路径②为显式 fallback 及其
+supersession 程序。（2026-11-26：Owner 已采纳路径①，本 ADR 转 ACCEPTED。）
 
-## Decision（全部 PROPOSED，未生效）
+## Decision（ACCEPTED，2026-11-26）
 
 ### D1 — 稳定作答归属保持 `(organizationId, candidateId)`（路径①）
 
@@ -340,7 +355,8 @@ decision，不得以本 ADR 的修订悄悄替代。
      报名回滚，必须先定义"无账号跳过收件人写入或改写为无收件人事实"的语义，
      不得用吞错掩盖。
 
-在获准前，现有 `POST /candidates` 行为不变。
+在本 ADR 的实现切片落地前，现有 `POST /candidates` 行为不变（获准后首个
+切片按 D7 迁移顺序改造）。
 
 ### D3 — 名册入场、单场准考凭证与准入会话
 
@@ -578,13 +594,34 @@ ad-hoc 检查，等同于第二套授权入口。
     新增任何"重建考试当时身份制品"的产品读写面；
   - 会把常量翻转的行为是：新增按历史字段定义渲染/导出的 API、报表或审计读
     面，或把名册冻结快照当作通用身份重放源。这些都必须另走显式决策。
-- **Q6/Q10-a 的 EXSEM §6 记录义务。** Owner 已采纳 Q10-a（2026-11-26
-  裁决；冻结范围=**解释此次准入所需的最少名册字段**）。本 ADR 的 ACCEPTED
-  文本必须按 `exam-semantic-boundaries.md` §6 记录一次具名、范围受限的
-  说明：点名 EXSEM-015 后半句的边界，写明**冻结字段、用途及生效时点**
-  （Q6 裁决），声明该冻结只服务准入证据与审计，不改变归属句、不产生报表
-  身份重放、不改变上述两个常量。不得只在本 ADR 里断言"常量不变"而不记录
-  该说明（B3：该记录随 ACCEPTED 文本落地，转 ACCEPTED 前完成）。
+- **EXSEM §6 具名、范围受限的说明（Q6/Q10-a 裁决的落地，随 ACCEPTED 生效）。**
+  按 [`exam-semantic-boundaries.md`](../architecture/exam-semantic-boundaries.md)
+  §6 的程序，本 ADR 对 **EXSEM-015 后半句**（"普通展示和报表读取当前身份
+  资料与字段定义，不承诺考试当时身份的可重现性"）记录以下范围受限说明：
+
+  1. **点名受影响条款**：EXSEM-015 后半句的读面边界（归属句——
+     `(organizationId, candidateId)` 确定稳定历史归属——不在本说明范围内，
+     原样有效）。
+  2. **新增的写入侧语义（Q10-a 裁决）**：名册行（`exam_roster_entries`）在
+     **入场时**冻结**解释此次准入所需的最少名册字段**（write-once 登记
+     快照）；**生效时点 = 入场核验时刻**；**用途 = 解释此次准入与"当时是谁
+     在考"的准入证据**，与凭证/换机审计、绑定变更账本（D5 三件套）共同
+     构成准入/授权证据。
+  3. **不替换的读面语义**：普通档案、展示与报表（成绩单、导出、监考与阅卷
+     面的资料展示）**继续读取现行资料与字段定义**；本说明不提供"按考试
+     当时字段定义渲染姓名/资料"的读面，也不得把名册冻结快照导出为考生/
+     报表身份投影。
+  4. **常量不翻转**：`REPORTING_IDENTITY_POLICY =
+     LIVE_PROFILE_AND_LIVE_FIELD_DEFINITIONS_AT_READ_OR_EXPORT_TIME` 与
+     `AUDIT_GRADE_IDENTITY_POLICY = NOT_CURRENTLY_SUPPORTED` **保持原语义**
+     ——审计级身份重放仍不支持；会把 `AUDIT_GRADE_IDENTITY_POLICY` 翻转的
+     行为（新增按历史字段定义渲染/导出的 API、报表或审计读面，或把名册
+     冻结快照当作通用身份重放源）仍须另走显式决策。
+  5. **未点名条款继续有效**：本说明不改变 EXSEM-015 归属句，也不影响其他
+     EXSEM 条款。
+
+  上述说明只解释准入证据的写入侧边界，是对 EXSEM-015 的**细化与具名登记**，
+  不是 supersession。
 
 ### D6 — 结果交付默认值
 
@@ -971,7 +1008,7 @@ Relationships。换机的遥测沿用其 `device_takeover_requested/succeeded/fa
    只规定冲突必须**拒绝**（`CANDIDATE_IDENTITY_CONFLICT`）而非自动解绑，
    不预判归并算法。
 
-## Open questions（Owner 已于 2026-11-26 逐项裁决；字母与行为冲突时以行为描述为准。独立复核通过前仍为 PROPOSED）
+## Open questions（Owner 已于 2026-11-26 逐项裁决；字母与行为冲突时以行为描述为准。裁决已随 ACCEPTED 生效）
 
 | # | 待裁决项 | 选项 | 推荐 | Owner 裁决（2026-11-26；含行为语义与用户可见判据） |
 | --- | --- | --- | --- | --- |
@@ -1057,13 +1094,15 @@ Relationships。换机的遥测沿用其 `device_takeover_requested/succeeded/fa
 
 ## Acceptance / stop conditions
 
-**获准前（本 ADR 为 PROPOSED 期间）的停止条件：**
+**获准前停止条件（本 ADR 为 PROPOSED 期间适用；已于 2026-11-26 随采纳
+满足——保留为历史记录，自转 ACCEPTED 起实施按"获准后"条款与 Owner 续跑
+顺序进行）：**
 
 - 名册、准考凭证、作答租约、换机在产品代码中零写入、零 schema 变更；
 - 不得以任何保留值/预留字段的存在（EXSEM-019）声称上述能力"已支持"。
 
-**获准后，首个切片（一场考试、一个考点、一个名册）实现时必须以真实 PostgreSQL
-逐条证明：**
+**获准后（2026-11-26 起），首个切片（一场考试、一个考点、一个名册）实现时
+必须以真实 PostgreSQL 逐条证明：**
 
 1. 授权换机操作幂等：同一 operationId 重复送达只产生一次交接（`attempt_command_receipts`
    的 `(organization_id, operation_id)` 唯一）；
