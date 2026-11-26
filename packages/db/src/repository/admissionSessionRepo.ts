@@ -1,0 +1,148 @@
+import type { Database } from "../types.js";
+import type { TenantContext } from "../types.js";
+import type { RequestContext } from "@exam/domain";
+import { and, eq, isNull } from "drizzle-orm";
+import { admissionSessions } from "../schema/pg.js";
+import { resolveOrganizationId } from "./baseRepo.js";
+
+type SessionSelect = typeof admissionSessions.$inferSelect;
+
+/** Plain admission-session row (framework-free). */
+export interface AdmissionSessionRow {
+  id: string;
+  organizationId: string;
+  examId: string;
+  rosterEntryId: string;
+  candidateProfileId: string;
+  tokenDigest: string;
+  issuedAt: Date;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  boundAttemptId: string | null;
+  createdByCredentialId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+function toRow(row: SessionSelect): AdmissionSessionRow {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    examId: row.examId,
+    rosterEntryId: row.rosterEntryId,
+    candidateProfileId: row.candidateProfileId,
+    tokenDigest: row.tokenDigest,
+    issuedAt: row.issuedAt,
+    expiresAt: row.expiresAt,
+    revokedAt: row.revokedAt,
+    boundAttemptId: row.boundAttemptId,
+    createdByCredentialId: row.createdByCredentialId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/**
+ * Admission-session persistence (ADR-030 D3 / #645).
+ *
+ * OWNERSHIP: a session row is created ONLY by the credential-redemption
+ * transaction (CAS-consume the credential, insert the session, same
+ * transaction — the redemption route lands with the candidate-facing
+ * slice). `expiresAt` covers the exam window plus the late-admission
+ * buffer; natural expiry only gates NEW redemption — it never removes an
+ * already-admitted candidate. The session token is delivered as an
+ * HttpOnly + SameSite=Strict cookie; only its SHA-256 digest is stored
+ * here.
+ *
+ * Revocation is the explicit `admission.session.revoke` command (C2:
+ * revoking the current answering authorization blocks protected access but
+ * is NOT a submission — the attempt keeps in_progress with its confirmed
+ * answers and original deadline).
+ */
+export function createAdmissionSessionRepo(db: Database) {
+  const orgId = (ctx: TenantContext | RequestContext) =>
+    resolveOrganizationId(ctx);
+
+  return {
+    /**
+     * Creates one session row inside the redemption transaction. The caller
+     * owns the CAS consumption of `createdByCredentialId` in the SAME
+     * transaction; `candidateProfileId` is the S4-c materialized profile.
+     */
+    async create(
+      ctx: TenantContext | RequestContext,
+      input: {
+        examId: string;
+        rosterEntryId: string;
+        candidateProfileId: string;
+        tokenDigest: string;
+        issuedAt: Date;
+        expiresAt: Date;
+        createdByCredentialId: string;
+      },
+    ): Promise<AdmissionSessionRow> {
+      const inserted = await db
+        .insert(admissionSessions)
+        .values({
+          id: crypto.randomUUID(),
+          organizationId: orgId(ctx),
+          examId: input.examId,
+          rosterEntryId: input.rosterEntryId,
+          candidateProfileId: input.candidateProfileId,
+          tokenDigest: input.tokenDigest,
+          issuedAt: input.issuedAt,
+          expiresAt: input.expiresAt,
+          createdByCredentialId: input.createdByCredentialId,
+          createdAt: input.issuedAt,
+          updatedAt: input.issuedAt,
+        })
+        .returning();
+      return toRow(inserted[0]!);
+    },
+
+    async findById(
+      ctx: TenantContext | RequestContext,
+      sessionId: string,
+    ): Promise<AdmissionSessionRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionSessions)
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.id, sessionId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Revokes a session (CAS on `revoked_at IS NULL`): concurrent revokes
+     * converge on one winner and a revoked session is never un-revoked.
+     * Revocation is not a submission and never rewrites attempt truth.
+     */
+    async revokeById(
+      ctx: TenantContext | RequestContext,
+      sessionId: string,
+      now: Date,
+    ): Promise<AdmissionSessionRow | null> {
+      const updated = await db
+        .update(admissionSessions)
+        .set({ revokedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.id, sessionId),
+            isNull(admissionSessions.revokedAt),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRow(updated[0]) : null;
+    },
+  };
+}
+
+export type AdmissionSessionRepo = ReturnType<
+  typeof createAdmissionSessionRepo
+>;

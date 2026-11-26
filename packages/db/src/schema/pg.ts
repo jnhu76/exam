@@ -2388,6 +2388,230 @@ export const examAdmissions = pgTable(
   ],
 );
 
+/**
+ * One exam's roster entry (ADR-030 D3 / D7 step 5, #645).
+ *
+ * `(organization_id, exam_id, registration_key)` UNIQUE is the dedup
+ * authority for unbound profiles (D2): `candidate_profiles_org_user_unique`
+ * cannot dedup `(org, NULL)` rows, so the registration key owns it. The
+ * normalized key is a LOCATOR (admission selector), never a secret or proof.
+ * `snapshot` is the Q10-a frozen enrollment snapshot — the minimal fields
+ * explaining this admission, write-once at registration; no later command
+ * may rewrite it (key correction is the only update path).
+ *
+ * Status lifecycle: registered → claimed (S4-c materialization backfills
+ * `candidate_profileId` in the same transaction) → revoked (terminal). The
+ * CHECKs pin the pairs: revoked ⇔ revokedAt; registered forbids a profile id
+ * (a second materialization path would be the only way to produce one);
+ * claimed requires one.
+ */
+export const examRosterEntries = pgTable(
+  "exam_roster_entries",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    registrationKey: text("registration_key").notNull(),
+    snapshot: jsonb("snapshot").$type<Record<string, unknown>>().notNull(),
+    candidateProfileId: text("candidate_profile_id").references(
+      () => candidateProfiles.id,
+    ),
+    status: text("status")
+      .$type<"registered" | "claimed" | "revoked">()
+      .notNull()
+      .default("registered"),
+    revokedAt: timestamp("revoked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("exam_roster_entries_org_exam_key_unique").on(
+      table.organizationId,
+      table.examId,
+      table.registrationKey,
+    ),
+    index("exam_roster_entries_org_exam_created_idx").on(
+      table.organizationId,
+      table.examId,
+      table.createdAt,
+      table.id,
+    ),
+    check(
+      "exam_roster_entries_status_check",
+      sql`${table.status} IN ('registered', 'claimed', 'revoked')`,
+    ),
+    check(
+      "exam_roster_entries_revoked_pair_check",
+      sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
+    ),
+    check(
+      "exam_roster_entries_registered_no_profile_check",
+      sql`${table.status} <> 'registered' OR ${table.candidateProfileId} IS NULL`,
+    ),
+    check(
+      "exam_roster_entries_claimed_profile_check",
+      sql`${table.status} <> 'claimed' OR ${table.candidateProfileId} IS NOT NULL`,
+    ),
+  ],
+);
+
+/**
+ * Single-exam high-entropy admission credential (ADR-030 D3, Q2-a: SHA-256
+ * digest only — the plaintext token exists solely in its one-time delivery;
+ * never persisted, logged, or audited). Consumption is the single-statement
+ * CAS in `admissionCredentialRepo.consumeByTokenDigest`; revocation blocks
+ * NEW redemption only (C2 dichotomy: it never touches sessions/attempts).
+ *
+ * `(organization_id, operation_id)` UNIQUE makes issue idempotent by command
+ * identity: a retried operation returns the existing credential instead of
+ * minting a second token.
+ */
+export const admissionCredentials = pgTable(
+  "admission_credentials",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    rosterEntryId: text("roster_entry_id")
+      .notNull()
+      .references(() => examRosterEntries.id),
+    tokenDigest: text("token_digest").notNull(),
+    issuedAt: timestamp("issued_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    consumedAt: timestamp("consumed_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    revokedAt: timestamp("revoked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    issuedBy: text("issued_by")
+      .notNull()
+      .references(() => users.id),
+    operationId: text("operation_id").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("admission_credentials_org_operation_unique").on(
+      table.organizationId,
+      table.operationId,
+    ),
+    // Org-anchored composite-FK target (the users/exams/exam_attempts
+    // *_org_id_unique convention): admission_sessions references its
+    // issuing credential through (organization_id, id).
+    uniqueIndex("admission_credentials_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    index("admission_credentials_token_digest_idx").on(table.tokenDigest),
+    index("admission_credentials_org_exam_idx").on(
+      table.organizationId,
+      table.examId,
+      table.rosterEntryId,
+    ),
+    check(
+      "admission_credentials_token_digest_check",
+      sql`char_length(${table.tokenDigest}) = 64`,
+    ),
+    check(
+      "admission_credentials_expiry_check",
+      sql`${table.expiresAt} >= ${table.issuedAt}`,
+    ),
+  ],
+);
+
+/**
+ * Pre-attempt admission session (ADR-030 D3): created in the same
+ * transaction as the credential's CAS consumption at redemption — it is the
+ * ONLY record carrying authorization between "credential redeemed" and
+ * "attempt started" (bound_attempt_id is backfilled atomically by start).
+ *
+ * OWNERSHIP/PROTOCOL: the session token is delivered ONLY as HttpOnly +
+ * SameSite=Strict cookie (redemption route, later slice) — never URL, query,
+ * or body. `expiresAt` covers the exam window plus the late-admission
+ * buffer; natural expiry affects NEW redemption only and never removes an
+ * already-admitted candidate (D3, #645 acceptance 12/15). Revocation is a
+ * separate explicit command (admission.session.revoke).
+ */
+export const admissionSessions = pgTable(
+  "admission_sessions",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    rosterEntryId: text("roster_entry_id")
+      .notNull()
+      .references(() => examRosterEntries.id),
+    candidateProfileId: text("candidate_profile_id")
+      .notNull()
+      .references(() => candidateProfiles.id),
+    tokenDigest: text("token_digest").notNull(),
+    issuedAt: timestamp("issued_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    revokedAt: timestamp("revoked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    boundAttemptId: text("bound_attempt_id"),
+    createdByCredentialId: text("created_by_credential_id").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    index("admission_sessions_token_digest_idx").on(table.tokenDigest),
+    index("admission_sessions_org_exam_idx").on(
+      table.organizationId,
+      table.examId,
+      table.issuedAt,
+      table.id,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.createdByCredentialId],
+      foreignColumns: [
+        admissionCredentials.organizationId,
+        admissionCredentials.id,
+      ],
+      name: "admission_sessions_credential_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.boundAttemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "admission_sessions_org_attempt_fk",
+    }),
+    check(
+      "admission_sessions_token_digest_check",
+      sql`char_length(${table.tokenDigest}) = 64`,
+    ),
+    check(
+      "admission_sessions_expiry_check",
+      sql`${table.expiresAt} >= ${table.issuedAt}`,
+    ),
+  ],
+);
+
 /** Aggregated schema object exporting all tables for Drizzle configuration. */
 /**
  * Staff invitations — pending-membership facts for email-invited staff.

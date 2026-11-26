@@ -342,6 +342,13 @@
       "when": 1788900000013,
       "tag": "0048_candidate_profile_unbound_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1788900000014,
+      "tag": "0049_admission_roster_entities",
+      "breakpoints": true
     }
   ]
 }
