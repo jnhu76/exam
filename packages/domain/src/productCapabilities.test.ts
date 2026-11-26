@@ -7,7 +7,7 @@ import {
 } from "./productCapabilities.js";
 
 describe("ADR-022 Phase 1 — Standard product resolver", () => {
-  it("enumerates the current Standard catalog without future promises", () => {
+  it("enumerates the current catalog without future promises", () => {
     expect(SUPPORTED_PRODUCT_CAPABILITIES).toEqual([
       "question.single_choice",
       "question.multiple_choice",
@@ -20,6 +20,8 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
       "grading.manual",
       "admission.account",
       "admission.queue",
+      "admission.roster",
+      "attempt.single_device",
       "result.publication",
       "operator.monitoring",
     ]);
@@ -34,10 +36,15 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
     );
     expect(resolved.revision).toBe(1);
     expect(resolved.presentation).toBe("standard");
-    expect(resolved.enabled).toEqual(SUPPORTED_PRODUCT_CAPABILITIES);
-    for (const capability of SUPPORTED_PRODUCT_CAPABILITIES) {
+    expect(resolved.enabled).toEqual(STANDARD_PRODUCT_CONFIGURATION.enabled);
+    for (const capability of STANDARD_PRODUCT_CONFIGURATION.enabled) {
       expect(resolved.allows(capability)).toBe(true);
     }
+    // #645 trial pair: registered in the catalog, but Standard's defaults are
+    // an explicit pinned list — the pair reaches a deployment only through
+    // the bootstrap append channel, never by default (ADR-030 D7).
+    expect(resolved.allows("admission.roster")).toBe(false);
+    expect(resolved.allows("attempt.single_device")).toBe(false);
     // Unknown/future names never enter the typed allows() seam. Rejection is
     // proven through the resolver's `unknown` boundary below.
     expect(resolved.allows("question.text_response")).toBe(true);
@@ -165,13 +172,24 @@ describe("ADR-022 Phase 2 — guarded bounded configurations", () => {
     }
   });
 
-  it("keeps the Standard full catalog projection unchanged", () => {
-    // Behavior-equivalence gate (ADR-022 :252): the full-Standard resolution
-    // keeps projecting the entire catalog in catalog order.
+  it("keeps the Standard defaults pinned while the full catalog stays legal", () => {
+    // Behavior-equivalence gate (ADR-022 :252) sharpened by the #645 catalog
+    // extension: Standard's DEFAULT set is the explicit pinned list — the
+    // trial pair registered into the catalog must not silently widen it —
+    // while a configuration explicitly enabling the whole catalog still
+    // projects the entire catalog in catalog order.
     const resolved = resolveDeploymentProductConfiguration(
       STANDARD_PRODUCT_CONFIGURATION,
     );
-    expect(resolved.enabled).toEqual(SUPPORTED_PRODUCT_CAPABILITIES);
+    expect(resolved.enabled).toEqual(STANDARD_PRODUCT_CONFIGURATION.enabled);
+    expect(resolved.enabled).not.toContain("admission.roster");
+    expect(resolved.enabled).not.toContain("attempt.single_device");
+
+    const full = resolveDeploymentProductConfiguration({
+      ...STANDARD_PRODUCT_CONFIGURATION,
+      enabled: [...SUPPORTED_PRODUCT_CAPABILITIES],
+    });
+    expect(full.enabled).toEqual(SUPPORTED_PRODUCT_CAPABILITIES);
   });
 
   it("rejects question.text_response without its manual completion path", () => {

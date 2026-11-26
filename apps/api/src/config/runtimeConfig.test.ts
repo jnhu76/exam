@@ -1759,3 +1759,52 @@ describe("trusted proxy CIDR resolution (#546)", () => {
     ).toEqual(["10.0.0.0/8"]);
   });
 });
+
+describe("bootstrap capability append parsing (#645 / ADR-030 D7)", () => {
+  const baseEnv = {
+    APP_MODE: "test",
+    TEST_DATABASE_URL: "postgresql://t:t@h:5432/testdb",
+  };
+
+  it("PRODUCT_CAPABILITIES_APPEND unset or empty resolves to an empty list (no append)", () => {
+    expect(loadRuntimeConfig(baseEnv).product.appendCapabilities).toEqual([]);
+    expect(
+      loadRuntimeConfig({ ...baseEnv, PRODUCT_CAPABILITIES_APPEND: "" }).product
+        .appendCapabilities,
+    ).toEqual([]);
+  });
+
+  it("parses a comma-separated list, trimming whitespace and dropping empties", () => {
+    const config = loadRuntimeConfig({
+      ...baseEnv,
+      PRODUCT_CAPABILITIES_APPEND: " admission.roster , attempt.single_device,",
+    });
+    expect(config.product.appendCapabilities).toEqual([
+      "admission.roster",
+      "attempt.single_device",
+    ]);
+  });
+
+  it("does not validate vocabulary here — an unknown value still parses and fails later at the domain boundary", () => {
+    // runtimeConfig owns only the list shape; the domain resolver module is
+    // the single vocabulary/pairing authority and fails closed at startup.
+    const config = loadRuntimeConfig({
+      ...baseEnv,
+      PRODUCT_CAPABILITIES_APPEND: "totally.bogus",
+    });
+    expect(config.product.appendCapabilities).toEqual(["totally.bogus"]);
+  });
+
+  it("keeps the preset leaf independent of the append leaf", () => {
+    const config = loadRuntimeConfig({
+      ...baseEnv,
+      PRODUCT_PRESET: "minimal",
+      PRODUCT_CAPABILITIES_APPEND: "admission.roster,attempt.single_device",
+    });
+    expect(config.product.preset).toBe("minimal");
+    expect(config.product.appendCapabilities).toEqual([
+      "admission.roster",
+      "attempt.single_device",
+    ]);
+  });
+});

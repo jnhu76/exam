@@ -79,7 +79,7 @@ describe("static deployment ceiling source (#678 W3.1)", () => {
   it("resolves Standard when no deployment preset is set (behavior equivalence)", () => {
     const resolved = getResolvedProductConfiguration();
     expect(resolved.presentation).toBe("standard");
-    expect(resolved.enabled).toEqual(SUPPORTED_PRODUCT_CAPABILITIES);
+    expect(resolved.enabled).toEqual(STANDARD_PRODUCT_CONFIGURATION.enabled);
     // Same-instance: the composition root resolves ONCE per process; every
     // consumer (write guards, public-config, switch preflight) reads the
     // identical instance.
@@ -121,11 +121,21 @@ describe("static deployment ceiling source (#678 W3.1)", () => {
   it("never mutates the domain preset defaults", () => {
     useDeploymentPreset("minimal");
     getResolvedProductConfiguration();
-    expect(STANDARD_PRODUCT_CONFIGURATION.enabled).toEqual(
-      SUPPORTED_PRODUCT_CAPABILITIES,
+    const standardEnabled = [...STANDARD_PRODUCT_CONFIGURATION.enabled];
+    const minimalEnabled = [...MINIMAL_PRODUCT_CONFIGURATION.enabled];
+    expect([...STANDARD_PRODUCT_CONFIGURATION.enabled]).toEqual(
+      standardEnabled,
     );
     expect(MINIMAL_PRODUCT_CONFIGURATION.preset).toBe("minimal");
     expect(Object.isFrozen(MINIMAL_PRODUCT_CONFIGURATION)).toBe(true);
     expect(Object.isFrozen(MINIMAL_PRODUCT_CONFIGURATION.enabled)).toBe(true);
+    // Drift guard (ADR-030 D7): the #645 trial pair is in the catalog but
+    // stays outside both presets' defaults — it reaches a deployment only
+    // through the bootstrap append channel, never by a preset upgrade.
+    expect([...MINIMAL_PRODUCT_CONFIGURATION.enabled]).toEqual(minimalEnabled);
+    for (const presetEnabled of [standardEnabled, minimalEnabled]) {
+      expect(presetEnabled).not.toContain("admission.roster");
+      expect(presetEnabled).not.toContain("attempt.single_device");
+    }
   });
 });

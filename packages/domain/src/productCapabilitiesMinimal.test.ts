@@ -152,14 +152,20 @@ describe("ADR-022 Phase 3 — Minimal preset through the same resolver", () => {
       "revision",
     ]);
     // Behavior-equivalence gate (ADR-022 :252): resolving Minimal must not
-    // disturb the Standard configuration or the full-catalog resolution.
-    expect(STANDARD_PRODUCT_CONFIGURATION.enabled).toEqual(
-      SUPPORTED_PRODUCT_CAPABILITIES,
-    );
+    // disturb the Standard configuration or its default resolution. The
+    // #645 trial pair stays outside BOTH presets' defaults (ADR-030 D7).
+    const standardEnabled = [...STANDARD_PRODUCT_CONFIGURATION.enabled];
     const standard = resolveDeploymentProductConfiguration(
       STANDARD_PRODUCT_CONFIGURATION,
     );
-    expect(standard.enabled).toEqual(SUPPORTED_PRODUCT_CAPABILITIES);
+    expect([...STANDARD_PRODUCT_CONFIGURATION.enabled]).toEqual(
+      standardEnabled,
+    );
+    expect(standard.enabled).toEqual(standardEnabled);
     expect(standard.presentation).toBe("standard");
+    expect(standard.enabled).not.toContain("admission.roster");
+    expect(standard.enabled).not.toContain("attempt.single_device");
+    expect(MINIMAL_ENABLED).not.toContain("admission.roster");
+    expect(MINIMAL_ENABLED).not.toContain("attempt.single_device");
   });
 });

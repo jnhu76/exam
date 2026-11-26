@@ -38234,6 +38234,8 @@
                               "grading.manual",
                               "admission.account",
                               "admission.queue",
+                              "admission.roster",
+                              "attempt.single_device",
                               "result.publication",
                               "operator.monitoring"
                             ]

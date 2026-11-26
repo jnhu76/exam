@@ -47,8 +47,9 @@ const MINIMAL_DEFAULT_ENABLED = [
 ] as const;
 
 /** Standard defaults minus Minimal defaults = what Minimal turns OFF. */
+const MINIMAL_DEFAULT_SET = new Set<string>(MINIMAL_DEFAULT_ENABLED);
 const STANDARD_ONLY = STANDARD_DEFAULT_ENABLED.filter(
-  (capability) => !MINIMAL_DEFAULT_ENABLED.includes(capability),
+  (capability) => !MINIMAL_DEFAULT_SET.has(capability),
 );
 
 describe("deployment preset default capability sets (#645 expectation regression)", () => {
