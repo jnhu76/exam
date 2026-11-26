@@ -78,6 +78,21 @@ Open questions 表（新增"Owner 裁决"列，含决定内容与用户可见判
 成绩交付导出的对象与权限（B2）。独立复核通过后本 ADR 已于同日转 ACCEPTED
 （见上）；D5 的 EXSEM §6 具名说明（B3）已随 ACCEPTED 文本落地。
 
+2026-11-26 增量（能力组合缺口 2 选型写回）：W2 规划步把三个可表达性缺口
+呈报 Owner（缺口报告：`/home/hoo/Source/exam-worktrees/task-645/W2/plan.md`
+§7——缺口一 Standard preset `enabled` 整表引用、缺口二「明确启用名册的
+部署」无配置形态、缺口三 per-exam 名册标记不存在）。Owner 裁决缺口 2 =
+**（b）启动期静态追加清单**，保留 `standard` 与 `minimal` 两个预设（裁决
+原文与续跑指令：
+`/home/hoo/Source/exam-worktrees/task-645/Owner-裁决-缺口2-续跑指令-2026-11-26.md`）：
+部署可在任一预设上以启动期静态清单显式追加 `admission.roster` 与
+`attempt.single_device`，首轮仅开放这一对且必须同时声明两项；组合根负责
+读取输入，领域 resolver 统一校验最终组合，配置重启后生效，无任何运行时
+写入通道。缺口一（Standard `enabled` 从整表引用改为显式清单）随能力登记
+先行落地——必须先于目录扩展交付，并以独立期望值回归证明：未配置追加项时
+Standard/Minimal 各自的有效能力与 Web 投影与升级前完全一致，使普通
+Standard 部署升级不会自动启用试点。入口语义见 D7 部署预设条款。
+
 ## Metadata
 
 | Field | Value |
@@ -724,9 +739,14 @@ R2 必须保留已开考人员的租约/会话校验与作答、恢复路径，�
 部署体验不变）；名册入场由**明确启用名册的部署**试用；名册考试**同时启用
 `admission.roster` 与 `attempt.single_device`**——两者是名册单端作答的组合
 前提；沿用 ADR-022 现有**静态**能力配置（resolved configuration），不新增
-动态机制；若当前组合机制无法表达该配置（例如 per-exam 的能力组合校验），
-实现期必须**先报告具体缺口**，不得绕过 ADR-022 另造机制。任何默认启用
-变更仍必须同时更新 catalog、preset 与 ADR-022 的漂移 oracle。
+动态机制。可表达性缺口已呈报并选型（2026-11-26，缺口 2 = **（b）启动期静态
+追加清单**，见 Status 增量）：保留两预设，新增**唯一**一个启动期静态追加
+清单输入（ADR-022 D4「bounded explicit configuration」分量的落地）——
+首轮仅开放 `admission.roster` + `attempt.single_device` 这一对，且必须同时
+声明两项；组合根负责读取输入，领域 resolver 统一校验最终组合，单项/未知项/
+未开放追加的项/重复项在启动期报出具体原因（fail-closed：哪一项、什么问题）；
+配置重启后生效，无任何运行时写入通道；不得绕过 ADR-022 另造第二个语义源。
+任何默认启用变更仍必须同时更新 catalog、preset 与 ADR-022 的漂移 oracle。
 
 ### D8 — 作答租约（answer lease）与授权换机
 
