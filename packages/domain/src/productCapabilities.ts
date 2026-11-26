@@ -70,11 +70,37 @@ export interface ResolvedProductConfiguration {
   allows(capability: ProductCapabilityId): boolean;
 }
 
+/**
+ * The Standard preset's default enabled set is an EXPLICIT list, not a
+ * reference to the whole catalog (ADR-030 D7 deployment-preset ruling,
+ * 2026-11-26: `admission.roster` and `attempt.single_device` are registered
+ * in the catalog but must never enter a default preset — a deployment opts
+ * in through the bootstrap append channel only). A catalog entry therefore
+ * stops being auto-enabled by Standard the moment it is added; the pinned
+ * set is characterized independently by
+ * `productCapabilitiesDefaults.test.ts`.
+ */
+const STANDARD_ENABLED = Object.freeze([
+  "question.single_choice",
+  "question.multiple_choice",
+  "question.true_false",
+  "question.fill_blank",
+  "question.text_response",
+  "content.prompt.rich",
+  "content.option.rich",
+  "answer.text.rich",
+  "grading.manual",
+  "admission.account",
+  "admission.queue",
+  "result.publication",
+  "operator.monitoring",
+] as const satisfies readonly ProductCapabilityId[]);
+
 export const STANDARD_PRODUCT_CONFIGURATION = Object.freeze({
   preset: "standard",
   revision: 1,
   presentation: "standard",
-  enabled: SUPPORTED_PRODUCT_CAPABILITIES,
+  enabled: STANDARD_ENABLED,
 } as const satisfies DeploymentProductConfiguration);
 
 /**
