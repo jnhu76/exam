@@ -312,6 +312,22 @@ describe("save — A-01/A-02 persistence-boundary proof", () => {
       "auth-token": newSession,
       "attempt-lease": newLease,
     };
+    // A-01: the new holder's take shows the confirmed answer and the SAME
+    // deadline as before the takeover.
+    const deadlineBefore = (await attemptRow(started.attemptId)).deadlineAt;
+    const newTake = await ctx.app.inject({
+      method: "GET",
+      url: `/api/candidate/attempts/${started.attemptId}/take`,
+      cookies: newCookies,
+    });
+    expect(newTake.statusCode, newTake.body).toBe(200);
+    const takenQuestion = (
+      newTake.json().questions as Array<Record<string, unknown>>
+    ).find((q) => q.id === questionId)!;
+    expect(takenQuestion.answerValue).toBe(true);
+    expect(newTake.json().effectiveDeadline).toBe(
+      deadlineBefore!.toISOString(),
+    );
 
     // A-02: identical replay of the known receipt on the OLD end returns the
     // original accepted result (no witness call, no LEASE_REVOKED).
