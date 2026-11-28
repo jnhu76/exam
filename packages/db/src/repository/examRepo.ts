@@ -239,6 +239,58 @@ export function createExamRepo(db: Database) {
       return rows[0] ?? null;
     },
     /**
+     * Candidate-session eligibility chain (ADR-030 D3, #645): the roster
+     * candidate path. Identical shape to findCandidateEligibilityChain, but
+     * the profile is anchored by its OWN id (the admission session's
+     * candidateProfileId) instead of by a users.id — the credential subject
+     * has no account, so `ownerUserId` returns the profile's live binding
+     * (null while unbound) and ownership is judged by the caller against
+     * the session's candidateId, never against actorId.
+     */
+    async findCandidateEligibilityChainByProfileId(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      candidateProfileId: string,
+    ) {
+      const orgId = resolveOrganizationId(ctx);
+      const rows = await db
+        .select({
+          examId: exams.id,
+          examOrganizationId: exams.organizationId,
+          linkedCourseId: exams.courseId,
+          courseId: courses.id,
+          courseOrganizationId: courses.organizationId,
+          organizationId: organizations.id,
+          candidateProfileId: candidateProfiles.id,
+          candidateProfileOrganizationId: candidateProfiles.organizationId,
+          ownerUserId: candidateProfiles.userId,
+          enrollmentId: examEnrollments.id,
+          enrollmentOrganizationId: examEnrollments.organizationId,
+        })
+        .from(exams)
+        .leftJoin(courses, eq(exams.courseId, courses.id))
+        .leftJoin(organizations, eq(courses.organizationId, organizations.id))
+        .leftJoin(
+          candidateProfiles,
+          and(
+            eq(candidateProfiles.organizationId, orgId),
+            eq(candidateProfiles.id, candidateProfileId),
+          ),
+        )
+        .leftJoin(
+          examEnrollments,
+          and(
+            eq(examEnrollments.organizationId, orgId),
+            eq(examEnrollments.examId, exams.id),
+            eq(examEnrollments.candidateId, candidateProfileId),
+          ),
+        )
+        .where(and(eq(exams.organizationId, orgId), eq(exams.id, examId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    /**
      * Finds an exam by `id` with `FOR UPDATE` row lock, scoped to the tenant.
      *
      * ADR-005 construction hard rule: every admin operation (close, extend,

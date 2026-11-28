@@ -57,6 +57,7 @@ function makeExam(scoreStrategy: Exam["scoreStrategy"] = "highest"): Exam {
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

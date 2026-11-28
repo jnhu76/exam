@@ -1579,6 +1579,34 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
     //    deployment product ceiling (admission.roster); corrections and
     //    revocations stay reachable when the ceiling has roster admission
     //    disabled (R2 keeps the shutdown path open).
+    // Reverse enablement order (Q4-d): enable roster admission on an
+    // already-published paper, judging the FROZEN snapshot. The candidate-
+    // facing redemption endpoint is UNAUTHENTICATED by design (the
+    // credential IS the proof; ADR-030 D3) — its legacy gate is public and
+    // it carries no capability (the token's CAS is the authority).
+    {
+      method: "POST",
+      path: "/exams/:examId/roster-admission/enable",
+      legacyGate: "Admin",
+      permission: Permission.ExamRosterManage,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "exam.update",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "POST",
+      path: "/admission-sessions/redeem",
+      legacyGate: "public",
+      permission: Permission.ExamTake,
+      scope: Scope.Exam,
+      resolver: "exam",
+      sensitive: false,
+      proctorAccess: "not_applicable",
+      migrationStage: 6,
+    },
     {
       method: "POST",
       path: "/exams/:examId/roster",

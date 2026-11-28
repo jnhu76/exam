@@ -39,6 +39,7 @@ function examRow(orgId: string, courseId: string, title: string) {
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

@@ -73,6 +73,7 @@ describe("J4-I1B Proctor assignment enforcement (assignment_scoped)", () => {
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

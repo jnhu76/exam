@@ -347,6 +347,11 @@ describe("whole-application authorization route regression lock", () => {
       ["POST", "/api/auth/invitations/accept"],
       ["POST", "/api/auth/password-reset/request"],
       ["POST", "/api/auth/password-reset/consume"],
+      // ADR-030 D3 (#645): credential redemption. The high-entropy
+      // credential IS the proof — the same closed-set rationale as the
+      // identity-lifecycle token routes above: every failure returns one
+      // generic shape, and the route is rate-limited.
+      ["POST", "/api/admission-sessions/redeem"],
     ];
     return set.some(([m, u]) => m === method && u === url);
   }
@@ -369,7 +374,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 154 primary routes (133 protected + 21 non-protected)", () => {
+  it("the full composition reconciles to 156 primary routes (134 protected + 22 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -384,11 +389,11 @@ describe("whole-application authorization route regression lock", () => {
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
-    ).toBe(133);
+    ).toBe(134);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
-      21,
+      22,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(154);
+    expect(capturedRoutes.length, "total primary routes").toBe(156);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {

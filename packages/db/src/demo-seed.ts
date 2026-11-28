@@ -109,6 +109,7 @@ function makeDefaultControlFlags(): ControlFlags {
     detectTabSwitch: false,
     disableCopyPaste: false,
     requireQueue: false,
+    requireRosterAdmission: false,
     batchSize: 1,
     batchInterval: 60,
     restrictIp: false,

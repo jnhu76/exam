@@ -4,6 +4,11 @@ import { verifyJWT, deriveSessionId } from "@exam/auth/session";
 import type { Role, Permission } from "@exam/domain";
 import { type PermissionKey } from "@exam/authz";
 import { createUserRepo } from "@exam/db/repository/userRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { hashToken } from "@exam/auth/tokens";
+import { createCandidateSessionRequestContext } from "@exam/domain";
+import { and, eq } from "drizzle-orm";
+import { admissionSessions } from "@exam/db/schema/pg";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
 import type { AuthzPreHandler } from "../types/fastify-auth.d.js";
@@ -25,6 +30,81 @@ export type LoadAssignmentAuthorityFn = typeof loadAssignmentAuthority;
 const AUTHORITY_401_REASONS = new Set<AssignmentAuthorityFailureReason>([
   "no_active_assignments",
 ]);
+
+/**
+ * ADR-030 D3 (#645): authenticates a roster candidate's admission session.
+ *
+ * The session token is a 256-bit capability token looked up by its SHA-256
+ * digest (no users row, no role assignments — the principal is the session
+ * itself, org-anchored and exam-scoped). Every failure (unknown, expired,
+ * revoked) is the same 401 AUTH_REQUIRED: no existence oracle. The
+ * capability set is the FIXED Candidate own-scope subset the ADR grants the
+ * credential subject — it never comes from user_role_assignments and never
+ * widens beyond the session's single exam.
+ */
+async function authenticateAdmissionSession(
+  fastify: {
+    db: Parameters<typeof createAdmissionSessionRepo>[0];
+    log: FastifyRequest["log"];
+    now: () => Date;
+  },
+  sessionToken: string,
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<void> {
+  let session: Awaited<
+    ReturnType<
+      ReturnType<typeof createAdmissionSessionRepo>["findByIdByTokenDigest"]
+    >
+  >;
+  try {
+    session = await createAdmissionSessionRepo(
+      fastify.db,
+    ).findByIdByTokenDigest(hashToken(sessionToken));
+  } catch (err) {
+    request.log.error(
+      { err, requestId: request.id },
+      "Database error during admission-session authentication",
+    );
+    return reply
+      .code(500)
+      .send(buildErrorResponse(request.id, "INTERNAL_ERROR"));
+  }
+  if (
+    !session ||
+    session.revokedAt !== null ||
+    session.expiresAt.getTime() <= fastify.now().getTime()
+  ) {
+    return reply
+      .code(401)
+      .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
+  }
+  const capabilities: readonly PermissionKey[] = [
+    "exam.take",
+    "attempt.view_own",
+    "attempt.start",
+    "attempt.answer.save",
+    "attempt.submit",
+    "attempt.restore",
+    "attempt.heartbeat.send",
+  ];
+  const ctx: RuntimeRequestContext = {
+    ...createCandidateSessionRequestContext({
+      organizationId: session.organizationId,
+      candidateId: session.candidateProfileId,
+      examId: session.examId,
+      sessionId: session.id,
+    }),
+    roles: ["Candidate"],
+    capabilities,
+  };
+  request.ctx = ctx;
+  request.log = request.log.child({
+    principal: "candidate_session",
+    candidateId: session.candidateProfileId,
+    organizationId: session.organizationId,
+  });
+}
 
 /**
  * Fastify plugin that registers authentication and authorization decorators
@@ -66,6 +146,20 @@ export function buildAuthPlugin(
       try {
         token = request.cookies["auth-token"];
         if (!token) {
+          // ADR-030 D3 (#645): no account cookie — try the admission-session
+          // cookie (the roster candidate's ONLY credential). The session
+          // token is a high-entropy capability token (SHA-256 digest lookup);
+          // an unknown/expired/revoked session is the same 401 as a missing
+          // one (no existence oracle).
+          const sessionToken = request.cookies["admission-session"];
+          if (sessionToken) {
+            return authenticateAdmissionSession(
+              fastify,
+              sessionToken,
+              request,
+              reply,
+            );
+          }
           return reply
             .code(401)
             .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));

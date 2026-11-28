@@ -187,6 +187,7 @@ export async function seedLegacyResidue(
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
         batchSize: 1,
         batchInterval: 1,
         restrictIp: false,

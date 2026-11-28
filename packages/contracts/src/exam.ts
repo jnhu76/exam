@@ -67,6 +67,11 @@ const ControlFlagsSchema = z.object({
   detectTabSwitch: z.boolean().default(false),
   disableCopyPaste: z.boolean().default(false),
   requireQueue: z.boolean().default(false),
+  // ADR-030 D3/D7 (#645): roster admission + single-device answering for
+  // this exam. Requires the deployment ceiling to admit the roster pair;
+  // publish/enable validations reject attachment-bearing frozen snapshots
+  // (Q4-d). Default false: ordinary account exams are unaffected.
+  requireRosterAdmission: z.boolean().default(false),
   batchSize: z.number().int().min(1).default(10),
   batchInterval: z.number().int().min(1).default(3),
   restrictIp: z.boolean().default(false),

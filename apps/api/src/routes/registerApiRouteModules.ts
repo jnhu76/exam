@@ -29,6 +29,7 @@ import { adminTeacherAssignmentRoutes } from "./teacherAssignments.admin.js";
 import { adminGraderAssignmentRoutes } from "./graderAssignments.admin.js";
 import admissionRosterRoutes from "./admissionRoster.js";
 import candidateBindingRoutes from "./candidateBinding.js";
+import admissionRedemptionRoutes from "./admissionRedemption.js";
 import { registerCapacityResearchRoutes } from "./capacityResearch.js";
 
 /**
@@ -78,6 +79,9 @@ export async function registerApiRouteModules(
   // #645): exam-scoped admission commands + candidate-scoped binding.
   await api.register(admissionRosterRoutes);
   await api.register(candidateBindingRoutes);
+  // Candidate-facing credential redemption (unauthenticated: the credential
+  // IS the proof; ADR-030 D3).
+  await api.register(admissionRedemptionRoutes);
 
   // RESEARCH ONLY (#550): mounts nothing unless CAPACITY_RESEARCH=1.
   registerCapacityResearchRoutes(api);

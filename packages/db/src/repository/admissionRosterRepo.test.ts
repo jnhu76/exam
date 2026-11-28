@@ -6,6 +6,7 @@ import { schema } from "../schema/pg.js";
 import { createExamRosterRepo } from "./examRosterRepo.js";
 import { createAdmissionCredentialRepo } from "./admissionCredentialRepo.js";
 import { createAdmissionSessionRepo } from "./admissionSessionRepo.js";
+import { eq } from "drizzle-orm";
 import type { Database } from "../types.js";
 
 /**
@@ -468,5 +469,77 @@ describe("admissionSessionRepo (real PostgreSQL, #645 D3)", () => {
     expect(
       await sessionRepo.revokeById(otherOrgCtx, session.id, new Date()),
     ).toBeNull();
+  });
+});
+
+describe("roster materialization (single roster-profile write path, N-01)", () => {
+  it("materializes an account-less profile with source='roster' and claims the entry", async () => {
+    const rosterRepo = createExamRosterRepo(db);
+    const entry = await rosterRepo.registerEntry(ctx, {
+      examId,
+      registrationKey: `mat-${randomUUID().slice(0, 8)}`,
+      snapshot: { name: "物化考生" },
+      now: new Date(),
+    });
+    const { candidateProfileId } = await rosterRepo.materializeProfile(ctx, {
+      rosterEntryId: entry.id,
+      now: new Date(),
+    });
+
+    const profile = await db
+      .select()
+      .from(schema.candidateProfiles)
+      .where(eq(schema.candidateProfiles.id, candidateProfileId));
+    expect(profile[0]!.userId).toBeNull();
+    // N-01: the single materialization write path passes the constant
+    // explicitly — the stored provenance is 'roster'.
+    expect(profile[0]!.source).toBe("roster");
+
+    const claimed = await rosterRepo.findById(ctx, entry.id);
+    expect(claimed!.status).toBe("claimed");
+    expect(claimed!.candidateProfileId).toBe(candidateProfileId);
+  });
+
+  it("materialization is idempotent: a second call returns the SAME profile id", async () => {
+    const rosterRepo = createExamRosterRepo(db);
+    const entry = await rosterRepo.registerEntry(ctx, {
+      examId,
+      registrationKey: `idem-${randomUUID().slice(0, 8)}`,
+      snapshot: {},
+      now: new Date(),
+    });
+    const first = await rosterRepo.materializeProfile(ctx, {
+      rosterEntryId: entry.id,
+      now: new Date(),
+    });
+    const second = await rosterRepo.materializeProfile(ctx, {
+      rosterEntryId: entry.id,
+      now: new Date(),
+    });
+    expect(second.candidateProfileId).toBe(first.candidateProfileId);
+
+    // Exactly ONE roster profile row exists for the entry.
+    const profiles = await db
+      .select()
+      .from(schema.candidateProfiles)
+      .where(eq(schema.candidateProfiles.id, first.candidateProfileId));
+    expect(profiles).toHaveLength(1);
+  });
+
+  it("refuses to materialize a revoked roster entry", async () => {
+    const rosterRepo = createExamRosterRepo(db);
+    const entry = await rosterRepo.registerEntry(ctx, {
+      examId,
+      registrationKey: `rev-mat-${randomUUID().slice(0, 8)}`,
+      snapshot: {},
+      now: new Date(),
+    });
+    await rosterRepo.revokeEntry(ctx, entry.id, new Date());
+    await expect(
+      rosterRepo.materializeProfile(ctx, {
+        rosterEntryId: entry.id,
+        now: new Date(),
+      }),
+    ).rejects.toThrow(/revoked/);
   });
 });

@@ -127,6 +127,21 @@ async function getCandidateProfile(
   fastify: Parameters<FastifyPluginAsync>[0],
   ctx: RequestContext,
 ) {
+  // ADR-030 D3 (#645): a credential-session principal IS its own candidate
+  // profile anchor — the session's candidateId resolves directly (the
+  // subject has no account, so the users.id lookup of the ordinary path
+  // cannot resolve it). The session's single-exam scope was already pinned
+  // by the eligibility gate before the handler runs.
+  if ("kind" in ctx && ctx.kind === "candidate_session") {
+    const profile = await createCandidateRepo(fastify.db).findById(
+      ctx,
+      ctx.candidateId,
+    );
+    if (!profile) {
+      throw new NotFoundError("Candidate profile not found");
+    }
+    return profile;
+  }
   const candidateProfile = await createCandidateRepo(fastify.db).findByUserId(
     ctx,
     ctx.actorId,
@@ -570,6 +585,29 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!exam) {
         throw new NotFoundError("Exam not found");
       }
+      // ADR-030 D3 (#645): the roster candidate's eligibility fact is the
+      // admission session (verified by the eligibility gate); joining the
+      // queue CONVERGES into the existing admission + enrollment authorities
+      // — an idempotent enrollment row (assigned) so the durable queue and
+      // the attempt-start lock seam see the same shape as account
+      // candidates. No second admission system exists.
+      const isRosterSession = "kind" in ctx && ctx.kind === "candidate_session";
+      if (isRosterSession && exam.controlFlags.requireQueue) {
+        const enrollmentRepo = createEnrollmentRepo(fastify.db);
+        const existingEnrollment = await enrollmentRepo.findByExamAndCandidate(
+          ctx,
+          exam.id,
+          candidateProfile.id,
+        );
+        if (!existingEnrollment) {
+          await enrollmentRepo.create(ctx, {
+            examId: exam.id,
+            candidateId: candidateProfile.id,
+            status: "assigned",
+            attemptCount: 0,
+          });
+        }
+      }
       const enrollment = await createEnrollmentRepo(
         fastify.db,
       ).findByExamAndCandidate(ctx, exam.id, candidateProfile.id);
@@ -580,7 +618,10 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // #292: an in-progress candidate is already in — re-joining must not
       // insert a fresh membership (the legacy gate re-queued the candidate
-      // at the tail and locked them out of their own attempt).
+      // at the tail and locked them out of their own attempt). Roster
+      // candidates have no enrollment; an active attempt is irrelevant on
+      // the queue surface for them until one exists (their attempt creation
+      // goes through the same start gate below).
       const activeAttempt = await createAttemptRepo(
         fastify.db,
       ).findActiveByEnrollment(ctx, enrollment.id);

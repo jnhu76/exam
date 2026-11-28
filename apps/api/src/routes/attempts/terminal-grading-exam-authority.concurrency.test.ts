@@ -221,6 +221,7 @@ describe("terminal grading vs extendExam — Exam authority race (#1038)", () =>
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

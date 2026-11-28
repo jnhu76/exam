@@ -259,6 +259,17 @@ export interface ControlFlags {
   detectTabSwitch: boolean;
   disableCopyPaste: boolean;
   requireQueue: boolean;
+  /**
+   * Roster admission for THIS exam (ADR-030 D3/D7, #645 gap-3 carrier
+   * decision): the exam accepts roster entries as its admission mechanism
+   * and requires single-device answering — the deployment ceiling gates
+   * BOTH capabilities (the roster pair must be appended together), and the
+   * publish/enable validations reject a frozen question snapshot carrying
+   * any question-level attachments (Q4-d: roster exams are limited to
+   * attachment-free papers; ordinary account exams keep the current
+   * attachment rules). Draft-editable; frozen with controlFlags at publish.
+   */
+  requireRosterAdmission: boolean;
   batchSize: number;
   batchInterval: number;
   restrictIp: boolean;

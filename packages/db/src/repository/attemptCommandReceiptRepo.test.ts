@@ -128,6 +128,7 @@ async function createFixture(db: Database, suffix: string): Promise<Fixture> {
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

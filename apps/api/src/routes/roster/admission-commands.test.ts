@@ -174,8 +174,10 @@ describe("roster entry commands (exam-scoped, Admin-only)", () => {
     expect(res.statusCode, res.body).toBe(201);
     const body = res.json();
     expect(body.registrationKey).toBe("s-001");
-    expect(body.status).toBe("registered");
-    expect(body.candidateProfileId).toBeNull();
+    // S4-c: registration materializes the profile in the SAME transaction
+    // (claimed + profile id) — the single roster-profile write path.
+    expect(body.status).toBe("claimed");
+    expect(body.candidateProfileId).not.toBeNull();
     expect(body.snapshot).toEqual({ name: "张三", externalId: "S-001" });
 
     const rows = await auditRows("admission.roster.register");

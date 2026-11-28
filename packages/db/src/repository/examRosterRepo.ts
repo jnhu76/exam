@@ -1,8 +1,8 @@
 import type { Database } from "../types.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, asc, eq, ne } from "drizzle-orm";
-import { examRosterEntries } from "../schema/pg.js";
+import { and, asc, eq, isNull, ne } from "drizzle-orm";
+import { candidateProfiles, examRosterEntries } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
 type RosterSelect = typeof examRosterEntries.$inferSelect;
@@ -47,9 +47,14 @@ function toRow(row: RosterSelect): RosterEntryRow {
  * index (D2): a duplicate registration fails with 23505 and the caller maps
  * it to the identity-conflict 409.
  *
- * Materialization (backfilling `candidateProfileId`, flipping status to
- * `claimed`) is the S4-c slice's single roster-materialization entry; this
- * repo intentionally offers no such writer yet.
+ * Materialization is the SINGLE roster-profile write path (checkpoint C:
+ * exactly one materializer, `source` passed as the explicit constant): the
+ * registration or redemption transaction idempotently creates the unbound
+ * profile (user_id NULL, source='roster') and CAS-backfills
+ * `candidate_profile_id` + status='claimed' on the roster row. A second
+ * materialization attempt (status already claimed, profile set) converges
+ * on the existing profile row — the roster registration key's uniqueness
+ * already prevents duplicate rows for the same key.
  */
 export function createExamRosterRepo(db: Database) {
   const orgId = (ctx: TenantContext | RequestContext) =>
@@ -149,6 +154,114 @@ export function createExamRosterRepo(db: Database) {
         )
         .returning();
       return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
+     * THE single roster-profile materialization entry (#645 N-01 / D3):
+     * idempotently creates the account-less candidate profile for a roster
+     * row and backfills the roster row, in the CALLER'S transaction.
+     *
+     * - `source` is passed as the explicit constant `'roster'` (never the
+     *   column default) so the write is auditable at the call site and the
+     *   grep-able single writer survives review (checkpoint C strategy);
+     * - the profile insert is idempotent-by-roster-row: the roster row's CAS
+     *   backfill (`status='registered' AND candidate_profile_id IS NULL`)
+     *   admits exactly one winner; a loser re-reads the row and returns the
+     *   existing profile id — never a second profile row;
+     * - claim of an already-claimed row returns the existing profile id
+     *   (idempotent redemption / registration replay).
+     */
+    async materializeProfile(
+      ctx: TenantContext | RequestContext,
+      input: {
+        rosterEntryId: string;
+        now: Date;
+      },
+    ): Promise<{ candidateProfileId: string }> {
+      const orgId = resolveOrganizationId(ctx);
+      const entry = await db
+        .select()
+        .from(examRosterEntries)
+        .where(
+          and(
+            eq(examRosterEntries.organizationId, orgId),
+            eq(examRosterEntries.id, input.rosterEntryId),
+          ),
+        )
+        .limit(1);
+      const row = entry[0];
+      if (!row) {
+        throw new Error("exam_roster_entries: materialize target not found");
+      }
+      if (row.status === "revoked") {
+        throw new Error(
+          "exam_roster_entries: cannot materialize a revoked roster entry",
+        );
+      }
+      if (row.candidateProfileId !== null) {
+        // Already materialized: idempotent return, no second profile row.
+        return { candidateProfileId: row.candidateProfileId };
+      }
+      const profileId = crypto.randomUUID();
+      // THE one roster-profile insert: explicit source constant (N-01).
+      await db.insert(candidateProfiles).values({
+        id: profileId,
+        organizationId: orgId,
+        userId: null,
+        fields: {},
+        source: "roster",
+        createdAt: input.now,
+        updatedAt: input.now,
+      });
+      const claimed = await db
+        .update(examRosterEntries)
+        .set({
+          candidateProfileId: profileId,
+          status: "claimed",
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(examRosterEntries.organizationId, orgId),
+            eq(examRosterEntries.id, input.rosterEntryId),
+            eq(examRosterEntries.status, "registered"),
+            isNull(examRosterEntries.candidateProfileId),
+          ),
+        )
+        .returning();
+      if (!claimed[0]) {
+        // A concurrent materialization won the CAS: return the winner's
+        // profile id (converge — never a second row). The just-inserted
+        // profile row of THIS loser is orphaned-by-race; delete it to keep
+        // the one-profile-per-roster-row invariant absolute.
+        await db
+          .delete(candidateProfiles)
+          .where(
+            and(
+              eq(candidateProfiles.organizationId, orgId),
+              eq(candidateProfiles.id, profileId),
+              isNull(candidateProfiles.userId),
+            ),
+          );
+        const winner = await db
+          .select()
+          .from(examRosterEntries)
+          .where(
+            and(
+              eq(examRosterEntries.organizationId, orgId),
+              eq(examRosterEntries.id, input.rosterEntryId),
+            ),
+          )
+          .limit(1);
+        const winnerProfileId = winner[0]?.candidateProfileId;
+        if (!winnerProfileId) {
+          throw new Error(
+            "exam_roster_entries: materialization CAS lost but no winner profile found",
+          );
+        }
+        return { candidateProfileId: winnerProfileId };
+      }
+      return { candidateProfileId: profileId };
     },
 
     /**

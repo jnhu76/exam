@@ -15,9 +15,18 @@ import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import {
+  ExamUpdateNotAllowedError,
+  ValidationError,
   normalizeRosterRegistrationKey,
   validateRosterSnapshot,
 } from "@exam/domain";
+import {
+  assertRosterEnablementOnFrozenSnapshot,
+  findRosterAttachmentViolations,
+} from "@exam/exam-engine";
+import { createExamRepo } from "@exam/db/repository/examRepo";
+import { reconcileExamForMutation } from "./reconciliation.js";
+import { createExamRepoAdapter } from "../adapters/repoAdapters.js";
 import {
   recordAtomicHttpAudit,
   recordBestEffortAudit,
@@ -161,13 +170,23 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
 
       try {
         const entry = await executeInTransaction(fastify.db, async (tx) => {
-          const created = await createExamRosterRepo(tx).registerEntry(ctx, {
+          const repo = createExamRosterRepo(tx);
+          const created = await repo.registerEntry(ctx, {
             examId,
             registrationKey,
             snapshot,
             now: fastify.now(),
           });
-          return created;
+          // ADR-030 D3: registration materializes the account-less profile
+          // in the SAME transaction ("registration or first redemption,
+          // whichever is earlier"). The repo's materializeProfile is the
+          // single roster-profile write path (source='roster' constant).
+          await repo.materializeProfile(ctx, {
+            rosterEntryId: created.id,
+            now: fastify.now(),
+          });
+          const materialized = await repo.findById(ctx, created.id);
+          return materialized ?? created;
         });
         // Domain-state durability (the Course* precedent): the admission
         // evidence is the roster row itself; the command record is
@@ -620,6 +639,127 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
       }
       return reply.code(200).send({ revoked: true as const, id: sessionId });
+    },
+  );
+
+  fastify.post(
+    "/exams/:examId/roster-admission/enable",
+    {
+      preHandler: [
+        fastify.authenticate,
+        fastify.requireScopedCapability(
+          Permission.ExamRosterManage,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: examIdParamsSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: z.object({
+            examId: z.string().uuid(),
+            requireRosterAdmission: z.literal(true),
+          }),
+          400: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+        },
+      },
+    },
+    /**
+     * Enable roster admission on ONE exam (ADR-030 D3/D7, Owner ruling 3) —
+     * the REVERSE enablement order: "enable roster on an already published
+     * paper". The Q4-d attachment-free rule is judged here against the
+     * exam's ALREADY-FROZEN question snapshot (the forward order is judged
+     * inside publishExam against the material being frozen); either order
+     * names the offending questions on rejection.
+     *
+     * The command is guarded by the deployment ceiling
+     * (assertRosterAdmissionCapability) — a default deployment cannot enable
+     * roster admission on any exam. Draft exams set the flag through the
+     * ordinary PATCH /exams/:id (controlFlags merge); this command exists
+     * because published exams freeze controlFlags (schedule-only PATCH).
+     *
+     * Idempotent: enabling an already-roster exam is a 200 no-op. Once set,
+     * the flag is NOT retractable on a published exam (controlFlags are
+     * frozen post-publish; turning roster off would strand already-issued
+     * credentials — a future disable command belongs with R2 planning).
+     */
+    async (request, reply) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId } = request.params as { examId: string };
+      assertRosterAdmissionCapability();
+
+      const result = await executeInTransaction(fastify.db, async (tx) => {
+        const repo = createExamRepo(tx);
+        const existing = (await repo.findByIdForUpdate(ctx, examId)) as
+          | import("@exam/domain").Exam
+          | null;
+        if (!existing) return null;
+
+        const reconciled = await reconcileExamForMutation(
+          createExamRepoAdapter(repo, ctx),
+          examId,
+          fastify.now(),
+        );
+        const exam = reconciled?.exam ?? existing;
+        // A published exam whose window opened reconciles to `open` —
+        // that is still the same frozen paper; roster enablement is legal
+        // on both (the frozen controlFlags/snapshot are identical).
+        if (
+          exam.status !== "published" &&
+          exam.status !== "open" &&
+          exam.status !== "draft"
+        ) {
+          throw new ExamUpdateNotAllowedError();
+        }
+        if (exam.controlFlags.requireRosterAdmission) {
+          return { exam, alreadyEnabled: true };
+        }
+        // Q4-d reverse order: judge the FROZEN snapshot (published) — for a
+        // draft the publish gate owns the material check, but judging here
+        // too keeps the command's contract uniform across statuses. The
+        // offending question ids ride the details channel (the top-level
+        // message is the fixed registry text for the code).
+        const attachmentViolations = findRosterAttachmentViolations(
+          exam.questionSnapshot,
+        );
+        if (attachmentViolations.length > 0) {
+          throw new ValidationError(
+            "roster admission requires an attachment-free paper",
+            { questions: attachmentViolations },
+          );
+        }
+        const updated = (await repo.update(ctx, examId, {
+          controlFlags: {
+            ...exam.controlFlags,
+            requireRosterAdmission: true,
+          },
+        })) as import("@exam/domain").Exam;
+        return { exam: updated, alreadyEnabled: false };
+      });
+      if (!result) {
+        return reply
+          .code(404)
+          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      }
+      if (!result.alreadyEnabled) {
+        // best-effort command record under the exam-update action (the
+        // enablement mutates the exam row's frozen-policy flag; the audit
+        // envelope carries the changed field, matching PATCH /exams/:id).
+        recordBestEffortAudit(fastify, request, ctx, {
+          action: AuditAction.ExamUpdate,
+          targetType: "exam",
+          targetId: examId,
+          metadata: { changedFields: ["controlFlags.requireRosterAdmission"] },
+        });
+      }
+      return reply.code(200).send({
+        examId,
+        requireRosterAdmission: true as const,
+      });
     },
   );
 };

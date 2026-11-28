@@ -1,0 +1,497 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { schema } from "@exam/db/schema/pg";
+import type { RequestContext } from "@exam/domain";
+import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
+import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
+import { hashPassword } from "@exam/auth/password";
+import { signJWT } from "@exam/auth/session";
+import { getRuntimeConfig } from "../../config/runtimeConfig.js";
+import type { TestContext } from "../testHelpers.js";
+import { buildTestApp, uniquePrefix } from "../testHelpers.js";
+import admissionRosterRoutes from "../admissionRoster.js";
+import admissionRedemptionRoutes from "../admissionRedemption.js";
+import attemptRoutes from "../attempts.js";
+import courseRoutes from "../course.js";
+import questionRoutes from "../question.js";
+import examRoutes from "../exam.js";
+
+/**
+ * S4-c end-to-end API journey (ADR-030 D3 + Q4-d, #645, Owner ruling 3):
+ * enable roster on a PUBLISHED queue exam → register a roster entry
+ * (materializing the source='roster' profile) → issue a credential →
+ * redeem it (CAS, HttpOnly cookie, session created) → the roster candidate
+ * joins the DURABLE queue (converging into exam_admissions + an enrollment
+ * row — no second admission authority) → batch release ADMITS them →
+ * START takes the paper. Negative arms: attachment-bearing enablement
+ * rejection (reverse order), same-shape redemption rejections, two-device
+ * CAS convergence (repo-level pin exists; API re-rejection here), and the
+ * ordinary-account exam keeping its current behavior.
+ *
+ * Queue timing uses the REAL batch schedule: batchSize=1 / batchInterval=1
+ * releases the first joiner immediately (batch 1 at the anchor instant), so
+ * wait→release is observable without clock control.
+ */
+
+const ORIGINAL_PRESET = process.env.PRODUCT_PRESET;
+const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
+
+function usePairAppended(): void {
+  process.env.PRODUCT_CAPABILITIES_APPEND =
+    "admission.roster,attempt.single_device";
+  resetRuntimeConfigForTest();
+  resetResolvedProductConfigurationForTest();
+}
+
+let ctx: TestContext;
+let courseId: string;
+let questionId: string;
+
+function adminCookies() {
+  return { cookies: { "auth-token": ctx.adminToken } };
+}
+
+async function seedCourseAndQuestion(): Promise<void> {
+  const now = new Date();
+  courseId = randomUUID();
+  await ctx.db.insert(schema.courses).values({
+    id: courseId,
+    organizationId: ctx.org.id,
+    name: "S4c Course",
+    code: `S4C-${courseId.slice(0, 4)}`,
+    description: "",
+    createdAt: now,
+    updatedAt: now,
+  });
+  questionId = randomUUID();
+  await ctx.db.insert(schema.questions).values({
+    id: questionId,
+    organizationId: ctx.org.id,
+    courseId,
+    type: "single_choice",
+    content: "1+1=?",
+    contentDocument: null,
+    answerMode: null,
+    options: [
+      { id: "a", content: "1" },
+      { id: "b", content: "2" },
+    ],
+    standardAnswer: "b",
+    attachments: [],
+    score: 50,
+    difficulty: 1,
+    tags: [],
+    gradingRule: {
+      multiSelectScoring: "all_correct_full",
+      fillBlankMatchMode: "exact",
+    },
+    rubric: null,
+    createdAt: now,
+    updatedAt: now,
+  } as never);
+}
+
+function frozenSnapshot(questionKey: string, withAttachment: boolean) {
+  return [
+    {
+      originalQuestionId: questionKey,
+      type: "single_choice",
+      content: "1+1=?",
+      contentDocument: null,
+      answerMode: null,
+      attachments: withAttachment
+        ? [{ url: "https://example.com/a.pdf", type: "file", name: "a.pdf" }]
+        : [],
+      options: [
+        { id: "a", content: "1" },
+        { id: "b", content: "2" },
+      ],
+      standardAnswer: "b",
+      score: 50,
+      gradingRule: {
+        multiSelectScoring: "all_correct_full",
+        fillBlankMatchMode: "exact",
+      },
+      order: 0,
+      rubric: null,
+    },
+  ];
+}
+
+/** Creates a PUBLISHED exam row (frozen snapshot from the fixture question). */
+async function seedPublishedExam(
+  controlFlags: Record<string, unknown>,
+  withAttachment = false,
+): Promise<string> {
+  const now = new Date();
+  const id = randomUUID();
+  await ctx.db.insert(schema.exams).values({
+    id,
+    organizationId: ctx.org.id,
+    title: `S4c Exam ${id.slice(0, 4)}`,
+    description: "",
+    courseId,
+    status: "published",
+    timingMode: "timed_window",
+    durationMinutes: 60,
+    openAt: now,
+    closeAt: new Date(now.getTime() + 86_400_000),
+    passingScore: 0,
+    totalScore: 50,
+    questionSelectionMode: "manual",
+    questionIds: [questionId],
+    questionSnapshot: frozenSnapshot(questionId, withAttachment),
+    controlFlags,
+    retakePolicy: "unlimited",
+    scoreStrategy: "highest",
+    maxAttempts: 3,
+    latestStartOffsetMinutes: null,
+    minSubmitAfterStartMinutes: null,
+    resultPublicationMode: "immediate",
+    resultsPublishedAt: null,
+    interruptionTimePolicy: "strict",
+    interruptionGracePerIncidentSeconds: null,
+    interruptionGracePerAttemptSeconds: null,
+    syncStartedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  } as never);
+  return id;
+}
+
+beforeAll(async () => {
+  usePairAppended();
+  ctx = await buildTestApp(async (fastify) => {
+    await fastify.register(courseRoutes);
+    await fastify.register(questionRoutes);
+    await fastify.register(examRoutes, { prefix: "" });
+    await fastify.register(admissionRosterRoutes);
+    await fastify.register(admissionRedemptionRoutes);
+    await fastify.register(attemptRoutes);
+  });
+  await seedCourseAndQuestion();
+}, 120_000);
+
+afterAll(async () => {
+  await ctx.cleanup();
+  if (ORIGINAL_PRESET === undefined) {
+    delete process.env.PRODUCT_PRESET;
+  } else {
+    process.env.PRODUCT_PRESET = ORIGINAL_PRESET;
+  }
+  if (ORIGINAL_APPEND === undefined) {
+    delete process.env.PRODUCT_CAPABILITIES_APPEND;
+  } else {
+    process.env.PRODUCT_CAPABILITIES_APPEND = ORIGINAL_APPEND;
+  }
+  resetRuntimeConfigForTest();
+  resetResolvedProductConfigurationForTest();
+}, 60_000);
+
+describe("S4-c roster journey (published queue exam)", () => {
+  let examId: string;
+  let rosterEntryId: string;
+  let sessionToken: string;
+  let candidateProfileId: string;
+
+  it("enables roster admission on the PUBLISHED paper (reverse order, snapshot clean)", async () => {
+    examId = await seedPublishedExam({
+      shuffleQuestions: false,
+      shuffleOptions: false,
+      detectTabSwitch: false,
+      disableCopyPaste: false,
+      requireQueue: true,
+      requireRosterAdmission: false,
+      batchSize: 1,
+      batchInterval: 1,
+      restrictIp: false,
+      requireLockdown: false,
+      showResultImmediately: true,
+    });
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/roster-admission/enable`,
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ examId, requireRosterAdmission: true });
+    const exam = await ctx.db
+      .select()
+      .from(schema.exams)
+      .where(eq(schema.exams.id, examId));
+    expect(exam[0]!.controlFlags.requireRosterAdmission).toBe(true);
+  });
+
+  it("rejects enabling roster on an attachment-bearing frozen snapshot (Q4-d reverse)", async () => {
+    const badExamId = await seedPublishedExam(
+      {
+        shuffleQuestions: false,
+        shuffleOptions: false,
+        detectTabSwitch: false,
+        disableCopyPaste: false,
+        requireQueue: false,
+        requireRosterAdmission: false,
+        batchSize: 10,
+        batchInterval: 3,
+        restrictIp: false,
+        requireLockdown: false,
+        showResultImmediately: true,
+      },
+      true,
+    );
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${badExamId}/roster-admission/enable`,
+      ...adminCookies(),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.details).toEqual({ questions: [questionId] });
+    const exam = await ctx.db
+      .select()
+      .from(schema.exams)
+      .where(eq(schema.exams.id, badExamId));
+    expect(exam[0]!.controlFlags.requireRosterAdmission).toBe(false);
+  });
+
+  it("registers a roster entry — the single materialization path (source='roster', N-01)", async () => {
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/roster`,
+      payload: {
+        registrationKey: "  S-100  ",
+        snapshot: { name: "王五", externalId: "S-100" },
+      },
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const body = res.json();
+    rosterEntryId = body.id;
+    expect(body.registrationKey).toBe("s-100");
+    // Materialized in the same transaction: claimed + profile set.
+    expect(body.status).toBe("claimed");
+    expect(body.candidateProfileId).not.toBeNull();
+    candidateProfileId = body.candidateProfileId;
+
+    const profile = await ctx.db
+      .select()
+      .from(schema.candidateProfiles)
+      .where(eq(schema.candidateProfiles.id, candidateProfileId));
+    expect(profile[0]!.userId).toBeNull();
+    expect(profile[0]!.source).toBe("roster");
+
+    // No second profile row exists for this org beyond the account seeds.
+    const rosterProfiles = await ctx.db
+      .select()
+      .from(schema.candidateProfiles)
+      .where(
+        and(
+          eq(schema.candidateProfiles.organizationId, ctx.org.id),
+          eq(schema.candidateProfiles.source, "roster"),
+        ),
+      );
+    expect(rosterProfiles).toHaveLength(1);
+  });
+
+  it("issues + redeems a credential: HttpOnly session cookie, digest-only session row, same-shape re-reject", async () => {
+    const issue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/admission-credentials`,
+      payload: {
+        rosterEntryId,
+        operationId: `op-${randomUUID()}`,
+        ttlSeconds: 3_600,
+      },
+      ...adminCookies(),
+    });
+    expect(issue.statusCode, issue.body).toBe(201);
+    const token = issue.json().token as string;
+    expect(typeof token).toBe("string");
+
+    const redeem = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token },
+    });
+    expect(redeem.statusCode, redeem.body).toBe(200);
+    expect(redeem.json()).toEqual({ redeemed: true, examId });
+
+    const setCookie = redeem.headers["set-cookie"] as unknown;
+    const cookieLine = (
+      Array.isArray(setCookie) ? setCookie[0] : (setCookie as string)
+    ) as string;
+    expect(cookieLine).toContain("admission-session=");
+    expect(cookieLine.toLowerCase()).toContain("httponly");
+    expect(cookieLine.toLowerCase()).toContain("samesite=strict");
+    // The session token is COOKIE-ONLY: never body, never URL.
+    expect(redeem.body).not.toContain(token);
+    sessionToken = cookieLine.split(";")[0]!.split("=").slice(1).join("=");
+
+    const sessions = await ctx.db
+      .select()
+      .from(schema.admissionSessions)
+      .where(
+        and(
+          eq(schema.admissionSessions.organizationId, ctx.org.id),
+          eq(schema.admissionSessions.examId, examId),
+        ),
+      );
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.candidateProfileId).toBe(candidateProfileId);
+    expect(sessions[0]!.boundAttemptId).toBeNull();
+    expect(sessions[0]!.tokenDigest).toHaveLength(64);
+    expect(sessions[0]!.tokenDigest).not.toBe(token);
+
+    // Consumed credential and unknown token: IDENTICAL rejection shape.
+    const reRedeem = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token },
+    });
+    const unknown = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token: "totally-unknown-token-1234567890" },
+    });
+    expect(reRedeem.statusCode).toBe(409);
+    expect(unknown.statusCode).toBe(409);
+    // Same shape: identical code + message; only the per-request id differs.
+    const strip = (body: string) => {
+      const parsed = JSON.parse(body) as { error: Record<string, unknown> };
+      delete (parsed.error as Record<string, unknown>).requestId;
+      return parsed.error;
+    };
+    expect(strip(reRedeem.body)).toEqual(strip(unknown.body));
+  });
+
+  it("roster candidate joins the durable queue, converges an enrollment row, and starts the paper", async () => {
+    const queueRes = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(queueRes.statusCode, queueRes.body).toBe(200);
+    const queueBody = queueRes.json();
+    // batchSize=1 / interval=1s: batch 1 releases at the anchor instant —
+    // the first joiner is admitted immediately (wire: status=ready).
+    expect(queueBody.status).toBe("ready");
+
+    // Convergence: an enrollment row exists (assigned) for the roster
+    // candidate — the same eligibility/attempt authorities, no second system.
+    const enrollments = await ctx.db
+      .select()
+      .from(schema.examEnrollments)
+      .where(
+        and(
+          eq(schema.examEnrollments.examId, examId),
+          eq(schema.examEnrollments.candidateId, candidateProfileId),
+        ),
+      );
+    expect(enrollments).toHaveLength(1);
+    expect(enrollments[0]!.status).toBe("assigned");
+
+    // START takes the paper (201, full frozen snapshot).
+    const startRes = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/start`,
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(startRes.statusCode, startRes.body).toBe(201);
+    const attempt = startRes.json();
+    expect(attempt.questionSnapshot).toHaveLength(1);
+    expect(attempt.questionSnapshot[0].originalQuestionId).toBe(questionId);
+
+    // The durable admission was consumed WITH the attempt (paired CAS).
+    const admissions = await ctx.db
+      .select()
+      .from(schema.examAdmissions)
+      .where(eq(schema.examAdmissions.examId, examId));
+    expect(admissions).toHaveLength(1);
+    expect(admissions[0]!.consumedAt).not.toBeNull();
+    expect(admissions[0]!.consumedAttemptId).toBe(attempt.id);
+  });
+});
+
+describe("S4-c ordinary account exams keep current behavior", () => {
+  it("a non-roster exam stays non-roster and its account candidate path is unchanged", async () => {
+    const examId = await seedPublishedExam({
+      shuffleQuestions: false,
+      shuffleOptions: false,
+      detectTabSwitch: false,
+      disableCopyPaste: false,
+      requireQueue: false,
+      requireRosterAdmission: false,
+      batchSize: 10,
+      batchInterval: 3,
+      restrictIp: false,
+      requireLockdown: false,
+      showResultImmediately: true,
+    });
+    const exam = await ctx.db
+      .select()
+      .from(schema.exams)
+      .where(eq(schema.exams.id, examId));
+    expect(exam[0]!.controlFlags.requireRosterAdmission).toBe(false);
+
+    // A FRESH account candidate (the seed creates no candidate profiles)
+    // enrolls + starts through the ordinary path — regression: the journey
+    // above did not touch the non-roster surface.
+    const now = new Date();
+    const accountUserId = randomUUID();
+    const accountProfileId = randomUUID();
+    await ctx.db.insert(schema.users).values({
+      id: accountUserId,
+      organizationId: ctx.org.id,
+      username: `s4c-account-${uniquePrefix()}`,
+      passwordHash: await hashPassword("password123"),
+      name: "S4c Account Candidate",
+      role: "Candidate",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert(schema.userRoleAssignments).values({
+      id: randomUUID(),
+      organizationId: ctx.org.id,
+      userId: accountUserId,
+      role: "Candidate",
+      isPrimary: true,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: accountProfileId,
+      organizationId: ctx.org.id,
+      userId: accountUserId,
+      fields: {},
+      source: "account",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const accountToken = signJWT(
+      {
+        actorId: accountUserId,
+        role: "Candidate",
+        organizationId: ctx.org.id,
+        authEpoch: 0,
+      },
+      getRuntimeConfig().authSecret.jwtSecret,
+    );
+
+    const enroll = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/enrollments`,
+      payload: { candidateIds: [accountProfileId] },
+      ...adminCookies(),
+    });
+    expect(enroll.statusCode, enroll.body).toBe(200);
+    const start = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/start`,
+      cookies: { "auth-token": accountToken },
+    });
+    expect(start.statusCode, start.body).toBe(201);
+    expect(start.json().questionSnapshot).toHaveLength(1);
+  });
+});

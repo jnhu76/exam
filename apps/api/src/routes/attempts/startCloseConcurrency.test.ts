@@ -253,6 +253,7 @@ async function buildFixture(
     detectTabSwitch: false,
     disableCopyPaste: false,
     requireQueue: dim.requireQueue,
+    requireRosterAdmission: false,
     batchSize: 10,
     batchInterval: 3,
     restrictIp: false,

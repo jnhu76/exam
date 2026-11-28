@@ -208,6 +208,7 @@ describe("proctor assignment concurrency (ADR-015 §7)", () => {
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

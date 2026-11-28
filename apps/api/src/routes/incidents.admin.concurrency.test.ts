@@ -285,6 +285,7 @@ describe("incident version-race recovery (ADR-014 §9)", () => {
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

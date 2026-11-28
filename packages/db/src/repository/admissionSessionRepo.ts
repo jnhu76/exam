@@ -118,6 +118,23 @@ export function createAdmissionSessionRepo(db: Database) {
     },
 
     /**
+     * Digest lookup for request authentication: the 256-bit token makes the
+     * digest globally unique. Returns the row regardless of lifecycle state
+     * — the auth boundary judges revoked/expired uniformly (same 401, no
+     * existence oracle).
+     */
+    async findByIdByTokenDigest(
+      tokenDigest: string,
+    ): Promise<AdmissionSessionRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionSessions)
+        .where(eq(admissionSessions.tokenDigest, tokenDigest))
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
      * Revokes a session (CAS on `revoked_at IS NULL`): concurrent revokes
      * converge on one winner and a revoked session is never un-revoked.
      * Revocation is not a submission and never rewrites attempt truth.

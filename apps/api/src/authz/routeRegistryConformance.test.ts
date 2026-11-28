@@ -513,6 +513,13 @@ describe("registry/runtime conformance", () => {
   }> = [
     {
       method: "POST",
+      path: "/exams/:examId/roster-admission/enable",
+      permission: "exam.roster.manage",
+      resolverKey: "exam",
+      resourceIdKey: "examId",
+    },
+    {
+      method: "POST",
       path: "/exams/:examId/roster",
       permission: "exam.roster.manage",
       resolverKey: "exam",

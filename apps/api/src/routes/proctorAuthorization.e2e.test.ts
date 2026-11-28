@@ -94,6 +94,7 @@ describe("J4-I1D Proctor minimum activation — end-to-end authorization", () =>
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

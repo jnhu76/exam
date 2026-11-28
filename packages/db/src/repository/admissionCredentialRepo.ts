@@ -125,6 +125,25 @@ export function createAdmissionCredentialRepo(db: Database) {
       return { row: toRow(existing[0]), newlyIssued: false };
     },
 
+    /**
+     * Digest lookup for the redemption entry: the 256-bit token makes the
+     * digest globally unique, so this needs no org predicate. The CALLER
+     * anchors org/exam scope from the returned row (never client input).
+     * Returns the row regardless of lifecycle state — the redemption route
+     * judges revoked/consumed/expired uniformly for the same-shape
+     * rejection.
+     */
+    async findByTokenDigest(
+      tokenDigest: string,
+    ): Promise<AdmissionCredentialRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionCredentials)
+        .where(eq(admissionCredentials.tokenDigest, tokenDigest))
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
     async findById(
       ctx: TenantContext | RequestContext,
       credentialId: string,

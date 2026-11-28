@@ -171,6 +171,7 @@ function requireQueueExam(
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: true,
+      requireRosterAdmission: false,
       batchSize: overrides.batchSize ?? 2,
       batchInterval: overrides.batchInterval ?? 30,
       restrictIp: false,

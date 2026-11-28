@@ -278,6 +278,7 @@ describe("attempt lifecycle deterministic race traces (EXAM-341)", () => {
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,
