@@ -1005,6 +1005,7 @@
 | `ATTEMPT_ALREADY_SUBMITTED` | attempt 已在 `submitted` / `graded` | 停止保存，提示考试已结束，引导跳转到结果页 |
 | `ATTEMPT_CLOSED` | attempt 在 `voided` 等终止状态（Phase 1 暂未持续触发） | 停止保存，提示考试已被关闭 |
 | `DEADLINE_EXCEEDED` | `now > deadlineAt`（当前实现中，lazy deadline reconciliation 会先冻结 attempt，实际返回 `ATTEMPT_ALREADY_SUBMITTED`；`DEADLINE_EXCEEDED` 保留为契约枚举值但当前路径不触发） | 停止继续保存；已保存答案仍可 submit |
+| `LEASE_REVOKED` | 当前会话不是该 attempt 的活动作答租约持有者（已被授权换机取代；ADR-030 D8） | 停止该卷的保存与自动重试，提示"本次作答已在另一设备继续"；不重新 POST |
 
 **字段说明**：
 
@@ -1014,6 +1015,8 @@
 - `serverVersion`: 当前服务器持有的版本号；接受分支返回新版本，拒绝分支返回当前最新版本。
 - `savedAt`: 服务器侧时间戳。
 - `details.serverAnswer?`: 仅在 `STALE_VERSION` 拒绝时返回，用于客户端合并冲突状态。
+
+> 其余受保护入口（take / restore / start-resume / submit / heartbeat / GET attempt）在旧租约或未知令牌下返回 409 + `error.code = "LEASE_REVOKED"`；终态只读面（已交卷/已评分结果）豁免租约校验。完整逐入口语义见 ADR-030 D8。
 
 > 该响应形态由 `SaveAnswerAcceptedSchema` / `SaveAnswerRejectedSchema` (strict) 在 `packages/contracts/src/attempt.ts` 定义；route handler 在 `apps/api/src/routes/attempts.ts` 通过这两个 schema 做出口校验。schema 标记为 `.strict()`，**禁止**返回 legacy 嵌套 `conflict: { reason, serverAnswer }` 形状或其他未声明字段。
 

@@ -17,7 +17,17 @@ import {
 import { resolveOrganizationId } from "./baseRepo.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 type AttemptSelect = typeof examAttempts.$inferSelect;
 type CandidateSelect = typeof candidateProfiles.$inferSelect;
@@ -108,6 +118,40 @@ export function createAttemptRepo(db: Database) {
         ),
       );
     return rows as (typeof examAttempts.$inferSelect)[];
+  }
+
+  /**
+   * Shared monotone heartbeat write: `last_activity_at = greatest(old, now)`
+   * iff the row is `in_progress` AND every extra caller predicate holds.
+   * `updated_at` uses the DB clock (storage stamp); the business instant is
+   * the caller's `now`. One implementation for every heartbeat variant so the
+   * monotone/status semantics cannot drift.
+   */
+  async function refreshLastActivityWhere(
+    ctx: TenantContext | RequestContext,
+    attemptId: string,
+    now: Date,
+    ...extra: SQL[]
+  ): Promise<AttemptSelect | null> {
+    const orgId = resolveOrganizationId(ctx);
+    const rows = await db
+      .update(examAttempts)
+      .set({
+        // Raw-SQL parameters bypass Drizzle's column Date mapping, so bind
+        // the instant as an explicit timestamptz text cast.
+        lastActivityAt: sql`greatest(${examAttempts.lastActivityAt}, ${now.toISOString()}::timestamptz)`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(examAttempts.organizationId, orgId),
+          eq(examAttempts.id, attemptId),
+          eq(examAttempts.status, "in_progress"),
+          ...extra,
+        ),
+      )
+      .returning();
+    return (rows[0] as AttemptSelect | undefined) ?? null;
   }
 
   return {
@@ -478,24 +522,57 @@ export function createAttemptRepo(db: Database) {
       attemptId: string,
       now: Date,
     ): Promise<AttemptSelect | null> {
-      const orgId = resolveOrganizationId(ctx);
-      const rows = await db
-        .update(examAttempts)
-        .set({
-          // Raw-SQL parameters bypass Drizzle's column Date mapping, so bind
-          // the instant as an explicit timestamptz text cast.
-          lastActivityAt: sql`greatest(${examAttempts.lastActivityAt}, ${now.toISOString()}::timestamptz)`,
-          updatedAt: sql`now()`,
-        })
-        .where(
-          and(
-            eq(examAttempts.organizationId, orgId),
-            eq(examAttempts.id, attemptId),
-            eq(examAttempts.status, "in_progress"),
-          ),
-        )
-        .returning();
-      return (rows[0] as AttemptSelect | undefined) ?? null;
+      return refreshLastActivityWhere(ctx, attemptId, now);
+    },
+    /**
+     * Heartbeat under the CURRENT answer-lease holder proof (ADR-030 D8).
+     * ONE conditional UPDATE: the generation predicate lives in the SAME
+     * statement as org/id/status, and the active lease row must carry the
+     * presented token digest AND the attempt's current generation. Zero rows
+     * means terminal status, a stale/superseded token, or a generation move —
+     * the caller classifies those from an already-passed ownership premise;
+     * it never issues a read-then-write pair to decide the heartbeat.
+     */
+    async refreshLastActivityIfInProgressAndHolder(
+      ctx: TenantContext | RequestContext,
+      attemptId: string,
+      now: Date,
+      tokenDigest: string,
+    ): Promise<AttemptSelect | null> {
+      return refreshLastActivityWhere(
+        ctx,
+        attemptId,
+        now,
+        sql`EXISTS (
+          SELECT 1 FROM "attempt_leases" l
+          WHERE l."organization_id" = ${examAttempts.organizationId}
+            AND l."attempt_id" = ${examAttempts.id}
+            AND l."revoked_at" IS NULL
+            AND l."superseded_at" IS NULL
+            AND l."token_digest" = ${tokenDigest}
+            AND l."generation" = ${examAttempts.leaseGeneration}
+        )`,
+      );
+    },
+    /**
+     * Heartbeat at an explicit generation with no token predicate. Reserved
+     * for the generation-0 same-session bootstrap and the pre-lease
+     * first-request mint path, both of which have ALREADY proven the holder
+     * under the Attempt row lock; the conditional UPDATE still carries the
+     * generation so a concurrent advance cannot be acknowledged as current.
+     */
+    async refreshLastActivityIfInProgressAtGeneration(
+      ctx: TenantContext | RequestContext,
+      attemptId: string,
+      now: Date,
+      generation: number,
+    ): Promise<AttemptSelect | null> {
+      return refreshLastActivityWhere(
+        ctx,
+        attemptId,
+        now,
+        eq(examAttempts.leaseGeneration, generation),
+      );
     },
     /**
      * Finds the most recent active attempt (in_progress or disrupted) for a

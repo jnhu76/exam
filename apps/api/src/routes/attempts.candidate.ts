@@ -30,7 +30,9 @@ import type {
   EnrollmentStatus,
 } from "@exam/domain";
 import {
+  LeaseRevokedError,
   NotFoundError,
+  requiresSingleDeviceAnswering,
   ValidationError,
   isTerminalAttemptStatus,
   InvalidStateTransitionError,
@@ -48,6 +50,8 @@ import {
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
+import { hashToken } from "@exam/auth/tokens";
 import { Permission } from "@exam/authz";
 import { executeInTransaction } from "@exam/db/types";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
@@ -96,7 +100,8 @@ import {
 import {
   ATTEMPT_LEASE_COOKIE,
   attemptLeaseCookieOptions,
-  createAttemptLeaseIssuance,
+  createAttemptLeaseGuard,
+  readPresentedAttemptLease,
 } from "../lib/attemptLease.js";
 
 // Wire response schemas (Zod) — single source of truth for serialization +
@@ -232,6 +237,7 @@ function buildCandidateExamDetail(
   resumableAttempt: ExamAttempt | null = null,
   latestAttempt: ExamAttempt | null = null,
   finalAttempt: ExamAttempt | null = null,
+  hiddenAttemptId: string | null = null,
 ) {
   const currentAttempts = enrollment?.attemptCount ?? 0;
   const resultVisible = resolveCandidateEnrollmentResultVisibility(
@@ -258,7 +264,9 @@ function buildCandidateExamDetail(
       ? Math.round((bestScore / exam.totalScore) * 100)
       : undefined;
 
-  const hasActive = Boolean(activeAttempt) || Boolean(resumableAttempt);
+  const hasActive =
+    hiddenAttemptId === null &&
+    (Boolean(activeAttempt) || Boolean(resumableAttempt));
   const maxAttemptsExhausted =
     exam.retakePolicy === "max_attempts" && currentAttempts >= exam.maxAttempts;
   const alreadyPassed =
@@ -276,7 +284,11 @@ function buildCandidateExamDetail(
   );
 
   const canStartNewAttempt =
-    !hasActive && !maxAttemptsExhausted && !alreadyPassed && !retakeDeferred;
+    hiddenAttemptId === null &&
+    !hasActive &&
+    !maxAttemptsExhausted &&
+    !alreadyPassed &&
+    !retakeDeferred;
 
   const blockingReason = hasActive
     ? undefined
@@ -304,13 +316,21 @@ function buildCandidateExamDetail(
     latestStartOffsetMinutes: exam.latestStartOffsetMinutes,
     minSubmitAfterStartMinutes: exam.minSubmitAfterStartMinutes,
     currentAttempts,
-    ...(activeAttempt ? { activeAttemptId: activeAttempt.id } : {}),
+    ...(hiddenAttemptId !== null
+      ? { activeAttemptId: hiddenAttemptId }
+      : activeAttempt
+        ? { activeAttemptId: activeAttempt.id }
+        : {}),
     canStartNewAttempt,
     ...(blockingReason ? { blockingReason } : {}),
     ...(bestScore != null ? { bestScore } : {}),
     ...(bestScorePercent != null ? { bestScorePercent } : {}),
-    availabilityStatus,
-    primaryAction,
+    ...(hiddenAttemptId !== null
+      ? {
+          availabilityStatus: "unavailable" as const,
+          primaryAction: "none" as const,
+        }
+      : { availabilityStatus, primaryAction }),
   });
 }
 
@@ -333,8 +353,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         response: { 200: candidateExamListResponseSchema },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const ctx = getRequestContext(request);
+      const presentedLease = readPresentedAttemptLease(request);
       // Profile-less account candidates keep the documented empty-list
       // contract (never a 404); a credential session resolves its own
       // profile id directly.
@@ -363,11 +384,10 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           ? allEnrollments.filter((e) => e.examId === ctx.examId)
           : allEnrollments;
 
-      const attemptRepo = createAttemptRepo(fastify.db);
       // ADR-006: one operation now for this list request.
       const now = fastify.now();
 
-      return Promise.all(
+      const items = await Promise.all(
         enrollments.map(async (enrollment) => {
           const result = await reconcileExamForRead(
             fastify.db,
@@ -378,16 +398,51 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           if (!result) return null;
           const { exam } = result;
 
-          const allAttempts = (await attemptRepo.findByExamAndCandidate(
-            ctx,
-            exam.id,
-            candidateProfile.id,
-          )) as ExamAttempt[];
-
-          const activeAttempt =
-            allAttempts.find((a) => a.status === "in_progress") ?? null;
-          const resumableAttempt =
-            allAttempts.find((a) => a.status === "disrupted") ?? null;
+          // D8 status-derivation surface: the attempt rows and the holder
+          // decision are read in ONE transaction snapshot. A non-holder must
+          // not see the active attempt's status/actions — the exam projects
+          // as unavailable with no action instead (terminal attempts are
+          // exempt and never consult a lease).
+          const snapshot = await executeInTransaction(
+            fastify.db,
+            async (tx) => {
+              const rows = (await createAttemptRepo(tx).findByExamAndCandidate(
+                ctx,
+                exam.id,
+                candidateProfile.id,
+              )) as ExamAttempt[];
+              const active =
+                rows.find((a) => a.status === "in_progress") ?? null;
+              const resumable =
+                rows.find((a) => a.status === "disrupted") ?? null;
+              const guard = createAttemptLeaseGuard({
+                db: tx,
+                ctx,
+                exam,
+                now,
+                presentedToken: presentedLease,
+              });
+              const activeHidden =
+                active && !isTerminalAttemptStatus(active.status)
+                  ? !(await guard.isHolder(active.id))
+                  : false;
+              const resumableHidden =
+                resumable && !isTerminalAttemptStatus(resumable.status)
+                  ? !(await guard.isHolder(resumable.id))
+                  : false;
+              return {
+                rows,
+                active,
+                resumable,
+                holderHidden: activeHidden || resumableHidden,
+              };
+            },
+          );
+          const allAttempts = snapshot.rows;
+          const activeAttempt = snapshot.holderHidden ? null : snapshot.active;
+          const resumableAttempt = snapshot.holderHidden
+            ? null
+            : snapshot.resumable;
           const finalAttempt = allAttempts.find(
             (a) => a.id === enrollment.finalAttemptId,
           );
@@ -419,12 +474,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               now,
             });
 
-          const displayAttempt = pickDisplayAttempt({
-            activeAttempt,
-            resumableAttempt,
-            latestAttempt,
-            finalAttempt: finalAttempt ?? null,
-          });
+          const displayAttempt = snapshot.holderHidden
+            ? null
+            : pickDisplayAttempt({
+                activeAttempt,
+                resumableAttempt,
+                latestAttempt,
+                finalAttempt: finalAttempt ?? null,
+              });
 
           const bestScore =
             resultVisible && enrollment.finalScore != null
@@ -468,8 +525,12 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               : {}),
             ...(bestScore != null ? { bestScore } : {}),
             ...(bestScorePercent != null ? { bestScorePercent } : {}),
-            availabilityStatus,
-            primaryAction,
+            ...(snapshot.holderHidden
+              ? {
+                  availabilityStatus: "unavailable" as const,
+                  primaryAction: "none" as const,
+                }
+              : { availabilityStatus, primaryAction }),
           });
         }),
       ).then((results) =>
@@ -477,6 +538,8 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           (exam): exam is NonNullable<typeof exam> => exam !== null,
         ),
       );
+      reply.header("Cache-Control", "no-store");
+      return items;
     },
   );
 
@@ -515,6 +578,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       const candidateProfile = await getCandidateProfile(fastify, ctx);
       // ADR-006: one operation now, threaded through the whole request.
       const now = fastify.now();
+      const presentedLease = readPresentedAttemptLease(request);
       const statusResult = await reconcileExamForRead(
         fastify.db,
         parsed.data.examId,
@@ -533,18 +597,49 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw new NotFoundError("Enrollment not found");
       }
       const enrollment = normalizeEnrollment(rawEnrollment);
-      const allAttempts = (await createAttemptRepo(
-        fastify.db,
-      ).findByExamAndCandidate(
-        ctx,
-        parsed.data.examId,
-        candidateProfile.id,
-      )) as ExamAttempt[];
-
-      const activeAttempt =
-        allAttempts.find((a) => a.status === "in_progress") ?? null;
-      const resumableAttempt =
-        allAttempts.find((a) => a.status === "disrupted") ?? null;
+      // D8 status-derivation surface: attempt rows + holder decision from ONE
+      // transaction snapshot. A non-holder gets no attempt status/actions; the
+      // active attempt ID remains as the NON-status locator the new device
+      // needs to start the authorized takeover request.
+      const snapshot = await executeInTransaction(fastify.db, async (tx) => {
+        const rows = (await createAttemptRepo(tx).findByExamAndCandidate(
+          ctx,
+          parsed.data.examId,
+          candidateProfile.id,
+        )) as ExamAttempt[];
+        const active = rows.find((a) => a.status === "in_progress") ?? null;
+        const resumable = rows.find((a) => a.status === "disrupted") ?? null;
+        const guard = createAttemptLeaseGuard({
+          db: tx,
+          ctx,
+          exam,
+          now,
+          presentedToken: presentedLease,
+        });
+        const activeHidden =
+          active && !isTerminalAttemptStatus(active.status)
+            ? !(await guard.isHolder(active.id))
+            : false;
+        const resumableHidden =
+          resumable && !isTerminalAttemptStatus(resumable.status)
+            ? !(await guard.isHolder(resumable.id))
+            : false;
+        return {
+          rows,
+          active,
+          resumable,
+          hiddenAttemptId: activeHidden
+            ? active!.id
+            : resumableHidden
+              ? resumable!.id
+              : null,
+        };
+      });
+      const allAttempts = snapshot.rows;
+      const activeAttempt = snapshot.hiddenAttemptId ? null : snapshot.active;
+      const resumableAttempt = snapshot.hiddenAttemptId
+        ? null
+        : snapshot.resumable;
       const finalAttempt =
         allAttempts.find((a) => a.id === enrollment?.finalAttemptId) ?? null;
       const sortedByTime = [...allAttempts].sort(
@@ -554,6 +649,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       );
       const latestAttempt = sortedByTime[0] ?? null;
 
+      reply.header("Cache-Control", "no-store");
       return buildCandidateExamDetail(
         exam,
         enrollment,
@@ -562,6 +658,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         resumableAttempt,
         latestAttempt,
         finalAttempt,
+        snapshot.hiddenAttemptId,
       );
     },
   );
@@ -722,6 +819,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // ADR-006: one operation now, captured once at the route entry.
       const now = fastify.now();
+      const presentedLease = readPresentedAttemptLease(request);
 
       const statusResult = await reconcileExamForRead(
         fastify.db,
@@ -768,13 +866,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               ctx,
             );
 
-            // ADR-030 D8: the lease service is built per transaction attempt
+            // ADR-030 D8: the lease guard is built per transaction attempt
             // (a rolled-back/retried transaction must never leak a token).
-            const lease = createAttemptLeaseIssuance({
-              tx,
+            const lease = createAttemptLeaseGuard({
+              db: tx,
               ctx,
               exam,
               now,
+              presentedToken: presentedLease,
             });
             const result = await startOrRestoreAttempt(
               exams,
@@ -796,13 +895,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                     ctx,
                   ),
                 },
+                // D8: the in_progress resume and disrupted restore branches
+                // validate (or mint for a pre-lease attempt) under the A lock.
+                lease: { assertHolder: (id) => lease.assertHolder(id) },
               },
             );
-            // ADR-030 D8: ALL three branches mint (or keep) the holder lease
-            // inside the SAME transaction — the first protected request of a
-            // pre-lease in-flight attempt becomes the first holder. Denial of
-            // a mismatched presented token is each protected entry's own
-            // concern (W3-b); this slice only guarantees issuance.
+            // NEW attempt (the engine has no active row to guard): mint the
+            // holder lease inside the SAME create transaction. Resume/restore
+            // already ran assertHolder; issueIfAbsent is a no-op there.
             if (!isTerminalAttemptStatus(result.attempt.status)) {
               await lease.issueIfAbsent(result.attempt.id);
             }
@@ -835,6 +935,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           attemptLeaseCookieOptions(),
         );
       }
+      reply.header("Cache-Control", "no-store");
       if (isNew) {
         return reply
           .code(201)
@@ -882,16 +983,48 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
       const ctx = getRequestContext(request);
-      const attempt = await getOwnedAttempt(fastify, ctx, parsed.data.id);
-      const exam = (await createExamRepo(fastify.db).findById(
-        ctx,
-        attempt.examId,
-      )) as Exam | null;
-      if (!exam) {
-        throw new NotFoundError("Exam not found");
-      }
+      const candidateProfile = await getCandidateProfile(fastify, ctx);
+      const now = fastify.now();
+      const presentedLease = readPresentedAttemptLease(request);
+
+      // D8: the attempt content and the lease generation are read in ONE
+      // transaction snapshot, after authenticate + capability/ownership
+      // (the preHandler 404s non-owners first). Terminal attempts are the
+      // read-only exemption: no lease proof participates.
+      const loaded = await executeInTransaction(fastify.db, async (tx) => {
+        const attempt = (await createAttemptRepo(tx).findByIdAndCandidate(
+          ctx,
+          parsed.data.id,
+          candidateProfile.id,
+        )) as ExamAttempt | null;
+        if (!attempt) {
+          throw new NotFoundError("Attempt not found");
+        }
+        const exam = (await createExamRepo(tx).findById(
+          ctx,
+          attempt.examId,
+        )) as Exam | null;
+        if (!exam) {
+          throw new NotFoundError("Exam not found");
+        }
+        if (!isTerminalAttemptStatus(attempt.status)) {
+          const lease = createAttemptLeaseGuard({
+            db: tx,
+            ctx,
+            exam,
+            now,
+            presentedToken: presentedLease,
+          });
+          if (!(await lease.isHolder(attempt.id))) {
+            throw new LeaseRevokedError();
+          }
+        }
+        return { attempt, exam };
+      });
+
+      reply.header("Cache-Control", "no-store");
       return LoadAttemptResponseSchema.parse(
-        toCandidateAttemptResponse(attempt, fastify.now(), exam),
+        toCandidateAttemptResponse(loaded.attempt, now, loaded.exam),
       );
     },
   );
@@ -934,6 +1067,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // request. A pre-lease in-flight attempt gets its first holder lease
       // here (M-01: never lock a deploy-time candidate out).
       const now = fastify.now();
+      const presentedLease = readPresentedAttemptLease(request);
 
       // Lazy deadline reconciliation. The take endpoint is the
       // primary entry point; run reconciliation inside a locked tx so an
@@ -956,6 +1090,25 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           parsed.data.attemptId,
         );
         const preRead = await attempts.findById(parsed.data.attemptId);
+        if (!preRead) throw new NotFoundError("Attempt not found");
+        if (preRead.candidateId !== candidateProfile.id) {
+          throw new NotFoundError("Attempt not found");
+        }
+        const txExam = await exams.findById(preRead.examId);
+        if (!txExam) throw new NotFoundError("Exam not found");
+        // D8: the holder proof is checked under the A lock BEFORE deadline
+        // reconciliation — a non-holder must not trigger a reconciliation
+        // write. A pre-lease attempt mints its first lease here.
+        const lease = createAttemptLeaseGuard({
+          db: tx,
+          ctx,
+          exam: txExam,
+          now,
+          presentedToken: presentedLease,
+        });
+        if (!isTerminalAttemptStatus(preRead.status)) {
+          await lease.assertHolder(preRead.id);
+        }
         const episodeRepo = createInterruptionEpisodeRepoAdapter(
           createAttemptInterruptionRepo(tx),
           ctx,
@@ -994,17 +1147,6 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         );
         if (reconciled.candidateId !== candidateProfile.id) {
           throw new NotFoundError("Attempt not found");
-        }
-        const txExam = await exams.findById(reconciled.examId);
-        if (!txExam) throw new NotFoundError("Exam not found");
-        const lease = createAttemptLeaseIssuance({
-          tx,
-          ctx,
-          exam: txExam,
-          now,
-        });
-        if (!isTerminalAttemptStatus(reconciled.status)) {
-          await lease.issueIfAbsent(reconciled.id);
         }
         return { attempt: reconciled, leaseToken: lease.takeToken() };
       })) as { attempt: ExamAttempt; leaseToken: string | null };
@@ -1097,132 +1239,206 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (body.attemptId !== attemptId || body.questionId !== questionId) {
         throw new ValidationError("Path and body identifiers must match");
       }
+      const presentedLease = readPresentedAttemptLease(request);
 
-      const saved = await executeInTransaction(
-        fastify.db,
-        async (tx) => {
-          const txRepo = createAttemptRepo(tx);
-          const candidateProfile = await getCandidateProfile(fastify, ctx, tx);
-          if (!candidateProfile) {
-            // i18n-copy-allow: developer-diagnostic — thrown message never reaches the client; the error handler serializes the code only
-            throw new NotFoundError("候选人资料不存在");
-          }
+      let leaseToken: string | null = null;
+      let saved: Awaited<ReturnType<typeof saveAnswer>>;
+      try {
+        const outcome = await executeInTransaction(
+          fastify.db,
+          async (tx) => {
+            const txRepo = createAttemptRepo(tx);
+            const candidateProfile = await getCandidateProfile(
+              fastify,
+              ctx,
+              tx,
+            );
+            if (!candidateProfile) {
+              // i18n-copy-allow: developer-diagnostic — thrown message never reaches the client; the error handler serializes the code only
+              throw new NotFoundError("候选人资料不存在");
+            }
 
-          const { exams, enrollments, attempts } = createExamEngineRepos(
-            {
-              examRepo: createExamRepo(tx),
-              attemptRepo: txRepo,
-              enrollmentRepo: createEnrollmentRepo(tx),
-            },
-            ctx,
-          );
-          // Mint the EA capability via the canonical seam
-          // (Enrollment → Attempt order). The canonical seam's locator read
-          // doubles as the existence check; the ownership check runs against the
-          // post-preparation attempt below.
-          const cap = await lockEnrollmentAndAttempt(
-            enrollments,
-            attempts,
-            attemptId,
-          );
-          // EXAM-ANSWER-PRECONDITION-CORRECTIVE-0: the canonical preparation seam
-          // establishes the external preconditions a local Attempt mutation
-          // requires — EA lock provenance (verified against these exact repos),
-          // canonical deadline reconciliation (preserving freeze/grade behavior),
-          // and the canonical effective deadline (computeEffectiveDeadline). It
-          // mints the narrow opaque mutation evidence saveAnswer consumes. The
-          // route no longer owns question-membership legality, effective-deadline
-          // computation, or attempt.deadlineAt read-for-save — those live in
-          // saveAnswer / the preparation seam.
-          const preAttempt = await attempts.findById(attemptId);
-          const saveEpisodeRepo = createInterruptionEpisodeRepoAdapter(
-            createAttemptInterruptionRepo(tx),
-            ctx,
-          );
-          const saveEventRepo = createInterruptionEventRepoAdapter(
-            createAttemptInterruptionEventRepo(tx),
-            ctx,
-          );
-          const saveResolution: SubmitInterruptionResolution =
-            preAttempt?.status === "disrupted"
-              ? {
-                  mode: "active_interruption",
-                  episodeRepo: saveEpisodeRepo,
-                  eventRepo: saveEventRepo,
-                  hint: {
-                    policy:
-                      preAttempt.interruptionTimingPolicySnapshot?.policy ??
-                      "strict",
-                    eligibleSeconds: null,
-                    adjustmentId: null,
-                    reasonCode: "deadline_terminalization",
-                  },
-                }
-              : {
-                  mode: "none",
-                  episodeRepo: saveEpisodeRepo,
-                  eventRepo: saveEventRepo,
-                };
-          const { attempt: currentAttempt, mutationContext } =
-            await prepareReconciledAttemptMutation(
-              exams,
+            const { exams, enrollments, attempts } = createExamEngineRepos(
+              {
+                examRepo: createExamRepo(tx),
+                attemptRepo: txRepo,
+                enrollmentRepo: createEnrollmentRepo(tx),
+              },
+              ctx,
+            );
+            // Mint the EA capability via the canonical seam
+            // (Enrollment → Attempt order). The canonical seam's locator read
+            // doubles as the existence check; the ownership check runs against the
+            // post-preparation attempt below.
+            const cap = await lockEnrollmentAndAttempt(
               enrollments,
               attempts,
-              createGradingWorksetRepoAdapter(
-                createAttemptGradingEntryRepo(tx),
-                ctx,
-              ),
-              cap,
-              now,
-              saveResolution,
+              attemptId,
             );
-          if (currentAttempt.candidateId !== candidateProfile.id) {
-            // i18n-copy-allow: developer-diagnostic — thrown message never reaches the client; the error handler serializes the code only
-            throw new NotFoundError("尝试不存在");
-          }
+            // EXAM-ANSWER-PRECONDITION-CORRECTIVE-0: the canonical preparation seam
+            // establishes the external preconditions a local Attempt mutation
+            // requires — EA lock provenance (verified against these exact repos),
+            // canonical deadline reconciliation (preserving freeze/grade behavior),
+            // and the canonical effective deadline (computeEffectiveDeadline). It
+            // mints the narrow opaque mutation evidence saveAnswer consumes. The
+            // route no longer owns question-membership legality, effective-deadline
+            // computation, or attempt.deadlineAt read-for-save — those live in
+            // saveAnswer / the preparation seam.
+            const preAttempt = await attempts.findById(attemptId);
+            const saveEpisodeRepo = createInterruptionEpisodeRepoAdapter(
+              createAttemptInterruptionRepo(tx),
+              ctx,
+            );
+            const saveEventRepo = createInterruptionEventRepoAdapter(
+              createAttemptInterruptionEventRepo(tx),
+              ctx,
+            );
+            const saveResolution: SubmitInterruptionResolution =
+              preAttempt?.status === "disrupted"
+                ? {
+                    mode: "active_interruption",
+                    episodeRepo: saveEpisodeRepo,
+                    eventRepo: saveEventRepo,
+                    hint: {
+                      policy:
+                        preAttempt.interruptionTimingPolicySnapshot?.policy ??
+                        "strict",
+                      eligibleSeconds: null,
+                      adjustmentId: null,
+                      reasonCode: "deadline_terminalization",
+                    },
+                  }
+                : {
+                    mode: "none",
+                    episodeRepo: saveEpisodeRepo,
+                    eventRepo: saveEventRepo,
+                  };
+            // D8: the write-authorization witness is a lazy closure because the
+            // exam policy is only needed at the persistence boundary. It runs
+            // exactly once inside saveAnswer, after replay recognition and all
+            // protocol rejections, immediately before answers/receipt writes.
+            const leaseState: {
+              guard: ReturnType<typeof createAttemptLeaseGuard> | null;
+            } = { guard: null };
+            const assertWriteAuthorized = async (): Promise<void> => {
+              if (!leaseState.guard) {
+                const attemptRow = await attempts.findById(attemptId);
+                if (!attemptRow) throw new NotFoundError("Attempt not found");
+                const examRow = await exams.findById(attemptRow.examId);
+                if (!examRow) throw new NotFoundError("Exam not found");
+                leaseState.guard = createAttemptLeaseGuard({
+                  db: tx,
+                  ctx,
+                  exam: examRow,
+                  now,
+                  presentedToken: presentedLease,
+                });
+              }
+              await leaseState.guard.assertHolder(attemptId);
+            };
+            const { attempt: currentAttempt, mutationContext } =
+              await prepareReconciledAttemptMutation(
+                exams,
+                enrollments,
+                attempts,
+                createGradingWorksetRepoAdapter(
+                  createAttemptGradingEntryRepo(tx),
+                  ctx,
+                ),
+                cap,
+                now,
+                saveResolution,
+                { assertWriteAuthorized },
+              );
+            if (currentAttempt.candidateId !== candidateProfile.id) {
+              // i18n-copy-allow: developer-diagnostic — thrown message never reaches the client; the error handler serializes the code only
+              throw new NotFoundError("尝试不存在");
+            }
 
-          // #301 §21 + canonical Save ordering (#301 §5, order
-          // clarified in round 2): the route delegates the WHOLE Save Answer
-          // action to the engine, whose actual order is
-          //   attempt identity → frozen question membership (P1)
-          //     → reconstruct AnswerState → status guards → effective-deadline
-          //     guard → answer canonicalization (frozen-question-bound) →
-          //     idempotency/version semantics → persist.
-          // Question membership therefore precedes the status/deadline guards
-          // (it is a ValidationError in saveAnswer, not a protocol rejection).
-          // The route supplies only the frozen-question-bound canonicalizer and
-          // inspects the returned semantic result to translate it to the wire
-          // contract. It does NOT gate validation on attempt status, does NOT
-          // validate membership, compute the effective deadline, reconstruct
-          // AnswerState, or write attempt.answers itself.
-          const saved = await saveAnswer(
-            attempts,
-            mutationContext,
+            // #301 §21 + canonical Save ordering (#301 §5, order
+            // clarified in round 2): the route delegates the WHOLE Save Answer
+            // action to the engine, whose actual order is
+            //   attempt identity → frozen question membership (P1)
+            //     → reconstruct AnswerState → status guards → effective-deadline
+            //     guard → answer canonicalization (frozen-question-bound) →
+            //     idempotency/version semantics → persist.
+            // Question membership therefore precedes the status/deadline guards
+            // (it is a ValidationError in saveAnswer, not a protocol rejection).
+            // The route supplies only the frozen-question-bound canonicalizer and
+            // inspects the returned semantic result to translate it to the wire
+            // contract. It does NOT gate validation on attempt status, does NOT
+            // validate membership, compute the effective deadline, reconstruct
+            // AnswerState, or write attempt.answers itself.
+            const saveResult = await saveAnswer(
+              attempts,
+              mutationContext,
+              {
+                attemptId,
+                questionId,
+                answer: body.answer,
+                clientSeq: body.clientSeq,
+                clientSavedAt: body.clientSavedAt,
+                baseVersion: body.baseVersion,
+              },
+              validateAnswerForQuestion,
+            );
+            return {
+              saved: saveResult,
+              leaseToken: leaseState.guard?.takeToken() ?? null,
+            };
+          },
+          {
+            // #1006 D6.1: retry WARNs carry the SAME server-minted request.id as
+            // the response x-request-id header and the framework request trace.
+            // The identity is passed explicitly per call (no ambient/ALS state),
+            // and only for the answer-save transaction.
+            correlation: {
+              requestId: request.id,
+              attemptId,
+              organizationId: ctx.organizationId,
+              operation: "attempt.answer.save",
+            },
+          },
+        );
+        saved = outcome.saved;
+        leaseToken = outcome.leaseToken;
+      } catch (err) {
+        if (err instanceof LeaseRevokedError) {
+          // D8/Q7-a: save keeps its 200 + {accepted:false, reason} channel.
+          // The old end stops writing/retrying; the reason is terminal for
+          // this attempt (the client must not auto-retry).
+          request.log.warn(
             {
+              organizationId: ctx.organizationId,
+              actorId: ctx.actorId,
+              actorRole: ctx.role,
               attemptId,
               questionId,
-              answer: body.answer,
               clientSeq: body.clientSeq,
-              clientSavedAt: body.clientSavedAt,
-              baseVersion: body.baseVersion,
+              reason: "LEASE_REVOKED",
             },
-            validateAnswerForQuestion,
+            "Answer save rejected",
           );
-          return saved;
-        },
-        {
-          // #1006 D6.1: retry WARNs carry the SAME server-minted request.id as
-          // the response x-request-id header and the framework request trace.
-          // The identity is passed explicitly per call (no ambient/ALS state),
-          // and only for the answer-save transaction.
-          correlation: {
-            requestId: request.id,
-            attemptId,
-            organizationId: ctx.organizationId,
-            operation: "attempt.answer.save",
-          },
-        },
-      );
+          return reply.code(200).send(
+            SaveAnswerRejectedSchema.parse({
+              accepted: false,
+              reason: "LEASE_REVOKED",
+              message: getSaveAnswerMessage("LEASE_REVOKED"),
+              serverVersion: 0,
+              savedAt: now.toISOString(),
+            }),
+          );
+        }
+        throw err;
+      }
+
+      if (leaseToken !== null) {
+        reply.setCookie(
+          ATTEMPT_LEASE_COOKIE,
+          leaseToken,
+          attemptLeaseCookieOptions(),
+        );
+      }
 
       if (saved.accepted) {
         return SaveAnswerAcceptedSchema.parse({
@@ -1309,13 +1525,15 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       }
 
       const now = fastify.now();
-      const { attempt } = await submitAndGradeAttempt(
+      const presentedLease = readPresentedAttemptLease(request);
+      const { attempt, leaseToken } = await submitAndGradeAttempt(
         fastify.db,
         ctx,
         attemptId,
         candidateProfile.id,
         now,
         { request },
+        { presentedToken: presentedLease },
       );
       const exam = (await createExamRepo(fastify.db).findById(
         ctx,
@@ -1325,6 +1543,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw new NotFoundError("Exam not found");
       }
 
+      reply.header("Cache-Control", "no-store");
+      if (leaseToken !== null) {
+        reply.setCookie(
+          ATTEMPT_LEASE_COOKIE,
+          leaseToken,
+          attemptLeaseCookieOptions(),
+        );
+      }
       return LoadAttemptResponseSchema.parse(
         toCandidateAttemptResponse(attempt, now, exam),
       );
@@ -1362,28 +1588,122 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // ADR-006: one operation now for the heartbeat — used for both the
       // lastActivityAt stamp and the returned serverNow so they cannot drift.
       const now = fastify.now();
+      const presentedLease = readPresentedAttemptLease(request);
       const attemptRepo = createAttemptRepo(fastify.db);
 
-      // Ownership gate: verify the candidate owns this attempt (projection
-      // read, not FOR UPDATE). The actual write is done via the atomic
-      // status-qualified refreshLastActivityIfInProgress.
-      await getOwnedAttempt(fastify, ctx, attemptId);
-
-      // Atomic status-qualified heartbeat write: updates lastActivityAt iff
-      // the row is still in_progress. Returns null when the status has
-      // changed (disrupted/submitted/etc.) under the row lock.
-      const updated = await attemptRepo.refreshLastActivityIfInProgress(
+      // Ownership gate FIRST (authenticate → capability/ownership → holder).
+      // The actual write below is a single conditional UPDATE.
+      const owned = await getOwnedAttempt(fastify, ctx, attemptId);
+      const exam = (await createExamRepo(fastify.db).findById(
         ctx,
-        attemptId,
-        now,
-      );
-      if (!updated) {
-        throw new InvalidStateTransitionError(
+        owned.examId,
+      )) as Exam | null;
+      if (!exam) throw new NotFoundError("Exam not found");
+
+      const heartbeatError = () =>
+        new InvalidStateTransitionError(
           "Cannot heartbeat attempt: status changed or attempt not found",
         );
+
+      // Policy off: the existing status-qualified write, unchanged.
+      if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
+        const updated = await attemptRepo.refreshLastActivityIfInProgress(
+          ctx,
+          attemptId,
+          now,
+        );
+        if (!updated) throw heartbeatError();
+        return { ok: true as const, serverNow: now.toISOString() };
       }
 
-      return { ok: true, serverNow: now.toISOString() };
+      if (isTerminalAttemptStatus(owned.status)) {
+        throw heartbeatError();
+      }
+
+      // Presented token: ONE conditional UPDATE carrying the active lease's
+      // token digest + the attempt's current generation in the same WHERE as
+      // org/id/status. No pre-read decides this path.
+      if (presentedLease !== null) {
+        const updated =
+          await attemptRepo.refreshLastActivityIfInProgressAndHolder(
+            ctx,
+            attemptId,
+            now,
+            hashToken(presentedLease),
+          );
+        if (updated) {
+          return { ok: true as const, serverNow: now.toISOString() };
+        }
+      }
+
+      // Zero rows (or no token): classify the already-passed ownership premise
+      // before any recovery write. A terminal status is not a lease issue.
+      const current = await attemptRepo.findById(ctx, attemptId);
+      if (!current || isTerminalAttemptStatus(current.status)) {
+        throw heartbeatError();
+      }
+
+      // Recovery path ONLY: the Attempt row lock serializes the gossip-free
+      // first-request mint / generation-0 same-session bootstrap. The update
+      // still carries the generation in its WHERE (no read-then-write
+      // heartbeat decision).
+      const recovered = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const txAttempts = createAttemptRepo(tx);
+          const locked = await txAttempts.findByIdForUpdate(ctx, attemptId);
+          if (!locked) throw new NotFoundError("Attempt not found");
+          if (isTerminalAttemptStatus(locked.status)) throw heartbeatError();
+          const txExam = (await createExamRepo(tx).findById(
+            ctx,
+            locked.examId,
+          )) as Exam | null;
+          if (!txExam) throw new NotFoundError("Exam not found");
+          const generation = await createAttemptLeaseRepo(tx).readGeneration(
+            ctx,
+            attemptId,
+          );
+          if (generation === null) throw new NotFoundError("Attempt not found");
+          const lease = createAttemptLeaseGuard({
+            db: tx,
+            ctx,
+            exam: txExam,
+            now,
+            presentedToken: presentedLease,
+          });
+          await lease.assertHolder(attemptId);
+          const updated =
+            await txAttempts.refreshLastActivityIfInProgressAtGeneration(
+              ctx,
+              attemptId,
+              now,
+              generation,
+            );
+          return {
+            updated,
+            leaseToken: lease.takeToken(),
+            status: locked.status,
+          };
+        },
+        { isolationLevel: "read committed" },
+      );
+      if (!recovered.updated) {
+        // Zero rows after the holder proof: a non-in_progress status is the
+        // pre-existing terminal/disruption signal; a still-in_progress row
+        // means the generation moved (lease no longer current).
+        if (recovered.status !== "in_progress") {
+          throw heartbeatError();
+        }
+        throw new LeaseRevokedError();
+      }
+      if (recovered.leaseToken !== null) {
+        reply.setCookie(
+          ATTEMPT_LEASE_COOKIE,
+          recovered.leaseToken,
+          attemptLeaseCookieOptions(),
+        );
+      }
+      return { ok: true as const, serverNow: now.toISOString() };
     },
   );
 
@@ -1433,6 +1753,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // ADR-006: one operation now, captured once at the route entry and
       // threaded through the entire restore transaction.
       const now = fastify.now();
+      const presentedLease = readPresentedAttemptLease(request);
 
       const restored = await executeInTransaction(fastify.db, async (tx) => {
         const { exams, attempts, enrollments } = createExamEngineRepos(
@@ -1455,21 +1776,24 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           attemptId,
         );
 
-        // ADR-030 D8/M-01: a pre-lease in-flight attempt gets its first
-        // holder lease on the first protected request (here, restore).
+        // ADR-030 D8: the holder proof runs AFTER the canonical EA lock and
+        // BEFORE any state change/compensation. A pre-lease in-flight attempt
+        // mints its first lease here (M-01). Terminal attempts are the
+        // read-only exemption (the restore is a terminal reconstruction).
         const lockedAttempt = await attempts.findById(attemptId);
         if (!lockedAttempt) throw new NotFoundError("Attempt not found");
         const txExam = await exams.findById(lockedAttempt.examId);
         if (!txExam) throw new NotFoundError("Exam not found");
-        const lease = createAttemptLeaseIssuance({
-          tx,
+        const lease = createAttemptLeaseGuard({
+          db: tx,
           ctx,
           exam: txExam,
           now,
+          presentedToken: presentedLease,
         });
-        if (!isTerminalAttemptStatus(lockedAttempt.status)) {
-          await lease.issueIfAbsent(attemptId);
-        }
+        const holder = isTerminalAttemptStatus(lockedAttempt.status)
+          ? null
+          : await lease.assertHolder(attemptId);
 
         // Build interruption repos (R12: restore uses EA seam, these are
         // the additional repos needed by restoreInterruptedAttempt).
@@ -1498,7 +1822,15 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           gradingWorksetRepo,
           cap,
           now,
-          { compensation: "frozen" },
+          {
+            compensation: "frozen",
+            ...(holder
+              ? {
+                  expectedGeneration: holder.generation,
+                  readCurrentGeneration: holder.readCurrentGeneration,
+                }
+              : {}),
+          },
         );
         return { restoreResult, leaseToken: lease.takeToken() };
       });
@@ -1516,6 +1848,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!exam) {
         throw new NotFoundError("Exam not found");
       }
+      reply.header("Cache-Control", "no-store");
       if (restored.leaseToken !== null) {
         reply.setCookie(
           ATTEMPT_LEASE_COOKIE,

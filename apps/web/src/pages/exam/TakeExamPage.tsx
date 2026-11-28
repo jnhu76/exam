@@ -76,6 +76,7 @@ import {
   type TakeExamView,
 } from "@/exam/deriveTakeExamView";
 import {
+  isLeaseRevokedError,
   isTerminalHeartbeatSignal,
   isTerminalSaveRejection,
 } from "@/exam/terminalAttemptSignal";
@@ -86,6 +87,18 @@ type SaveRejectionDisplay = {
   titleKey: string;
   descriptionKey: string;
 };
+
+/**
+ * Internal sentinel: a scheduled save was skipped because the answer lease
+ * was revoked. It must reach the queue as a failure (the edit stays
+ * unacknowledged) but must NOT be classified as a transport/server fault.
+ */
+class LeaseRevokedSkipError extends Error {
+  constructor() {
+    super("save skipped: lease revoked");
+    this.name = "LeaseRevokedSkipError";
+  }
+}
 
 /** Maps a save-rejection reason to its display icon and i18n keys.
  *
@@ -140,6 +153,12 @@ function getSaveRejectionDisplay(
         Icon: Lock,
         titleKey: "candidateRuntime.saveRejection.title",
         descriptionKey: "candidateRuntime.saveRejection.invalidAnswer",
+      };
+    case "LEASE_REVOKED":
+      return {
+        Icon: Lock,
+        titleKey: "candidateRuntime.leaseRevoked.title",
+        descriptionKey: "candidateRuntime.leaseRevoked.description",
       };
     default:
       return {
@@ -405,6 +424,28 @@ function SubmitFactRow({
  */
 type ApplySnapshotMode = "load" | "converge";
 
+/**
+ * D8 (#645): the old device's answer lease was superseded by an authorized
+ * takeover. Persistent, non-dismissable prompt; the page also stops all saves
+ * and retries. Rendered on both the loaded page and the take-load error state.
+ */
+function LeaseRevokedAlert() {
+  const { t } = useTranslation();
+  return (
+    <Alert
+      variant="destructive"
+      className="border-destructive/30 bg-destructive/10"
+      data-testid="lease-revoked-alert"
+    >
+      <AppIcon icon={Lock} size="inline" />
+      <AlertTitle>{t("candidateRuntime.leaseRevoked.title")}</AlertTitle>
+      <AlertDescription>
+        {t("candidateRuntime.leaseRevoked.description")}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 /** Active exam-taking page. Reads the authoritative CandidateTakeSnapshot. */
 export function TakeExamPage() {
   const { attemptId } = useParams<{ attemptId: string }>();
@@ -444,6 +485,11 @@ export function TakeExamPage() {
   const [saveRejectionRequestId, setSaveRejectionRequestId] = useState<
     string | null
   >(null);
+  // ADR-030 D8 (#645): the answer lease was superseded by an authorized
+  // takeover. This is terminal for THIS device only: autosave/retries stop,
+  // late old responses are ignored, and the lock-style prompt is never
+  // cleared. It is NOT an attempt-terminal state (no snapshot reconciliation).
+  const [leaseRevoked, setLeaseRevoked] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [questionStates, setQuestionStates] = useState<QuestionState[]>([]);
   const [answers, setAnswers] = useState<Map<string, unknown>>(new Map());
@@ -537,6 +583,11 @@ export function TakeExamPage() {
   // online listener) without stale-closure races.
   const failedQuestionIdsRef = useRef<string[]>(failedQuestionIds);
   failedQuestionIdsRef.current = failedQuestionIds;
+  const leaseRevokedRef = useRef(false);
+  const markLeaseRevoked = useCallback(() => {
+    leaseRevokedRef.current = true;
+    setLeaseRevoked(true);
+  }, []);
   const answersRef = useRef(answers);
   answersRef.current = answers;
 
@@ -549,6 +600,7 @@ export function TakeExamPage() {
    */
   const retryFailedSaves = useCallback(async () => {
     if (!attemptId) return;
+    if (leaseRevokedRef.current) return;
     if (viewRef.current && !viewRef.current.canSave) return;
     const retryIds = failedQuestionIdsRef.current.filter(
       (questionId) => answersRef.current.get(questionId) !== undefined,
@@ -710,7 +762,7 @@ export function TakeExamPage() {
         return;
       }
       applySnapshot(data);
-    } catch {
+    } catch (err) {
       if (
         generation !== loadGenerationRef.current ||
         currentAttemptIdRef.current !== requestedAttemptId
@@ -722,7 +774,12 @@ export function TakeExamPage() {
         { outcome: "failed" },
         { attemptId, level: "warn" },
       );
-      setLoadError(t("candidateRuntime.errors.loadFailed"));
+      if (isLeaseRevokedError(err)) {
+        markLeaseRevoked();
+        setLoadError(t("candidateRuntime.leaseRevoked.description"));
+      } else {
+        setLoadError(t("candidateRuntime.errors.loadFailed"));
+      }
     } finally {
       if (
         generation === loadGenerationRef.current &&
@@ -731,7 +788,7 @@ export function TakeExamPage() {
         setIsLoading(false);
       }
     }
-  }, [attemptId, fetchSnapshot, applySnapshot, t]);
+  }, [attemptId, fetchSnapshot, applySnapshot, markLeaseRevoked, t]);
 
   /**
    * One authoritative re-read per terminal-signal episode.
@@ -985,6 +1042,12 @@ export function TakeExamPage() {
       if (saveStale()) {
         return;
       }
+      if (leaseRevokedRef.current) {
+        // Terminal for this device: never POST again after a takeover. The
+        // sentinel keeps the edit UNACKNOWLEDGED without claiming a
+        // connectivity/server fault; retries are disabled by the same flag.
+        throw new LeaseRevokedSkipError();
+      }
       // Execution-time authority guard. The current view is read
       // from the ref so the latest snapshot (which may have been reloaded
       // during the debounce window) decides whether to save. This is the
@@ -1041,6 +1104,11 @@ export function TakeExamPage() {
         }
 
         if (result.accepted) {
+          if (leaseRevokedRef.current) {
+            // Late old-end response: never mutate state or clear the lock
+            // prompt after the lease was revoked.
+            return;
+          }
           versionsRef.current.set(questionId, result.serverVersion);
           setIsDisconnected(false);
           setSaveServerFault(false);
@@ -1053,6 +1121,27 @@ export function TakeExamPage() {
             { attemptId, questionId },
           );
           return;
+        }
+
+        if (result.reason === "LEASE_REVOKED") {
+          // Q7-a: save keeps 200 + {accepted:false, reason}. The old end
+          // stops this attempt's writes/retries and shows the persistent
+          // "continued on another device" prompt.
+          markLeaseRevoked();
+          rejected = true;
+          setSaveRejectionRequestId(meta.requestId);
+          trackExamEvent(
+            "answer_autosave_failed",
+            {
+              saveMode: "autosave",
+              durationMs: Date.now() - saveStartedAt,
+              errorCode: result.reason,
+              ...(meta.requestId ? { requestId: meta.requestId } : {}),
+              clientSeq,
+            },
+            { attemptId, questionId, level: "warn" },
+          );
+          throw new Error("save rejected by server");
         }
 
         if (result.reason === "STALE_VERSION") {
@@ -1121,6 +1210,9 @@ export function TakeExamPage() {
         // is not the new attempt's failure.
         if (saveStale()) {
           return;
+        }
+        if (err instanceof LeaseRevokedSkipError) {
+          throw err;
         }
         if (!rejected) {
           // #800 PR-B A2-F1: an ApiError already carries the wire's machine
@@ -1213,10 +1305,22 @@ export function TakeExamPage() {
       if (stale()) throw err;
       submittingRef.current = false;
       setTransientState((s) => transientReducer(s, { type: "SUBMIT_FAILED" }));
-      toast.error(t("candidateRuntime.errors.submitFailed"));
+      if (isLeaseRevokedError(err)) {
+        markLeaseRevoked();
+        toast.error(t("candidateRuntime.leaseRevoked.title"));
+      } else {
+        toast.error(t("candidateRuntime.errors.submitFailed"));
+      }
       throw err;
     }
-  }, [attemptId, getScopeGeneration, navigate, loadSnapshot, t]);
+  }, [
+    attemptId,
+    getScopeGeneration,
+    loadSnapshot,
+    markLeaseRevoked,
+    navigate,
+    t,
+  ]);
 
   /**
    * Flushes all pending answer saves and records the flush result.
@@ -1604,6 +1708,7 @@ export function TakeExamPage() {
   /** Sends a heartbeat to the server to keep the attempt alive and update connectivity status. */
   const handleHeartbeat = useCallback(async () => {
     if (!attemptId) return;
+    if (leaseRevokedRef.current) return;
     // A heartbeat may cross a route switch; its result belongs to the attempt
     // that issued it and must not touch the new attempt's connectivity state
     // or replay the new attempt's failed saves against the old URL.
@@ -1643,6 +1748,11 @@ export function TakeExamPage() {
       }
     } catch (err) {
       if (stale()) return;
+      if (isLeaseRevokedError(err)) {
+        // D8: heartbeat 409 LEASE_REVOKED is the same stop signal as save.
+        markLeaseRevoked();
+        return;
+      }
       // A terminal heartbeat (409 INVALID_STATE_TRANSITION) is the
       // server reporting the attempt left in_progress — an authority signal,
       // NOT a connectivity failure. Re-read the frozen snapshot once (the
@@ -1682,6 +1792,7 @@ export function TakeExamPage() {
   }, [
     attemptId,
     getScopeGeneration,
+    markLeaseRevoked,
     reconcileAuthoritativeAttempt,
     retryFailedSaves,
   ]);
@@ -1793,10 +1904,12 @@ export function TakeExamPage() {
 
   if (loadError || !snapshot || !view || !currentQuestionView) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background p-6">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background p-6">
+        {leaseRevoked && <LeaseRevokedAlert />}
         <ErrorState
           message={loadError ?? t("candidateRuntime.errors.loadUnavailable")}
-          onRetry={loadSnapshot}
+          // A revoked lease cannot be repaired by retrying the take read.
+          onRetry={leaseRevoked ? undefined : loadSnapshot}
         />
       </div>
     );
@@ -2065,35 +2178,42 @@ export function TakeExamPage() {
                 </Alert>
               ))}
 
+            {/* ADR-030 D8 (#645): persistent lock prompt after an authorized
+                takeover. It intentionally never clears on a late accepted
+                response and disables retries for this attempt. */}
+            {leaseRevoked && <LeaseRevokedAlert />}
+
             {/* Per-question failure set (#677 F6): driven by the save queue's
                 authoritative failedQuestionIds, NOT the global chip — a later
                 successful save of one question must not hide others' failure.
                 Retry re-invokes the existing save orchestration. */}
-            {failedQuestionIds.length > 0 && !view.isLocked && (
-              <Alert
-                variant="destructive"
-                className="border-destructive/30 bg-destructive/10"
-              >
-                <AppIcon icon={TriangleAlert} size="inline" />
-                <AlertTitle>
-                  {t("candidateRuntime.saveRetry.bannerTitle")}
-                </AlertTitle>
-                <AlertDescription>
-                  <span>
-                    {t("candidateRuntime.saveRetry.bannerDescription")}
-                  </span>{" "}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="mt-1"
-                    onClick={() => void retryFailedSaves()}
-                  >
-                    {t("candidateRuntime.saveRetry.retry")}
-                  </Button>
-                </AlertDescription>
-              </Alert>
-            )}
+            {failedQuestionIds.length > 0 &&
+              !view.isLocked &&
+              !leaseRevoked && (
+                <Alert
+                  variant="destructive"
+                  className="border-destructive/30 bg-destructive/10"
+                >
+                  <AppIcon icon={TriangleAlert} size="inline" />
+                  <AlertTitle>
+                    {t("candidateRuntime.saveRetry.bannerTitle")}
+                  </AlertTitle>
+                  <AlertDescription>
+                    <span>
+                      {t("candidateRuntime.saveRetry.bannerDescription")}
+                    </span>{" "}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="mt-1"
+                      onClick={() => void retryFailedSaves()}
+                    >
+                      {t("candidateRuntime.saveRetry.retry")}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
 
             <section
               className="relative surface-content p-5 md:p-8"

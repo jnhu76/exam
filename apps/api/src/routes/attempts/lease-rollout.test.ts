@@ -133,8 +133,8 @@ afterAll(async () => {
   resetResolvedProductConfigurationForTest();
 });
 
-describe("M-01 — in-flight attempt rollout (issuance before enforcement)", () => {
-  it("mints the first lease on the first protected request without locking the candidate out", async () => {
+describe("M-01 — in-flight attempt rollout (generation-0 first holder)", () => {
+  it("mints the first lease on the first protected request and routes a second device to takeover", async () => {
     const exam = await ctx.app.inject({
       method: "POST",
       url: "/api/exams",
@@ -217,17 +217,17 @@ describe("M-01 — in-flight attempt rollout (issuance before enforcement)", () 
       .where(eq(schema.attemptLeases.attemptId, attemptId));
     expect(stillOne).toHaveLength(1);
 
-    // Second device: this slice issues/keeps the active lease and does not
-    // deny; per-entry generation denial is W3-b. The second start must still
-    // converge on the SAME attempt (no second lease, no lockout).
+    // Second device: a different server-derived session cannot claim the
+    // generation-0 lease. Start resume returns the semantic 409 (never a
+    // 500/404 lockout) so the device is routed to the authorized takeover.
     const deviceB = secondDeviceToken();
     const secondDeviceStart = await ctx.app.inject({
       method: "POST",
       url: `/api/attempts/${examId}/start`,
       cookies: { "auth-token": deviceB },
     });
-    expect(secondDeviceStart.statusCode, secondDeviceStart.body).toBe(200);
-    expect(secondDeviceStart.json().id).toBe(attemptId);
+    expect(secondDeviceStart.statusCode, secondDeviceStart.body).toBe(409);
+    expect(secondDeviceStart.json().error.code).toBe("LEASE_REVOKED");
 
     const afterSecondDevice = await ctx.db
       .select()

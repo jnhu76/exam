@@ -84,6 +84,20 @@ export interface ReconciledAttemptMutationContext {
    * action performs any mutation.
    */
   assertAttemptRepository(attemptRepo: AttemptRepository): void;
+
+  /**
+   * Optional write-authorization witness (ADR-030 D8, #645). The route
+   * injects the answer-lease holder check here; `saveAnswer` invokes it ONCE
+   * immediately before the accepted-new-answer persistence branch (answers +
+   * receipt), so a known-receipt replay returns its original accepted result
+   * without a holder check and rejections never write. The witness may be
+   * async (it reads the lease under the same A lock and may mint the first
+   * lease for a pre-lease attempt). It throws `LeaseRevokedError` to deny.
+   *
+   * Not part of the mint's provenance: it is a policy witness supplied by the
+   * transaction owner, not evidence of the lock/reconciliation preconditions.
+   */
+  readonly assertWriteAuthorized?: () => void | Promise<void>;
 }
 
 /**
@@ -99,11 +113,13 @@ function mintReconciledAttemptMutationContext(
   checkedAt: Date,
   effectiveDeadline: Date | null,
   attemptRepo: AttemptRepository,
+  assertWriteAuthorized?: () => void | Promise<void>,
 ): ReconciledAttemptMutationContext {
   return {
     attemptId,
     checkedAt,
     effectiveDeadline,
+    ...(assertWriteAuthorized ? { assertWriteAuthorized } : {}),
     [MUTATION_CONTEXT_BRAND]: true as const,
     assertAttemptRepository(candidateRepo: AttemptRepository): void {
       if (candidateRepo !== attemptRepo) {
@@ -340,6 +356,7 @@ export async function prepareReconciledAttemptMutation(
   capability: LockedEnrollmentAttemptIdentity,
   now: Date,
   resolution: SubmitInterruptionResolution,
+  options?: { assertWriteAuthorized?: () => void | Promise<void> },
 ): Promise<PreparedAttemptMutation> {
   // 1. Verify the EA capability against the exact repo objects BEFORE any
   //    further use. This mechanically proves the caller minted the capability
@@ -401,6 +418,7 @@ export async function prepareReconciledAttemptMutation(
     now,
     effectiveDeadline,
     attemptRepo,
+    options?.assertWriteAuthorized,
   );
 
   return { attempt, mutationContext };

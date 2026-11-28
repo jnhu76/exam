@@ -28611,7 +28611,8 @@
                             "ATTEMPT_CLOSED",
                             "DEADLINE_EXCEEDED",
                             "CONFLICTING_PAYLOAD",
-                            "INVALID_ANSWER"
+                            "INVALID_ANSWER",
+                            "LEASE_REVOKED"
                           ]
                         },
                         "message": {

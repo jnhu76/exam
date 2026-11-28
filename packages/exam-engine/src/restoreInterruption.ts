@@ -257,6 +257,17 @@ export async function resolveActiveInterruptionOnTerminalization(
  * points do not present a generation yet (the per-entry lease slice adds
  * that); the takeover transaction always supplies both.
  */
+/**
+ * Result of a route-supplied lease holder assertion at a protected entry:
+ * the CURRENT generation observed under the A lock plus a reader the restore
+ * command can re-check at its own validation point (same transaction, after
+ * its own Attempt lock).
+ */
+export interface RestoreHolderGeneration {
+  generation: number;
+  readCurrentGeneration: () => Promise<number>;
+}
+
 export interface RestoreInterruptionOptions {
   compensation?: "frozen" | "none";
   expectedGeneration?: number;

@@ -55,6 +55,7 @@ export const SaveAnswerRejectReasonEnum = z.enum([
   "DEADLINE_EXCEEDED",
   "CONFLICTING_PAYLOAD",
   "INVALID_ANSWER",
+  "LEASE_REVOKED",
 ] as const);
 
 /** Discriminated reason why the server rejected a save-answer request. */

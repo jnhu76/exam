@@ -718,6 +718,7 @@ const zhCN = {
       futureVersion: "答案版本超前，请刷新页面后重试",
       conflictingPayload: "答案数据冲突，请刷新页面后重试",
       invalidAnswer: "答案格式不符合此题要求，请检查作答内容",
+      leaseRevoked: "本次作答已在另一设备继续",
       // 200 业务拒绝响应头 x-request-id 是考生/客服可回查的请求关联键
       // （#924；客户端声明，未经服务端核验——同 serverErrorRequestId 的信任
       // 定位）。仅在实际收到该头时渲染，缺失不显示占位。
@@ -736,6 +737,14 @@ const zhCN = {
       voidedDescription: "本次考试已被作废，无法继续作答。",
       backToList: "返回考试列表",
       viewResult: "查看结果",
+    },
+    // ADR-030 D8 (#645): the old device's answer lease was superseded by an
+    // authorized takeover. The page stops saving/retrying and states the fact
+    // without implying the attempt ended.
+    leaseRevoked: {
+      title: "本次作答已在另一设备继续",
+      description:
+        "当前设备已停止保存与重试。如非本人操作，请联系考务人员重新核验设备。",
     },
     saveRetry: {
       bannerTitle: "部分答案尚未保存成功",

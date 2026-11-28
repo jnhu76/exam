@@ -469,6 +469,13 @@ export async function saveAnswer(
   // rolls the answer write back (and vice versa). There is no committed state
   // with only one side of the acceptance.
   if (saveResult.accepted && saveResult.newAnswer && saveResult.newReceipt) {
+    // ADR-030 D8 (#645): the answer-lease holder proof is checked at the
+    // EXACT persistence boundary — after replay recognition and all protocol
+    // rejections, immediately before any answer/receipt write. A known
+    // receipt replay returned above without reaching this point (its original
+    // accepted result stands); a revocation witness throwing here means no
+    // answer or receipt is persisted.
+    await mutationContext.assertWriteAuthorized?.();
     const newAnswers = applyAcceptedResult(
       storedAnswers,
       saveResult.newAnswer,

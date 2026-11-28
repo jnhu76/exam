@@ -1,12 +1,19 @@
+import type { FastifyRequest } from "fastify";
 import type { Exam, RequestContext } from "@exam/domain";
-import { NotFoundError, requiresSingleDeviceAnswering } from "@exam/domain";
+import {
+  LeaseRevokedError,
+  NotFoundError,
+  requiresSingleDeviceAnswering,
+} from "@exam/domain";
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
-import type { TransactionDatabase } from "@exam/db/types";
+import type { Database } from "@exam/db/types";
+import type { RestoreHolderGeneration } from "@exam/exam-engine";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
 
 /**
- * Answer-lease delivery + issuance (ADR-030 D8, #645).
+ * Answer-lease delivery, issuance and per-entry holder proof (ADR-030 D8,
+ * #645).
  *
  * PROTOCOL: the raw lease token is delivered ONLY via HttpOnly +
  * SameSite=Strict cookie (browser) or an explicit header (restricted kiosk).
@@ -14,6 +21,7 @@ import { getRuntimeConfig } from "../config/runtimeConfig.js";
  * the SAME canonical-origin transport policy as the auth/admission cookies.
  */
 export const ATTEMPT_LEASE_COOKIE = "attempt-lease";
+export const ATTEMPT_LEASE_HEADER = "x-attempt-lease";
 
 /** Exact cookie options for the lease token (HttpOnly + SameSite=Strict). */
 export function attemptLeaseCookieOptions() {
@@ -23,6 +31,17 @@ export function attemptLeaseCookieOptions() {
     secure: getRuntimeConfig().publicWebOrigin.isSecure,
     path: "/",
   };
+}
+
+/** Reads the presented lease token (cookie first, then explicit kiosk header). */
+export function readPresentedAttemptLease(
+  request: FastifyRequest,
+): string | null {
+  const cookie = request.cookies?.[ATTEMPT_LEASE_COOKIE];
+  if (typeof cookie === "string" && cookie.length > 0) return cookie;
+  const header = request.headers[ATTEMPT_LEASE_HEADER];
+  if (typeof header === "string" && header.length > 0) return header;
+  return null;
 }
 
 /** Wide storage-hygiene bound for an active lease (never a short TTL). */
@@ -62,34 +81,60 @@ function holderOf(ctx: RequestContext): {
   return { kind: "account_session", sessionId: ctx.sessionId };
 }
 
-export interface AttemptLeaseIssuance {
+export interface AttemptLeaseGuard {
   /** The raw token minted in THIS transaction attempt, or null. */
   takeToken(): string | null;
   /**
-   * First-protected-request issuance for an in-flight attempt: mint only when
-   * no active lease exists (the request IS the first holder — M-01). When one
-   * exists this is a no-op; validating a presented token is the per-entry
-   * enforcement slice's own concern (W3-b).
+   * Holder proof at a protected write/resume entry (ADR-030 D8). Mints the
+   * first lease when no active lease exists (pre-lease in-flight attempt —
+   * M-01), accepts a matching presented token, and throws
+   * `LeaseRevokedError` for an active lease held by another proof.
+   *
+   * Returns the current generation + a reader so `restoreInterruptedAttempt`
+   * can re-check the explicit expected generation at its own validation point.
+   */
+  assertHolder(attemptId: string): Promise<RestoreHolderGeneration>;
+  /**
+   * Read-only holder decision for status-derivation surfaces. Never mints:
+   * a pre-lease attempt (no active lease) is visible, and an active lease is
+   * evaluated by token / generation-0 bootstrap only.
+   */
+  isHolder(attemptId: string): Promise<boolean>;
+  /**
+   * First-protected-request issuance when no active lease exists; a no-op
+   * otherwise (used by entries that do not themselves need a holder proof,
+   * e.g. the initial take read before reconciliation).
    */
   issueIfAbsent(attemptId: string): Promise<void>;
 }
 
+interface LeaseDecision {
+  generation: number;
+  /** True when no proof is required or the presented proof is current. */
+  holder: boolean;
+  /** True when there is no live active lease and a mint is permitted. */
+  needsMint: boolean;
+}
+
 /**
- * Builds the issuance service for ONE transaction attempt. The raw token is
- * captured in closure state and must be read via {@link takeToken} inside the
- * same transaction callback — a retried transaction builds a new service, so
- * a rolled-back token can never leak into the response.
+ * Builds the holder guard for ONE transaction/read scope. The raw token is
+ * captured in closure state and must be read via {@link AttemptLeaseGuard.takeToken}
+ * inside the same transaction callback — a retried transaction builds a new
+ * guard, so a rolled-back token can never leak into the response.
  */
-export function createAttemptLeaseIssuance(input: {
-  tx: TransactionDatabase;
+export function createAttemptLeaseGuard(input: {
+  db: Database;
   ctx: RequestContext;
   exam: Exam;
   now: Date;
-}): AttemptLeaseIssuance {
-  const { tx, ctx, exam, now } = input;
-  const repo = createAttemptLeaseRepo(tx);
+  presentedToken: string | null;
+}): AttemptLeaseGuard {
+  const { db, ctx, exam, now, presentedToken } = input;
+  const repo = createAttemptLeaseRepo(db);
   const enforced = requiresSingleDeviceAnswering(exam.controlFlags);
   const holder = holderOf(ctx);
+  const presentedDigest =
+    presentedToken === null ? null : hashToken(presentedToken);
   let issuedToken: string | null = null;
 
   async function mint(attemptId: string): Promise<void> {
@@ -113,13 +158,75 @@ export function createAttemptLeaseIssuance(input: {
     issuedToken = rawToken;
   }
 
+  async function decide(attemptId: string): Promise<LeaseDecision> {
+    const generation = await repo.readGeneration(ctx, attemptId);
+    if (generation === null) {
+      throw new NotFoundError("Attempt not found");
+    }
+    if (!enforced) {
+      return { generation, holder: true, needsMint: false };
+    }
+    const active = await repo.findActiveByAttempt(ctx, attemptId);
+    const live = active !== null && active.expiresAt.getTime() > now.getTime();
+    if (!live) {
+      // First-protected-request issuance is a GENERATION-0 bootstrap rule
+      // only. After a revoke/takeover advanced the generation, an attempt with
+      // no active lease must be re-authorized through the takeover flow — a
+      // no-token request must never mint itself back in (C2/A-11c).
+      if (generation === 0) {
+        return { generation, holder: true, needsMint: true };
+      }
+      return { generation, holder: false, needsMint: false };
+    }
+    if (presentedDigest !== null && presentedDigest === active.tokenDigest) {
+      return { generation, holder: true, needsMint: false };
+    }
+    // Generation-0 bootstrap window: no takeover/revoke has ever advanced the
+    // generation, so the same server-derived session that created the first
+    // lease is accepted before its Set-Cookie can have reached it (concurrent
+    // first requests from one browser / the first response in flight). At
+    // generation >= 1 the lease token is the ONLY proof — a superseded or
+    // cleared holder cannot ride session identity back in.
+    if (
+      active.generation === 0 &&
+      active.holderSessionId === holder.sessionId &&
+      active.holderKind === holder.kind
+    ) {
+      return { generation, holder: true, needsMint: false };
+    }
+    return { generation, holder: false, needsMint: false };
+  }
+
   return {
     takeToken: () => issuedToken,
+    async assertHolder(attemptId: string): Promise<RestoreHolderGeneration> {
+      const decision = await decide(attemptId);
+      if (decision.needsMint) {
+        await mint(attemptId);
+      } else if (!decision.holder) {
+        throw new LeaseRevokedError();
+      }
+      return {
+        generation: decision.generation,
+        readCurrentGeneration: async () => {
+          const value = await repo.readGeneration(ctx, attemptId);
+          if (value === null) {
+            throw new NotFoundError("Attempt not found");
+          }
+          return value;
+        },
+      };
+    },
+    async isHolder(attemptId: string): Promise<boolean> {
+      const decision = await decide(attemptId);
+      return decision.holder || decision.needsMint;
+    },
     async issueIfAbsent(attemptId: string): Promise<void> {
       if (!enforced) return;
-      const active = await repo.findActiveByAttempt(ctx, attemptId);
-      if (active && active.expiresAt.getTime() > now.getTime()) return;
-      await mint(attemptId);
+      const decision = await decide(attemptId);
+      if (decision.needsMint) {
+        await mint(attemptId);
+      }
     },
   };
 }
