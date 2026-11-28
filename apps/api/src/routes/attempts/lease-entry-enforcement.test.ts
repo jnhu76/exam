@@ -831,6 +831,67 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
     expect(replay.json().status).toMatch(/submitted|graded/);
   });
 
+  it("A-03d: the graded pure replay is lease-independent for the superseded old end", async () => {
+    const started = await startAttempt();
+    const oldCookies = {
+      "auth-token": ctx.candidateToken,
+      "attempt-lease": started.leaseToken,
+    };
+    const s1 = await save(
+      started.attemptId,
+      { answer: true, clientSeq: 1, baseVersion: 0 },
+      oldCookies,
+    );
+    expect(s1.statusCode, s1.body).toBe(200);
+    expect(s1.json()).toMatchObject({ accepted: true, serverVersion: 1 });
+
+    const newToken = secondSessionToken();
+    const { leaseToken: newLease } = await takeoverAndClaim(
+      started.attemptId,
+      newToken,
+    );
+    const newSubmit = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${started.attemptId}/submit`,
+      cookies: { "auth-token": newToken, "attempt-lease": newLease },
+    });
+    expect(newSubmit.statusCode, newSubmit.body).toBe(200);
+    expect(newSubmit.json().status).toBe("graded");
+    expect((await activeLease(started.attemptId))?.generation).toBe(1);
+
+    // The old end's generation-0 lease is superseded; `graded` is the ONE
+    // pure idempotent return (no write, no holder proof), so its submit is
+    // 200 with the ORIGINAL frozen facts — not LEASE_REVOKED.
+    const before = await attemptRow(started.attemptId);
+    const entriesFor = () =>
+      ctx.db
+        .select()
+        .from(schema.attemptGradingEntries)
+        .where(eq(schema.attemptGradingEntries.attemptId, started.attemptId));
+    const entriesBefore = await entriesFor();
+    expect(entriesBefore).toHaveLength(1);
+    const oldReplay = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${started.attemptId}/submit`,
+      cookies: oldCookies,
+    });
+    expect(oldReplay.statusCode, oldReplay.body).toBe(200);
+    expect(oldReplay.headers["cache-control"]).toBe("no-store");
+    expect(oldReplay.json().status).toBe("graded");
+
+    const after = await attemptRow(started.attemptId);
+    expect(after.submittedAt).toEqual(before.submittedAt);
+    expect(after.score).toEqual(before.score);
+    expect(after.leaseGeneration).toBe(1);
+    expect(await entriesFor()).toHaveLength(entriesBefore.length);
+    const leases = await ctx.db
+      .select()
+      .from(schema.attemptLeases)
+      .where(eq(schema.attemptLeases.attemptId, started.attemptId));
+    const oldLease = leases.find((lease) => lease.generation === 0)!;
+    expect(oldLease.supersededAt).not.toBeNull();
+  });
+
   it("A-04: a submitted crash-recovery grading write is denied to the old end and completed once by the new holder", async () => {
     const started = await startAttempt();
     const newToken = secondSessionToken();

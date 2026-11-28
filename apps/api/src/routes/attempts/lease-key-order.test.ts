@@ -649,6 +649,7 @@ describe("D8 matrix — same operationId on a second connection", () => {
       candidateSessionToken(),
     );
     const operationId = randomUUID();
+    const preTakeover = await attemptRow(started.attemptId);
 
     const gate = await holdEnrollmentGate(started.enrollmentId);
     try {
@@ -749,6 +750,10 @@ describe("D8 matrix — same operationId on a second connection", () => {
       expect(liveRow.submittedAt).toBeNull();
       expect(liveRow.submittedAnswers).toBeNull();
       expect(liveRow.answers).toEqual([]);
+      expect(liveRow.deadlineAt).toEqual(preTakeover.deadlineAt);
+      expect(liveRow.lastActivityAt!.getTime()).toBeGreaterThanOrEqual(
+        preTakeover.lastActivityAt!.getTime(),
+      );
       expect(await saveReceipts(started.attemptId)).toHaveLength(0);
       expect(await gradingEntries(started.attemptId)).toHaveLength(0);
     } finally {
@@ -802,6 +807,7 @@ async function runThreeWayRace(spec: ThreeWayCase): Promise<void> {
     .where(eq(schema.examAttempts.id, started.attemptId));
   const phaseNow = (phase: "before" | "after") =>
     new Date(deadlineAt.getTime() + (phase === "before" ? -1_000 : 1_000));
+  const preRace = await attemptRow(started.attemptId);
 
   ctx.setNow(phaseNow(spec.submitPhase));
   secondApp.setNow(phaseNow(spec.takeoverPhase));
@@ -853,6 +859,15 @@ async function runThreeWayRace(spec: ThreeWayCase): Promise<void> {
     expect(row.submissionReason).toBe(spec.expected.submissionReason);
     expect(row.leaseGeneration).toBe(spec.expected.generation);
     expect(await gradingEntries(started.attemptId)).toHaveLength(1);
+    // EV-DB: the pre-race accepted save is one receipt, the frozen deadline is
+    // unchanged, and the terminal path never rewinds the activity high-water.
+    const saveReceiptRows = await saveReceipts(started.attemptId);
+    expect(saveReceiptRows).toHaveLength(1);
+    expect(saveReceiptRows[0]!.clientSeq).toBe(1);
+    expect(row.deadlineAt).toEqual(preRace.deadlineAt);
+    expect(row.lastActivityAt!.getTime()).toBeGreaterThanOrEqual(
+      preRace.lastActivityAt!.getTime(),
+    );
 
     // No answer loss: the pre-race accepted save is in the frozen snapshot.
     const frozenAnswers = row.submittedAnswers as {
