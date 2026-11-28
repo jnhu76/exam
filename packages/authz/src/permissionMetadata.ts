@@ -128,6 +128,9 @@ export const PERMISSION_METADATA = {
   [Permission.ExamAdmissionSessionRevoke]: {
     category: PermissionCategory.Exam,
   },
+  [Permission.ExamAdmissionSessionReissue]: {
+    category: PermissionCategory.Exam,
+  },
 
   // §4.5 Candidate Runtime
   [Permission.ExamTake]: { category: PermissionCategory.AttemptRuntime },

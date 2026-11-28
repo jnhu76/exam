@@ -90,6 +90,10 @@ export const Permission = {
   ExamAdmissionCredentialIssue: "exam.admission.credential.issue",
   ExamAdmissionCredentialRevoke: "exam.admission.credential.revoke",
   ExamAdmissionSessionRevoke: "exam.admission.session.revoke",
+  // Session reissue (ADR-030 D3/D4, #645): the staff approval half of the
+  // recovery-request/claim delivery. The new session token is delivered ONLY
+  // to the new device's recovery cookie — never to the operator console.
+  ExamAdmissionSessionReissue: "exam.admission.session.reissue",
 
   // §4.5 Candidate Runtime
   ExamTake: "exam.take",

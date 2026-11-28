@@ -470,7 +470,7 @@ export async function takeoverAttemptLease(
           previousGeneration: currentGeneration,
           generation: advanced,
           ...(input.mode === "handoff"
-            ? { requestId: input.requestId!, handoffId: handoffId! }
+            ? { takeoverRequestId: input.requestId!, handoffId: handoffId! }
             : {}),
         },
       });

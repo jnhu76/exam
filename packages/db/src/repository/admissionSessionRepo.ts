@@ -1,7 +1,7 @@
 import type { Database } from "../types.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { admissionSessions } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -79,6 +79,8 @@ export function createAdmissionSessionRepo(db: Database) {
         issuedAt: Date;
         expiresAt: Date;
         createdByCredentialId: string;
+        /** Reissue path: the attempt this session resumes (null for pre-attempt). */
+        boundAttemptId?: string | null;
       },
     ): Promise<AdmissionSessionRow> {
       const inserted = await db
@@ -93,6 +95,7 @@ export function createAdmissionSessionRepo(db: Database) {
           issuedAt: input.issuedAt,
           expiresAt: input.expiresAt,
           createdByCredentialId: input.createdByCredentialId,
+          boundAttemptId: input.boundAttemptId ?? null,
           createdAt: input.issuedAt,
           updatedAt: input.issuedAt,
         })
@@ -132,6 +135,58 @@ export function createAdmissionSessionRepo(db: Database) {
         .where(eq(admissionSessions.tokenDigest, tokenDigest))
         .limit(1);
       return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Latest session for one candidate/exam, ACTIVE OR REVOKED (ordered by
+     * creation). The reissue flow uses it as the recovery request's
+     * `previous_session_id`: a lost/cleared device or an explicit C2 revoke
+     * both need the same anchor.
+     */
+    async findLatestByCandidateExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      candidateProfileId: string,
+    ): Promise<AdmissionSessionRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionSessions)
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.examId, examId),
+            eq(admissionSessions.candidateProfileId, candidateProfileId),
+          ),
+        )
+        .orderBy(desc(admissionSessions.createdAt), desc(admissionSessions.id))
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Revokes every ACTIVE session for one candidate/exam (reissue approval:
+     * the old device must lose access before the new session is delivered).
+     * Returns the affected rows so the caller can audit the old pointer.
+     */
+    async revokeActiveForCandidateExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      candidateProfileId: string,
+      now: Date,
+    ): Promise<AdmissionSessionRow[]> {
+      const rows = await db
+        .update(admissionSessions)
+        .set({ revokedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.examId, examId),
+            eq(admissionSessions.candidateProfileId, candidateProfileId),
+            isNull(admissionSessions.revokedAt),
+          ),
+        )
+        .returning();
+      return rows.map(toRow);
     },
 
     /**

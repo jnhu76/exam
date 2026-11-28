@@ -30,6 +30,7 @@ import { adminGraderAssignmentRoutes } from "./graderAssignments.admin.js";
 import admissionRosterRoutes from "./admissionRoster.js";
 import candidateBindingRoutes from "./candidateBinding.js";
 import admissionRedemptionRoutes from "./admissionRedemption.js";
+import admissionRecoveryRoutes from "./admissionRecovery.js";
 import { registerCapacityResearchRoutes } from "./capacityResearch.js";
 
 /**
@@ -82,6 +83,9 @@ export async function registerApiRouteModules(
   // Candidate-facing credential redemption (unauthenticated: the credential
   // IS the proof; ADR-030 D3).
   await api.register(admissionRedemptionRoutes);
+  // Candidate-side admission-session recovery delivery (ADR-030 D3, #645):
+  // unauthenticated selector request + recovery-device cookie claim.
+  await api.register(admissionRecoveryRoutes);
 
   // RESEARCH ONLY (#550): mounts nothing unless CAPACITY_RESEARCH=1.
   registerCapacityResearchRoutes(api);

@@ -8,8 +8,12 @@ import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCred
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import type { Exam, RequestContext } from "@exam/domain";
-import { getRuntimeConfig } from "../config/runtimeConfig.js";
 import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
+import {
+  ADMISSION_SESSION_COOKIE,
+  admissionSessionCookieOptions,
+  admissionSessionExpiry,
+} from "../lib/admissionSession.js";
 
 /**
  * Credential redemption — the CANDIDATE-facing admission entry (ADR-030
@@ -53,23 +57,8 @@ const redeemResponseSchema = z.object({
   examId: z.string().uuid(),
 });
 
-/** Session cookie name; `admission-session` per the ADR's protocol table. */
-const ADMISSION_SESSION_COOKIE = "admission-session";
-
-/**
- * Session lifetime (ADR-030 D3): covers the exam window plus the
- * late-entry buffer. The per-exam frozen `admissionSessionTtlSeconds`
- * policy field does not exist yet (no ADR text fixes its carrier today);
- * until a product decision adds it, the session lives to the exam's
- * closeAt + buffer — the ADR's stated default ("默认覆盖到 closeAt +
- * 迟到入场缓冲"). Natural expiry only affects new redemption.
- */
-function admissionSessionExpiry(exam: Exam, now: Date): Date {
-  const lateEntryBufferMs = 30 * 60 * 1_000;
-  const closeAt = exam.closeAt ? exam.closeAt.getTime() : null;
-  const base = closeAt ?? now.getTime() + 24 * 60 * 60 * 1_000;
-  return new Date(Math.max(base + lateEntryBufferMs, now.getTime() + 60_000));
-}
+// Admission-session cookie name/expiry/transport authority lives in
+// ../lib/admissionSession.ts (shared with the recovery-request/claim flow).
 
 const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post(
@@ -212,12 +201,11 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       // transport-policy authority (publicWebOrigin.isSecure — the same
       // derivation the auth cookie uses), so an https origin hardens the
       // cookie and a LAN/on-prem http origin keeps it deliverable.
-      reply.setCookie(ADMISSION_SESSION_COOKIE, sessionToken, {
-        httpOnly: true,
-        sameSite: "strict",
-        secure: getRuntimeConfig().publicWebOrigin.isSecure,
-        path: "/",
-      });
+      reply.setCookie(
+        ADMISSION_SESSION_COOKIE,
+        sessionToken,
+        admissionSessionCookieOptions(),
+      );
       return reply.code(200).send({
         redeemed: true as const,
         examId: preview.examId,

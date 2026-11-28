@@ -102,6 +102,27 @@ async function deleteExamBusinessData(
   await tx
     .delete(schema.attemptLeases)
     .where(eq(schema.attemptLeases.organizationId, organizationId));
+  // Roster/admission entities (ADR-030 D3): recovery requests reference
+  // sessions; sessions reference credentials, roster entries, profiles and
+  // (optionally) attempts; credentials/roster reference exams. Delete
+  // leaf-first BEFORE attempts/exams to avoid composite-FK violations.
+  await tx
+    .delete(schema.admissionSessionRecoveryRequests)
+    .where(
+      eq(
+        schema.admissionSessionRecoveryRequests.organizationId,
+        organizationId,
+      ),
+    );
+  await tx
+    .delete(schema.admissionSessions)
+    .where(eq(schema.admissionSessions.organizationId, organizationId));
+  await tx
+    .delete(schema.admissionCredentials)
+    .where(eq(schema.admissionCredentials.organizationId, organizationId));
+  await tx
+    .delete(schema.examRosterEntries)
+    .where(eq(schema.examRosterEntries.organizationId, organizationId));
   await tx
     .delete(schema.attemptInterruptionEvents)
     .where(eq(schema.attemptInterruptionEvents.organizationId, organizationId));

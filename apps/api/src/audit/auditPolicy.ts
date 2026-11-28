@@ -297,7 +297,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
         basis: z.string().trim().min(1).max(1_000),
         previousGeneration: z.number().int().nonnegative(),
         generation: z.number().int().nonnegative(),
-        requestId: z.string().uuid(),
+        takeoverRequestId: z.string().uuid(),
         handoffId: z.string().uuid(),
       })
       .strict(),
@@ -1192,14 +1192,26 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.AdmissionSessionReissue]: definition(
-    // RESERVED: the recovery-request/claim reissue flow is the W3
-    // device-takeover surface. The action id and this policy seam exist so
-    // W3 flips lifecycle to active with its emitter; no production emitter
-    // may appear before that slice (EXSEM-19 discipline).
-    "reserved",
+    // ADR-030 D3 (#645): staff approval of a recovery request. The approval
+    // row records the old session and the request id (the pending-delivery
+    // pointer); the claim row adds the delivered new session id. No token or
+    // digest is representable on this surface.
+    "active",
     "atomic",
     "credential",
     "low",
+    z
+      .object({
+        examId: identifier,
+        // `requestId` is RESERVED by the audit writer for the HTTP request
+        // correlation; the operator-facing recovery request id uses its own
+        // field so it is not overwritten.
+        recoveryRequestId: identifier,
+        candidateProfileId: identifier,
+        previousSessionId: identifier,
+        newSessionId: identifier.optional(),
+      })
+      .strict(),
   ),
   [AuditAction.CandidateBindingBind]: definition(
     "active",

@@ -141,3 +141,57 @@ export const CandidateBindingResponseSchema = z.object({
   userId: z.string().uuid().nullable(),
   source: z.enum(["account", "roster"]),
 });
+
+// ── Admission session recovery (request / approve / claim, ADR-030 D3) ──
+
+/**
+ * Unauthenticated recovery selector: the candidate knows the exam and the
+ * roster registration key (a LOCATOR, never a secret). The response shape is
+ * IDENTICAL for known, unknown, and already-consumed selectors — no existence
+ * oracle. The request id is a non-bearer locator for the operator; the proof
+ * of delivery is the HttpOnly `recovery-device` cookie set on this browser.
+ */
+export const AdmissionRecoveryRequestSchema = z
+  .object({
+    examId: z.string().uuid(),
+    registrationKey: RosterRegistrationKeySchema,
+  })
+  .strict();
+
+export const AdmissionRecoveryRequestResponseSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    expiresAt: z.string().datetime(),
+  })
+  .strict();
+
+/** Staff approval response: acknowledged, never a token. */
+export const AdmissionRecoveryApproveResponseSchema = z
+  .object({
+    approved: z.literal(true),
+    requestId: z.string().uuid(),
+  })
+  .strict();
+
+/**
+ * Claim request: the request id the new device received. The HttpOnly
+ * `recovery-device` cookie is the matching proof; the request id alone cannot
+ * redeem anything.
+ */
+export const AdmissionRecoveryClaimRequestSchema = z
+  .object({
+    requestId: z.string().uuid(),
+  })
+  .strict();
+
+/**
+ * Claim response: the NEW admission session token is delivered ONLY by the
+ * `admission-session` HttpOnly cookie on this response; the body carries no
+ * token.
+ */
+export const AdmissionRecoveryClaimResponseSchema = z
+  .object({
+    reissued: z.literal(true),
+    examId: z.string().uuid(),
+  })
+  .strict();

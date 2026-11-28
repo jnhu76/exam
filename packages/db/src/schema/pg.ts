@@ -2822,6 +2822,12 @@ export const admissionSessions = pgTable(
   },
   (table) => [
     index("admission_sessions_token_digest_idx").on(table.tokenDigest),
+    // Composite-FK target for recovery requests (previous/new session ids
+    // pinned to the same organization).
+    uniqueIndex("admission_sessions_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
     index("admission_sessions_org_exam_idx").on(
       table.organizationId,
       table.examId,
@@ -2849,6 +2855,109 @@ export const admissionSessions = pgTable(
       "admission_sessions_expiry_check",
       sql`${table.expiresAt} >= ${table.issuedAt}`,
     ),
+  ],
+);
+
+/**
+ * Admission-session recovery requests (ADR-030 D3 reissue delivery, #645).
+ *
+ * The new device submits the exam + roster registration selector
+ * (unauthenticated); the server stores a short-lived request bound to the
+ * device's HttpOnly `recovery-device` cookie digest and returns a NON-bearer
+ * request id for the operator. Staff approval (`admission.session.reissue`)
+ * revokes the previous session and marks the request approved; the new device
+ * then claims it with the recovery cookie, creating the NEW admission session
+ * (and receiving its token by cookie only).
+ *
+ * INVARIANTS:
+ *   - `device_token_digest` is SHA-256 of a 256-bit token; the raw value lives
+ *     only in the recovery-device cookie. No token/digest is ever returned to
+ *     the operator console.
+ *   - `approved_at`/`approved_by` are paired; `consumed_at` implies approval
+ *     and `new_session_id`; `new_session_id` implies consumption.
+ *   - `previous_session_id` / `new_session_id` composite-FK to the SAME
+ *     organization's admission sessions.
+ *   - The request row is a delivery carrier only; all authorization remains
+ *     in the admission session + answer lease.
+ */
+export const admissionSessionRecoveryRequests = pgTable(
+  "admission_session_recovery_requests",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    rosterEntryId: text("roster_entry_id")
+      .notNull()
+      .references(() => examRosterEntries.id),
+    candidateProfileId: text("candidate_profile_id")
+      .notNull()
+      .references(() => candidateProfiles.id),
+    previousSessionId: text("previous_session_id").notNull(),
+    deviceTokenDigest: text("device_token_digest").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true, mode: "date" }),
+    approvedBy: text("approved_by"),
+    consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
+    newSessionId: text("new_session_id"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    index("admission_session_recovery_org_exam_idx").on(
+      table.organizationId,
+      table.examId,
+      table.createdAt,
+      table.id,
+    ),
+    check(
+      "admission_session_recovery_device_digest_check",
+      sql`char_length(${table.deviceTokenDigest}) = 64`,
+    ),
+    check(
+      "admission_session_recovery_expiry_check",
+      sql`${table.expiresAt} >= ${table.createdAt}`,
+    ),
+    check(
+      "admission_session_recovery_approval_pair_check",
+      sql`(${table.approvedAt} IS NULL) = (${table.approvedBy} IS NULL)`,
+    ),
+    check(
+      "admission_session_recovery_consumed_check",
+      sql`${table.consumedAt} IS NULL OR (${table.approvedAt} IS NOT NULL AND ${table.newSessionId} IS NOT NULL)`,
+    ),
+    check(
+      "admission_session_recovery_new_session_check",
+      sql`${table.newSessionId} IS NULL OR ${table.consumedAt} IS NOT NULL`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.previousSessionId],
+      foreignColumns: [admissionSessions.organizationId, admissionSessions.id],
+      name: "admission_session_recovery_previous_session_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.newSessionId],
+      foreignColumns: [admissionSessions.organizationId, admissionSessions.id],
+      name: "admission_session_recovery_new_session_fk",
+    }),
+    // Plain users(id) FK (NOT the composite users_org_id_unique index): the
+    // approver is an operator fact already anchored by this row's org and the
+    // exam-scoped route/audit, while 0028's guarded rollback must stay able to
+    // drop its own users_org_id_unique index without a newer FK dependency.
+    foreignKey({
+      columns: [table.approvedBy],
+      foreignColumns: [users.id],
+      name: "admission_session_recovery_approved_by_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "admission_session_recovery_org_fk",
+    }),
   ],
 );
 
@@ -2999,6 +3108,7 @@ export const schema = {
   examRosterEntries,
   admissionCredentials,
   admissionSessions,
+  admissionSessionRecoveryRequests,
   staffInvitations,
   passwordResetTokens,
 };

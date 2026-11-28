@@ -297,6 +297,23 @@ export function createExamRepo(db: Database) {
      * unpublish, archive, ...) must lock the exam row before reconciling and
      * mutating, so no concurrent admin op or scanner races the decision.
      */
+    /**
+     * Unanchored exam lookup by id. Reserved for UNAUTHENTICATED selector
+     * anchoring (e.g. admission-session recovery-request): the exam id is the
+     * public locator, and the caller MUST use the returned row's
+     * `organizationId` as the tenant anchor for every subsequent repository
+     * call. Never use this for authorized resource access — those go through
+     * the ctx-scoped `findById`.
+     */
+    async findByIdUnanchored(examId: string): Promise<ExamSelect | null> {
+      const rows = await db
+        .select()
+        .from(exams)
+        .where(eq(exams.id, examId))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
     async findByIdForUpdate(
       ctx: TenantContext | RequestContext,
       examId: string,

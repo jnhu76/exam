@@ -14,7 +14,9 @@ import { executeInTransaction } from "@exam/db/types";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createAdmissionRecoveryRepo } from "@exam/db/repository/admissionRecoveryRepo";
 import {
+  ConflictError,
   ExamUpdateNotAllowedError,
   ValidationError,
   normalizeRosterRegistrationKey,
@@ -75,6 +77,10 @@ const credentialParamsSchema = z.object({
 const sessionParamsSchema = z.object({
   examId: z.string().uuid(),
   sessionId: z.string().uuid(),
+});
+const recoveryRequestParamsSchema = z.object({
+  examId: z.string().uuid(),
+  requestId: z.string().uuid(),
 });
 
 const cookieAuth = [{ cookieAuth: [] }] as const;
@@ -639,6 +645,117 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
       }
       return reply.code(200).send({ revoked: true as const, id: sessionId });
+    },
+  );
+
+  fastify.post(
+    "/exams/:examId/admission-sessions/recovery-requests/:requestId/approve",
+    {
+      preHandler: [
+        fastify.authenticate,
+        fastify.requireScopedCapability(
+          Permission.ExamAdmissionSessionReissue,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: recoveryRequestParamsSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: z.object({
+            approved: z.literal(true),
+            requestId: z.string().uuid(),
+          }),
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+        },
+      },
+    },
+    /**
+     * Staff approval of a recovery request (ADR-030 D3 `session.reissue`,
+     * #645). This is the OPERATOR half only: it revokes the previous
+     * admission session(s) and marks the pending delivery approved. The new
+     * session token is minted later on the new device's `recovery-claim`
+     * (cookie-only) — this route NEVER creates a session or sets a session
+     * cookie, so the operator console can never receive the token.
+     */
+    async (request, reply) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId, requestId } = request.params as {
+        examId: string;
+        requestId: string;
+      };
+      const now = fastify.now();
+
+      let result: "approved" | "missing" | "conflict";
+      try {
+        result = await executeInTransaction(fastify.db, async (tx) => {
+          const recoveryRepo = createAdmissionRecoveryRepo(tx);
+          const pending = await recoveryRepo.findByIdForUpdate(
+            ctx,
+            examId,
+            requestId,
+          );
+          if (!pending) return "missing" as const;
+          if (
+            pending.approvedAt !== null ||
+            pending.consumedAt !== null ||
+            pending.expiresAt.getTime() <= now.getTime()
+          ) {
+            throw new ConflictError("recovery request is no longer approvable");
+          }
+          // C2: revoke the old device's admission authorization(s) in the
+          // same transaction that approves the replacement delivery. The
+          // attempt (if any) is untouched — session revocation is not a
+          // submission.
+          await createAdmissionSessionRepo(tx).revokeActiveForCandidateExam(
+            ctx,
+            examId,
+            pending.candidateProfileId,
+            now,
+          );
+          const approved = await recoveryRepo.approve(ctx, {
+            examId,
+            requestId,
+            approvedBy: ctx.actorId,
+            now,
+          });
+          if (!approved) {
+            throw new ConflictError("recovery request is no longer approvable");
+          }
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: AuditAction.AdmissionSessionReissue,
+            targetType: "admission_session",
+            targetId: approved.previousSessionId,
+            metadata: {
+              examId,
+              recoveryRequestId: requestId,
+              candidateProfileId: approved.candidateProfileId,
+              previousSessionId: approved.previousSessionId,
+            },
+          });
+          return "approved" as const;
+        });
+      } catch (err) {
+        if (err instanceof ConflictError) {
+          result = "conflict";
+        } else {
+          throw err;
+        }
+      }
+      if (result === "missing") {
+        return reply
+          .code(404)
+          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      }
+      if (result === "conflict") {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
+      }
+      return reply.code(200).send({ approved: true as const, requestId });
     },
   );
 

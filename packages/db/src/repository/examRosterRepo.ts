@@ -109,6 +109,29 @@ export function createExamRosterRepo(db: Database) {
       return rows[0] ? toRow(rows[0]) : null;
     },
 
+    /**
+     * Locator lookup by the normalized registration key (a selector, never a
+     * secret). Org- and exam-scoped.
+     */
+    async findByRegistrationKey(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      registrationKey: string,
+    ): Promise<RosterEntryRow | null> {
+      const rows = await db
+        .select()
+        .from(examRosterEntries)
+        .where(
+          and(
+            eq(examRosterEntries.organizationId, orgId(ctx)),
+            eq(examRosterEntries.examId, examId),
+            eq(examRosterEntries.registrationKey, registrationKey),
+          ),
+        )
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
     async listByExam(
       ctx: TenantContext | RequestContext,
       examId: string,

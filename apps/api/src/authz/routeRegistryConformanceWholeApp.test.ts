@@ -352,6 +352,12 @@ describe("whole-application authorization route regression lock", () => {
       // identity-lifecycle token routes above: every failure returns one
       // generic shape, and the route is rate-limited.
       ["POST", "/api/admission-sessions/redeem"],
+      // ADR-030 D3 (#645): recovery delivery. The request is an
+      // unauthenticated selector (same-shape response); the claim is proven
+      // by the HttpOnly recovery-device cookie, never an operator/account
+      // session. Both fail closed with one generic shape and are rate-limited.
+      ["POST", "/api/admission-sessions/recovery-request"],
+      ["POST", "/api/admission-sessions/recovery-claim"],
     ];
     return set.some(([m, u]) => m === method && u === url);
   }
@@ -374,7 +380,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 159 primary routes (137 protected + 22 non-protected)", () => {
+  it("the full composition reconciles to 162 primary routes (138 protected + 24 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -389,11 +395,11 @@ describe("whole-application authorization route regression lock", () => {
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
-    ).toBe(137);
+    ).toBe(138);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
-      22,
+      24,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(159);
+    expect(capturedRoutes.length, "total primary routes").toBe(162);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {

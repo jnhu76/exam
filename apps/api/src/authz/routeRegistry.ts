@@ -1639,6 +1639,21 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
     // credential IS the proof; ADR-030 D3) — its legacy gate is public and
     // it carries no capability (the token's CAS is the authority).
     {
+      // ADR-030 D3/D4 (#645): staff approval half of the session-reissue
+      // delivery. It revokes the old session and marks the pending request
+      // approved; it never creates a session or returns/sets a token.
+      method: "POST",
+      path: "/exams/:examId/admission-sessions/recovery-requests/:requestId/approve",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionReissue,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.session.reissue",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 7,
+    },
+    {
       method: "POST",
       path: "/exams/:examId/roster-admission/enable",
       legacyGate: "Admin",

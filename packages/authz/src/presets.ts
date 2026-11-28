@@ -160,6 +160,7 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   Permission.ExamAdmissionCredentialIssue,
   Permission.ExamAdmissionCredentialRevoke,
   Permission.ExamAdmissionSessionRevoke,
+  Permission.ExamAdmissionSessionReissue,
   Permission.CandidateBindingBind,
   Permission.CandidateBindingUnbind,
   Permission.CandidateBindingRebind,

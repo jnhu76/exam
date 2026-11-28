@@ -433,15 +433,39 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
     ).toMatchObject({ reviewerId: "reviewer-1", previousUserId: USER_A });
   });
 
-  it("session.reissue stays RESERVED with no active emitter (W3 seam)", () => {
-    // Lifecycle asserted through the definitions (an actual emit of a
-    // reserved action is refused at the writer boundary by
-    // assertActiveAuditAction).
+  it("session.reissue is ACTIVE and records old/new pointers without a token", () => {
     expect(
       AUDIT_ACTION_DEFINITIONS[AuditAction.AdmissionSessionReissue].lifecycle,
-    ).toBe("reserved");
+    ).toBe("active");
     expect(
       AUDIT_ACTION_DEFINITIONS[AuditAction.AdmissionSessionRevoke].lifecycle,
     ).toBe("active");
+
+    const approval = {
+      examId: "00000000-0000-4000-8000-000000000001",
+      recoveryRequestId: "00000000-0000-4000-8000-000000000002",
+      candidateProfileId: "00000000-0000-4000-8000-000000000003",
+      previousSessionId: "00000000-0000-4000-8000-000000000004",
+    };
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, approval),
+    ).toMatchObject(approval);
+    // The claim adds the delivered session pointer.
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, {
+        ...approval,
+        newSessionId: "00000000-0000-4000-8000-000000000005",
+      }),
+    ).toMatchObject({
+      previousSessionId: approval.previousSessionId,
+      newSessionId: "00000000-0000-4000-8000-000000000005",
+    });
+    // Strict payload: no token/digest field can be recorded.
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, {
+        ...approval,
+        token: "secret",
+      }),
+    ).toThrow();
   });
 });
