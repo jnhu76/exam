@@ -107,6 +107,12 @@ export const Permission = {
   AttemptMisconductMark: "attempt.misconduct.mark",
   AttemptTimeGrant: "attempt.time.grant",
   AttemptForceSubmit: "attempt.force_submit",
+  // Authorized device takeover (ADR-030 D8, #645): advance the attempt's
+  // answer-lease generation and mint/revoke holder authorization. Scope =
+  // attempt; first round is Admin-only and limited to Admin scoped to the
+  // organization+exam (Q12/C3). Proctor does NOT receive it — on-site
+  // proctoring identity never authorizes takeover.
+  AttemptDeviceTakeover: "attempt.device.takeover",
   AttemptExport: "attempt.export",
 
   // §4.7 Grading

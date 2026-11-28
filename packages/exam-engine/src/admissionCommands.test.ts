@@ -172,6 +172,7 @@ function requireQueueExam(
       disableCopyPaste: false,
       requireQueue: true,
       requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: overrides.batchSize ?? 2,
       batchInterval: overrides.batchInterval ?? 30,
       restrictIp: false,

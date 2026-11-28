@@ -254,6 +254,7 @@ async function buildFixture(
     disableCopyPaste: false,
     requireQueue: dim.requireQueue,
     requireRosterAdmission: false,
+    requireSingleActiveDevice: false,
     batchSize: 10,
     batchInterval: 3,
     restrictIp: false,

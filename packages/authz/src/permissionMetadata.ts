@@ -149,6 +149,7 @@ export const PERMISSION_METADATA = {
   [Permission.AttemptMisconductMark]: { category: PermissionCategory.Proctor },
   [Permission.AttemptTimeGrant]: { category: PermissionCategory.Proctor },
   [Permission.AttemptForceSubmit]: { category: PermissionCategory.Proctor },
+  [Permission.AttemptDeviceTakeover]: { category: PermissionCategory.Proctor },
   [Permission.AttemptExport]: { category: PermissionCategory.Proctor },
 
   // §4.7 Grading

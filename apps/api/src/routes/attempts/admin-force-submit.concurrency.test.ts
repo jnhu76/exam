@@ -647,6 +647,7 @@ describe("deterministic force-submit operationId races", () => {
             disableCopyPaste: false,
             requireQueue: false,
             requireRosterAdmission: false,
+            requireSingleActiveDevice: false,
             batchSize: 10,
             batchInterval: 3,
             restrictIp: false,

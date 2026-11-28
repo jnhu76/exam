@@ -281,6 +281,42 @@ export const AUDIT_ACTION_DEFINITIONS = {
       })
       .strict(),
   ),
+  // ADR-030 D8 (#645): authorized device takeover. The audit actor is the
+  // scoped Admin; the payload pins the candidate, the operator's authorization
+  // basis, the generation transition, and the handoff identity. Tokens and
+  // digests are unrepresentable by construction.
+  [AuditAction.AttemptLeaseTakeover]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    z
+      .object({
+        operationId: z.string().uuid(),
+        candidateId: identifier,
+        basis: z.string().trim().min(1).max(1_000),
+        previousGeneration: z.number().int().nonnegative(),
+        generation: z.number().int().nonnegative(),
+        requestId: z.string().uuid(),
+        handoffId: z.string().uuid(),
+      })
+      .strict(),
+  ),
+  [AuditAction.AttemptLeaseRevoke]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    z
+      .object({
+        operationId: z.string().uuid(),
+        candidateId: identifier,
+        basis: z.string().trim().min(1).max(1_000),
+        previousGeneration: z.number().int().nonnegative(),
+        generation: z.number().int().nonnegative(),
+      })
+      .strict(),
+  ),
   // Retained verbatim for audit-vocabulary compatibility (ADR: NO rename); no
   // production emitter remains.
   [AuditAction.AttemptExtendTime]: definition(

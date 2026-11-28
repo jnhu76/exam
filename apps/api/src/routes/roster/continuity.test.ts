@@ -133,6 +133,7 @@ async function seedRosterExam(): Promise<string> {
       disableCopyPaste: false,
       requireQueue: true,
       requireRosterAdmission: true,
+      requireSingleActiveDevice: false,
       batchSize: 1,
       batchInterval: 1,
       restrictIp: false,

@@ -50,6 +50,12 @@ export const errorMessages = {
   MAX_ATTEMPTS_REACHED: "已达到最大考试次数",
   EXAM_ALREADY_PASSED: "本场考试已通过",
   IDEMPOTENCY_CONFLICT: "操作标识符与已有请求冲突",
+  // ADR-030 D8 (#645): answer-lease semantics. LEASE_REVOKED is the
+  // old-holder/write-denied signal (save maps it to 200 + accepted:false per
+  // Q7-a in the per-entry slice); LEASE_CONFLICT is the generation/handoff
+  // conflict for the authorized takeover commands.
+  LEASE_REVOKED: "本次作答已在另一设备继续",
+  LEASE_CONFLICT: "换机操作与当前作答状态冲突",
   INCIDENT_VERSION_CONFLICT: "事件版本冲突，请刷新后重试",
   INCIDENT_ACTION_ALREADY_LINKED: "该操作已关联到其他事件",
   CSRF_ORIGIN_REJECTED: "请求来源不被允许",

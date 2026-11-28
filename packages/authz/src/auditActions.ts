@@ -41,6 +41,12 @@ export const AuditAction = {
 
   // ── Attempt admin / proctor operations ──
   AttemptForceSubmit: "attempt.forceSubmit",
+  // Authorized device takeover (ADR-030 D8, #645): applied handoff and
+  // security revoke are separate audit facts. Payload carries the operator
+  // basis, candidate, old/new generation, and handoff id — never a token or
+  // digest.
+  AttemptLeaseTakeover: "attempt.lease.takeover",
+  AttemptLeaseRevoke: "attempt.lease.revoke",
   AttemptExtendTime: "attempt.extendTime",
   AttemptTimeGrant: "attempt.timeGrant",
   AttemptMisconductFlagged: "attempt.misconductFlagged",

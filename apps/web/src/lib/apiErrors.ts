@@ -78,6 +78,8 @@ const ERROR_CODE_KEYS: Record<ErrorCode, keyof typeof zhCN.errors.codes> = {
   PASSWORD_RESET_INVALID: "passwordResetInvalid",
   AUTHZ_UNAVAILABLE: "authzUnavailable",
   RATE_LIMIT_UNAVAILABLE: "rateLimitUnavailable",
+  LEASE_REVOKED: "leaseRevoked",
+  LEASE_CONFLICT: "leaseConflict",
 };
 
 /**

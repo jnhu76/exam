@@ -2,6 +2,7 @@ import type {
   AnswerRecord,
   Attachment,
   AttemptGradingEntry,
+  AttemptLeaseHolderKind,
   AttemptStatus,
   ContentDocumentV1,
   ContentMode,
@@ -655,6 +656,17 @@ export const examAttempts = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    /**
+     * Answer-lease generation authority (ADR-030 D8, #645). ONE integer per
+     * attempt; 0 means "created before the lease layer" (deploy-time
+     * in-flight attempts are generation 0 by construction). It must live on
+     * the attempt row — not only on `attempt_leases` — because `revoke`
+     * advances the generation WITHOUT creating a lease or handoff, and the
+     * takeover CAS must be a single conditional UPDATE on this row.
+     * `attempt_leases.generation` records the generation a lease row was
+     * minted at; this column remains the authoritative current value.
+     */
+    leaseGeneration: integer("lease_generation").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -702,6 +714,10 @@ export const examAttempts = pgTable(
         OR
         (${table.currentInterruptionId} IS NOT NULL AND ${table.interruptedAt} IS NOT NULL)
       `,
+    ),
+    check(
+      "exam_attempts_lease_generation_check",
+      sql`${table.leaseGeneration} >= 0`,
     ),
     check(
       "exam_attempts_status_pointer_check",
@@ -2197,7 +2213,7 @@ export const attemptCommandReceipts = pgTable(
     ),
     check(
       "attempt_command_receipts_command_type_check",
-      sql`${table.commandType} IN ('force_submit', 'misconduct_mark')`,
+      sql`${table.commandType} IN ('force_submit', 'misconduct_mark', 'lease_takeover')`,
     ),
     check(
       "attempt_command_receipts_outcome_check",
@@ -2229,6 +2245,230 @@ export const attemptCommandReceipts = pgTable(
       columns: [table.organizationId, table.actorId],
       foreignColumns: [users.organizationId, users.id],
       name: "attempt_command_receipts_actor_fk",
+    }),
+  ],
+);
+
+/**
+ * Answer leases (ADR-030 D8, #645) — the post-auth session-holding factor
+ * for single-device answering.
+ *
+ * OWNERSHIP/PROTOCOL:
+ *   - `exam_attempts.lease_generation` is the CURRENT generation authority
+ *     (it survives `revoke` with no active lease); a lease row records the
+ *     generation it was minted at.
+ *   - At most ONE active lease per attempt: the partial unique index on
+ *     (organization_id, attempt_id) WHERE revoked_at IS NULL AND
+ *     superseded_at IS NULL. Replacement supersedes the old row in the same
+ *     transaction — the index is the DB arbiter.
+ *   - `token_digest` is the hex SHA-256 of a 256-bit one-time token; the raw
+ *     token exists only in the holder's HttpOnly + SameSite=Strict cookie (or
+ *     an explicit kiosk header). It is never stored, logged, or returned in a
+ *     response body/URL.
+ *   - The active lease lives as long as the attempt; `expires_at` is a wide
+ *     storage-hygiene bound — never a short TTL that could kick an answering
+ *     candidate out. The short-TTL object is `attempt_lease_handoffs`.
+ *   - Composite (organization_id, attempt_id) FK pins the org anchor.
+ */
+export const attemptLeases = pgTable(
+  "attempt_leases",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    attemptId: text("attempt_id").notNull(),
+    generation: integer("generation").notNull(),
+    holderKind: text("holder_kind").$type<AttemptLeaseHolderKind>().notNull(),
+    holderSessionId: text("holder_session_id").notNull(),
+    tokenDigest: text("token_digest").notNull(),
+    issuedAt: timestamp("issued_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
+    supersededAt: timestamp("superseded_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    // The at-most-one-active-lease invariant (partial unique).
+    uniqueIndex("attempt_leases_org_attempt_active_unique")
+      .on(table.organizationId, table.attemptId)
+      .where(sql`${table.revokedAt} IS NULL AND ${table.supersededAt} IS NULL`),
+    // One lease row per (attempt, generation): a retried mint cannot produce
+    // two rows claiming the same generation.
+    uniqueIndex("attempt_leases_org_attempt_generation_unique").on(
+      table.organizationId,
+      table.attemptId,
+      table.generation,
+    ),
+    // Composite-FK target (claims/handoffs stay org-anchored).
+    uniqueIndex("attempt_leases_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    index("attempt_leases_org_attempt_idx").on(
+      table.organizationId,
+      table.attemptId,
+    ),
+    check(
+      "attempt_leases_token_digest_check",
+      sql`char_length(${table.tokenDigest}) = 64`,
+    ),
+    check("attempt_leases_generation_check", sql`${table.generation} >= 0`),
+    check(
+      "attempt_leases_expiry_check",
+      sql`${table.expiresAt} >= ${table.issuedAt}`,
+    ),
+    check(
+      "attempt_leases_holder_kind_check",
+      sql`${table.holderKind} IN ('account_session', 'admission_session')`,
+    ),
+    check(
+      "attempt_leases_terminal_pair_check",
+      sql`NOT (${table.revokedAt} IS NOT NULL AND ${table.supersededAt} IS NOT NULL)`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.attemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "attempt_leases_org_attempt_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "attempt_leases_org_fk",
+    }),
+  ],
+);
+
+/**
+ * Operator-facing takeover requests (ADR-030 D8 step 1, #645).
+ *
+ * The new device calls takeover-request with its OWN authenticated session;
+ * the server returns a short-lived request id binding (attempt, target
+ * session). The operator console can display/transcribe that id, but the id
+ * is NOT a bearer credential: it cannot redeem a handoff, cannot be used as a
+ * lease, and confers no permission. The takeover command re-validates
+ * capability + ownership independently; the handoff it mints is bound to the
+ * SAME target session and is claimable only by that session.
+ */
+export const attemptLeaseTakeoverRequests = pgTable(
+  "attempt_lease_takeover_requests",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    attemptId: text("attempt_id").notNull(),
+    targetSessionId: text("target_session_id").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("attempt_lease_takeover_requests_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    index("attempt_lease_takeover_requests_org_attempt_idx").on(
+      table.organizationId,
+      table.attemptId,
+      table.createdAt,
+      table.id,
+    ),
+    check(
+      "attempt_lease_takeover_requests_expiry_check",
+      sql`${table.expiresAt} >= ${table.createdAt}`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.attemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "attempt_lease_takeover_requests_org_attempt_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "attempt_lease_takeover_requests_org_fk",
+    }),
+  ],
+);
+
+/**
+ * One-time lease handoffs (ADR-030 D8 step 2/3, #645).
+ *
+ * Created by the staff takeover transaction in the same commit that advances
+ * `exam_attempts.lease_generation`; binds org + attempt + NEW generation +
+ * operationId + the takeover request's target session. Short TTL (default
+ * 300 s, server clock). The new device's claim CAS-consumes it once
+ * (`consumed_at IS NULL AND expires_at > now`); a replay or a different
+ * session is refused without consuming. The handoff is never returned to the
+ * operator and never carries a token — the new lease token is minted at claim.
+ *
+ * `(organization_id, operation_id)` is unique: the same operationId cannot
+ * mint a second handoff; `(organization_id, attempt_id, generation)` is
+ * unique: one handoff per generation (the generation CAS already enforces at
+ * most one advance; this is the DB backstop).
+ */
+export const attemptLeaseHandoffs = pgTable(
+  "attempt_lease_handoffs",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    attemptId: text("attempt_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    generation: integer("generation").notNull(),
+    operationId: uuid("operation_id").notNull(),
+    targetSessionId: text("target_session_id").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("attempt_lease_handoffs_org_operation_unique").on(
+      table.organizationId,
+      table.operationId,
+    ),
+    uniqueIndex("attempt_lease_handoffs_org_attempt_generation_unique").on(
+      table.organizationId,
+      table.attemptId,
+      table.generation,
+    ),
+    index("attempt_lease_handoffs_org_attempt_request_idx").on(
+      table.organizationId,
+      table.attemptId,
+      table.requestId,
+    ),
+    check(
+      "attempt_lease_handoffs_generation_check",
+      sql`${table.generation} >= 0`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.attemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "attempt_lease_handoffs_org_attempt_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.requestId],
+      foreignColumns: [
+        attemptLeaseTakeoverRequests.organizationId,
+        attemptLeaseTakeoverRequests.id,
+      ],
+      name: "attempt_lease_handoffs_request_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "attempt_lease_handoffs_org_fk",
     }),
   ],
 );
@@ -2751,6 +2991,9 @@ export const schema = {
   teacherCourseAssignments,
   graderExamAssignments,
   attemptCommandReceipts,
+  attemptLeases,
+  attemptLeaseTakeoverRequests,
+  attemptLeaseHandoffs,
   examAnswerSaveReceipts,
   examAdmissions,
   examRosterEntries,

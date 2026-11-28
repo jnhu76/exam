@@ -32,6 +32,7 @@ import type {
 import {
   NotFoundError,
   ValidationError,
+  isTerminalAttemptStatus,
   InvalidStateTransitionError,
   ConflictError,
   PermissionDeniedError,
@@ -92,6 +93,11 @@ import {
   toCandidateAttemptResponse,
   buildCandidateTakeSnapshot,
 } from "./attempts.shared.js";
+import {
+  ATTEMPT_LEASE_COOKIE,
+  attemptLeaseCookieOptions,
+  createAttemptLeaseIssuance,
+} from "../lib/attemptLease.js";
 
 // Wire response schemas (Zod) — single source of truth for serialization +
 // OpenAPI. SaveAnswer is an accepted/rejected union.
@@ -731,6 +737,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // authority, same transaction as the attempt create).
       let attempt: ExamAttempt;
       let isNew: boolean;
+      let issuedLeaseToken: string | null = null;
       try {
         const started = await executeInTransaction(
           fastify.db,
@@ -761,6 +768,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               ctx,
             );
 
+            // ADR-030 D8: the lease service is built per transaction attempt
+            // (a rolled-back/retried transaction must never leak a token).
+            const lease = createAttemptLeaseIssuance({
+              tx,
+              ctx,
+              exam,
+              now,
+            });
             const result = await startOrRestoreAttempt(
               exams,
               enrollments,
@@ -783,12 +798,21 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                 },
               },
             );
-            return result;
+            // ADR-030 D8: ALL three branches mint (or keep) the holder lease
+            // inside the SAME transaction — the first protected request of a
+            // pre-lease in-flight attempt becomes the first holder. Denial of
+            // a mismatched presented token is each protected entry's own
+            // concern (W3-b); this slice only guarantees issuance.
+            if (!isTerminalAttemptStatus(result.attempt.status)) {
+              await lease.issueIfAbsent(result.attempt.id);
+            }
+            return { ...result, leaseToken: lease.takeToken() };
           },
           { isolationLevel: "read committed" },
         );
         attempt = started.attempt;
         isNew = started.isNew;
+        issuedLeaseToken = started.leaseToken;
       } catch (error) {
         // #324: the engine decides retake deferral UNDER the
         // enrollment lock (the same serialization boundary as the grading
@@ -804,6 +828,13 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw error;
       }
 
+      if (issuedLeaseToken !== null) {
+        reply.setCookie(
+          ATTEMPT_LEASE_COOKIE,
+          issuedLeaseToken,
+          attemptLeaseCookieOptions(),
+        );
+      }
       if (isNew) {
         return reply
           .code(201)
@@ -899,12 +930,16 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       }
       const ctx = getRequestContext(request);
       const candidateProfile = await getCandidateProfile(fastify, ctx);
+      // ADR-030 D8: the take endpoint is the candidate page's first protected
+      // request. A pre-lease in-flight attempt gets its first holder lease
+      // here (M-01: never lock a deploy-time candidate out).
+      const now = fastify.now();
 
       // Lazy deadline reconciliation. The take endpoint is the
       // primary entry point; run reconciliation inside a locked tx so an
       // expired attempt is frozen before the snapshot is built. This is a
       // command-style GET with side effects — Cache-Control: no-store below.
-      const attempt = (await executeInTransaction(fastify.db, async (tx) => {
+      const taken = (await executeInTransaction(fastify.db, async (tx) => {
         const { exams, enrollments, attempts } = createExamEngineRepos(
           {
             examRepo: createExamRepo(tx),
@@ -954,14 +989,26 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             ctx,
           ),
           cap,
-          fastify.now(),
+          now,
           resolution,
         );
         if (reconciled.candidateId !== candidateProfile.id) {
           throw new NotFoundError("Attempt not found");
         }
-        return reconciled;
-      })) as ExamAttempt;
+        const txExam = await exams.findById(reconciled.examId);
+        if (!txExam) throw new NotFoundError("Exam not found");
+        const lease = createAttemptLeaseIssuance({
+          tx,
+          ctx,
+          exam: txExam,
+          now,
+        });
+        if (!isTerminalAttemptStatus(reconciled.status)) {
+          await lease.issueIfAbsent(reconciled.id);
+        }
+        return { attempt: reconciled, leaseToken: lease.takeToken() };
+      })) as { attempt: ExamAttempt; leaseToken: string | null };
+      const attempt = taken.attempt;
 
       const examRepo = createExamRepo(fastify.db);
       const examRow = await examRepo.findById(ctx, attempt.examId);
@@ -993,6 +1040,13 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // Cache-Control: no-store — GET may trigger deadline reconciliation
       reply.header("Cache-Control", "no-store");
+      if (taken.leaseToken !== null) {
+        reply.setCookie(
+          ATTEMPT_LEASE_COOKIE,
+          taken.leaseToken,
+          attemptLeaseCookieOptions(),
+        );
+      }
 
       return CandidateTakeSnapshotSchema.parse(snapshot);
     },
@@ -1380,59 +1434,75 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // threaded through the entire restore transaction.
       const now = fastify.now();
 
-      const restoreResult = await executeInTransaction(
-        fastify.db,
-        async (tx) => {
-          const { exams, attempts, enrollments } = createExamEngineRepos(
-            {
-              examRepo: createExamRepo(tx),
-              attemptRepo: createAttemptRepo(tx),
-              enrollmentRepo: createEnrollmentRepo(tx),
-            },
-            ctx,
-          );
-          const gradingWorksetRepo = createGradingWorksetRepoAdapter(
-            createAttemptGradingEntryRepo(tx),
-            ctx,
-          );
+      const restored = await executeInTransaction(fastify.db, async (tx) => {
+        const { exams, attempts, enrollments } = createExamEngineRepos(
+          {
+            examRepo: createExamRepo(tx),
+            attemptRepo: createAttemptRepo(tx),
+            enrollmentRepo: createEnrollmentRepo(tx),
+          },
+          ctx,
+        );
+        const gradingWorksetRepo = createGradingWorksetRepoAdapter(
+          createAttemptGradingEntryRepo(tx),
+          ctx,
+        );
 
-          // Mint the EA capability via the canonical seam.
-          const cap = await lockEnrollmentAndAttempt(
-            enrollments,
-            attempts,
-            attemptId,
-          );
+        // Mint the EA capability via the canonical seam.
+        const cap = await lockEnrollmentAndAttempt(
+          enrollments,
+          attempts,
+          attemptId,
+        );
 
-          // Build interruption repos (R12: restore uses EA seam, these are
-          // the additional repos needed by restoreInterruptedAttempt).
-          const episodeRepo = createInterruptionEpisodeRepoAdapter(
-            createAttemptInterruptionRepo(tx),
-            ctx,
-          );
-          const eventRepo = createInterruptionEventRepoAdapter(
-            createAttemptInterruptionEventRepo(tx),
-            ctx,
-          );
-          const adjustmentRepo = createTimeAdjustmentRepoAdapter(
-            createAttemptTimeAdjustmentRepo(tx),
-            ctx,
-          );
+        // ADR-030 D8/M-01: a pre-lease in-flight attempt gets its first
+        // holder lease on the first protected request (here, restore).
+        const lockedAttempt = await attempts.findById(attemptId);
+        if (!lockedAttempt) throw new NotFoundError("Attempt not found");
+        const txExam = await exams.findById(lockedAttempt.examId);
+        if (!txExam) throw new NotFoundError("Exam not found");
+        const lease = createAttemptLeaseIssuance({
+          tx,
+          ctx,
+          exam: txExam,
+          now,
+        });
+        if (!isTerminalAttemptStatus(lockedAttempt.status)) {
+          await lease.issueIfAbsent(attemptId);
+        }
 
-          // Composed restore: handles policy evaluation, deadline
-          // reconciliation, time grant (bounded_grace), and lifecycle.
-          return restoreInterruptedAttempt(
-            exams,
-            attempts,
-            enrollments,
-            episodeRepo,
-            eventRepo,
-            adjustmentRepo,
-            gradingWorksetRepo,
-            cap,
-            now,
-          );
-        },
-      );
+        // Build interruption repos (R12: restore uses EA seam, these are
+        // the additional repos needed by restoreInterruptedAttempt).
+        const episodeRepo = createInterruptionEpisodeRepoAdapter(
+          createAttemptInterruptionRepo(tx),
+          ctx,
+        );
+        const eventRepo = createInterruptionEventRepoAdapter(
+          createAttemptInterruptionEventRepo(tx),
+          ctx,
+        );
+        const adjustmentRepo = createTimeAdjustmentRepoAdapter(
+          createAttemptTimeAdjustmentRepo(tx),
+          ctx,
+        );
+
+        // Composed restore: handles policy evaluation, deadline
+        // reconciliation, time grant (bounded_grace), and lifecycle.
+        const restoreResult = await restoreInterruptedAttempt(
+          exams,
+          attempts,
+          enrollments,
+          episodeRepo,
+          eventRepo,
+          adjustmentRepo,
+          gradingWorksetRepo,
+          cap,
+          now,
+          { compensation: "frozen" },
+        );
+        return { restoreResult, leaseToken: lease.takeToken() };
+      });
+      const restoreResult = restored.restoreResult;
 
       // Project the engine result onto the frozen candidate-facing contract.
       // The engine `lifecycle` union includes `terminal` (already-terminal
@@ -1445,6 +1515,13 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       )) as Exam | null;
       if (!exam) {
         throw new NotFoundError("Exam not found");
+      }
+      if (restored.leaseToken !== null) {
+        reply.setCookie(
+          ATTEMPT_LEASE_COOKIE,
+          restored.leaseToken,
+          attemptLeaseCookieOptions(),
+        );
       }
       return RestoreAttemptResponseSchema.parse({
         lifecycle: restoreResult.lifecycle,

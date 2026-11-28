@@ -374,7 +374,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 156 primary routes (134 protected + 22 non-protected)", () => {
+  it("the full composition reconciles to 159 primary routes (137 protected + 22 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -389,11 +389,11 @@ describe("whole-application authorization route regression lock", () => {
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
-    ).toBe(134);
+    ).toBe(137);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
       22,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(156);
+    expect(capturedRoutes.length, "total primary routes").toBe(159);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {

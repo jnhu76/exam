@@ -1,5 +1,9 @@
 import type { ExamAttempt, InterruptionTimePolicy } from "@exam/domain";
-import { NotFoundError, ValidationError } from "@exam/domain";
+import {
+  LeaseRevokedError,
+  NotFoundError,
+  ValidationError,
+} from "@exam/domain";
 import type {
   AttemptRepository,
   EnrollmentRepository,
@@ -16,7 +20,10 @@ import type {
 import type { LockedEnrollmentAttemptIdentity } from "./lockSeam.js";
 import { assertCapabilityFor } from "./lockSeam.js";
 import { ensureAttemptDeadlineReconciled } from "./deadlineReconciliation.js";
-import { evaluateInterruptionTimePolicy } from "./interruptionPolicy.js";
+import {
+  DEVICE_TAKEOVER_ZERO_GRANT_REASON,
+  evaluateInterruptionTimePolicy,
+} from "./interruptionPolicy.js";
 import type { EvaluateInterruptionPolicyInput } from "./interruptionPolicy.js";
 
 /**
@@ -230,6 +237,32 @@ export async function resolveActiveInterruptionOnTerminalization(
  * @param now - The single authoritative restore timestamp.
  * @returns The restore result with lifecycle outcome and compensation.
  */
+/**
+ * Restore command options (ADR-030 D8, #645).
+ *
+ * `compensation` selects the lifecycle compensation semantics:
+ *   - `frozen` (default, the existing two restore entry points): the frozen
+ *     interruption time policy decides (`strict`/`operator_incident` zero
+ *     grant, `bounded_grace` may mint an adjustment). Behavior is unchanged.
+ *   - `none`: the authorized-takeover zero-compensation restore. The
+ *     disrupted→in_progress transition writes a `restored` outcome with
+ *     `eligibleSeconds = 0`, `timeAdjustmentId = NULL`, and never writes
+ *     `deadlineAt` — device takeover must not create a compensation incentive
+ *     (ADR-013).
+ *
+ * `expectedGeneration` + `readCurrentGeneration` are the explicit generation
+ * guard: when provided, the current generation is read AFTER the Attempt row
+ * lock and BEFORE any state change/compensation, and a mismatch raises
+ * `LeaseRevokedError` (the old-holder path). The two legacy restore entry
+ * points do not present a generation yet (the per-entry lease slice adds
+ * that); the takeover transaction always supplies both.
+ */
+export interface RestoreInterruptionOptions {
+  compensation?: "frozen" | "none";
+  expectedGeneration?: number;
+  readCurrentGeneration?: () => Promise<number>;
+}
+
 export async function restoreInterruptedAttempt(
   examRepo: ExamRepository,
   attemptRepo: AttemptRepository,
@@ -240,6 +273,7 @@ export async function restoreInterruptedAttempt(
   gradingWorksetRepo: GradingWorksetRepository,
   capability: LockedEnrollmentAttemptIdentity,
   now: Date,
+  options: RestoreInterruptionOptions = {},
 ): Promise<RestoreInterruptionResult> {
   // #6: Assert capability affinity at the start.
   assertCapabilityFor(capability, enrollmentRepo, attemptRepo);
@@ -254,6 +288,21 @@ export async function restoreInterruptedAttempt(
   const exam = await examRepo.findByIdForUpdate(attempt.examId);
   if (!exam) {
     throw new NotFoundError("Exam not found");
+  }
+
+  // 2b. Answer-lease generation guard (ADR-030 D8): AFTER the canonical
+  // lock order is held and BEFORE any state change/compensation. A request
+  // that cannot present the current generation is the old holder; refusing
+  // here keeps the interrupted→in_progress write and any adjustment from
+  // being produced for a superseded session.
+  if (
+    options.expectedGeneration !== undefined &&
+    options.readCurrentGeneration !== undefined
+  ) {
+    const currentGeneration = await options.readCurrentGeneration();
+    if (currentGeneration !== options.expectedGeneration) {
+      throw new LeaseRevokedError();
+    }
   }
 
   // 3. If the attempt is already in_progress, reconstruct from latest outcome.
@@ -356,11 +405,13 @@ export async function restoreInterruptedAttempt(
   let eligibleSeconds = 0;
   let reasonCode = "";
 
-  // bounded_grace is the only policy whose restore path mints a durable time
-  // adjustment, so it is the only one that participates in idempotent
-  // adjustment reuse here (operator_incident adjustments are minted by the
-  // operator grant command, not by restore).
-  if (snapshot.policy === "bounded_grace") {
+  const compensation = options.compensation ?? "frozen";
+  if (compensation === "none") {
+    // Authorized takeover: explicit zero compensation. No policy evaluation,
+    // no adjustment row, no deadlineAt write — the restored outcome below
+    // records exactly that (eligibleSeconds = 0, adjustmentId = NULL).
+    reasonCode = DEVICE_TAKEOVER_ZERO_GRANT_REASON;
+  } else if (snapshot.policy === "bounded_grace") {
     // #8: Check idempotency before evaluating.
     const existingAdjustment =
       await adjustmentRepo.findBoundedByInterruption(interruptionId);

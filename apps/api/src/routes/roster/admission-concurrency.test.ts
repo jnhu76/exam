@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
@@ -136,6 +136,7 @@ async function seedRosterQueueExam(): Promise<string> {
       disableCopyPaste: false,
       requireQueue: true,
       requireRosterAdmission: true,
+      requireSingleActiveDevice: false,
       batchSize: 1,
       batchInterval: 1,
       restrictIp: false,
@@ -280,12 +281,14 @@ describe("N-02④ — concurrent redemption of one credential (two HTTP requests
     expect(sessions).toHaveLength(1);
     expect(sessions[0]!.revokedAt).toBeNull();
 
-    // W3 seam: leases are attempt-level objects and their storage does not
-    // exist in this slice — the "no lease at redemption" fact is structural.
-    const leaseTable = (await ctx.db.execute(
-      sql`select to_regclass('attempt_leases') as name`,
-    )) as unknown as Array<{ name: string | null }>;
-    expect(leaseTable[0]!.name).toBeNull();
+    // Leases are attempt-level objects: redemption (pre-attempt) must not
+    // mint one. W3 delivered the storage table; the fact is now asserted as
+    // zero rows instead of table absence.
+    const leases = await ctx.db
+      .select()
+      .from(schema.attemptLeases)
+      .where(eq(schema.attemptLeases.organizationId, ctx.org.id));
+    expect(leases).toHaveLength(0);
   });
 });
 

@@ -335,6 +335,7 @@ export async function startOrRestoreAttempt(
         options.gradingWorksetRepo,
         lockResult.capability,
         now,
+        { compensation: "frozen" },
       );
       return { attempt: result.attempt, isNew: false };
     }

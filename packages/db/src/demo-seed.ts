@@ -110,6 +110,7 @@ function makeDefaultControlFlags(): ControlFlags {
     disableCopyPaste: false,
     requireQueue: false,
     requireRosterAdmission: false,
+    requireSingleActiveDevice: false,
     batchSize: 1,
     batchInterval: 60,
     restrictIp: false,

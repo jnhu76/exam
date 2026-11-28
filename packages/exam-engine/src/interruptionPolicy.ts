@@ -13,6 +13,12 @@ export const STRICT_ZERO_GRANT_REASON = "strict_zero_grant";
 export const OPERATOR_INCIDENT_ZERO_GRANT_REASON =
   "operator_incident_candidate_restore_zero_grant";
 export const BOUNDED_GRACE_REASON = "bounded_grace_auto";
+/**
+ * Authorized device takeover zero compensation (ADR-030 D8): the
+ * disrupted→in_progress restore performed by the takeover transaction grants
+ * nothing (eligibleSeconds = 0, no adjustment, deadlineAt unchanged).
+ */
+export const DEVICE_TAKEOVER_ZERO_GRANT_REASON = "device_takeover_zero_grant";
 
 /** Input shape for the pure policy evaluator snapshot resolver. */
 export interface ResolveAttemptTimingPolicySnapshotInput {

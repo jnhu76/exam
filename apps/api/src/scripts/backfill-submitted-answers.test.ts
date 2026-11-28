@@ -81,6 +81,7 @@ async function seedAttempt(db: Database, orgId: string, input: SeedInput) {
       disableCopyPaste: false,
       requireQueue: false,
       requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 1,
       batchInterval: 1,
       restrictIp: false,

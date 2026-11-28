@@ -267,6 +267,9 @@ const zhCN = {
       passwordResetInvalid: "重置链接无效或已过期",
       authzUnavailable: "授权服务暂不可用，请稍后重试",
       rateLimitUnavailable: "限流服务暂不可用，请稍后重试",
+      // ADR-030 D8 (#645): answer-lease semantics.
+      leaseRevoked: "本次作答已在另一设备继续",
+      leaseConflict: "换机操作与当前作答状态冲突",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -1267,6 +1270,8 @@ const zhCN = {
         "attempt.extendTime": "延时",
         "attempt.timeGrant": "授予考试时间",
         "attempt.exported": "导出答卷",
+        "attempt.lease.takeover": "授权换机",
+        "attempt.lease.revoke": "撤销作答授权",
         "grading.score_entered": "评分录入",
         "grading.finalized": "评分完成",
         "candidate.create": "创建考生",

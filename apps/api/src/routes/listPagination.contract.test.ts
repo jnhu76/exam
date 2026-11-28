@@ -155,6 +155,7 @@ describe("#785 admin list pagination / search / status contracts (B01–B10)", (
         disableCopyPaste: false,
         requireQueue: false,
         requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

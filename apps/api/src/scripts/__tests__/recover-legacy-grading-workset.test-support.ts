@@ -188,6 +188,7 @@ export async function seedLegacyResidue(
         disableCopyPaste: false,
         requireQueue: false,
         requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 1,
         batchInterval: 1,
         restrictIp: false,

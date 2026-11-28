@@ -312,6 +312,43 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       migrationStage: 7,
     },
     {
+      // ADR-030 D8 (#645): the NEW device asks for a short-lived,
+      // non-bearer request id binding (attempt, its own session). Own-attempt
+      // ownership only — no staff permission and no capability beyond the
+      // existing candidate runtime gate.
+      method: "POST",
+      path: "/attempts/:attemptId/lease/takeover-request",
+      legacyGate: "Candidate",
+      permission: Permission.AttemptStart,
+      scope: Scope.OwnAttempt,
+      resolver: "attempt",
+      runtimeAuthz: {
+        kind: "own_attempt",
+        resourceIdKey: "attemptId",
+      },
+      sensitive: false,
+      proctorAccess: "not_applicable",
+      migrationStage: 7,
+    },
+    {
+      // ADR-030 D8 step 3 (#645): the new device CAS-consumes its one-time
+      // handoff and receives the new lease (cookie-only). Own-attempt
+      // ownership; the handoff's session binding is the additional proof.
+      method: "POST",
+      path: "/attempts/:attemptId/lease/claim",
+      legacyGate: "Candidate",
+      permission: Permission.AttemptStart,
+      scope: Scope.OwnAttempt,
+      resolver: "attempt",
+      runtimeAuthz: {
+        kind: "own_attempt",
+        resourceIdKey: "attemptId",
+      },
+      sensitive: false,
+      proctorAccess: "not_applicable",
+      migrationStage: 7,
+    },
+    {
       method: "POST",
       path: "/attempts/:attemptId/restore",
       legacyGate: "Candidate",
@@ -516,6 +553,23 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       scope: Scope.Attempt,
       resolver: "attempt",
       auditAction: "attempt.forceSubmit",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 7,
+    },
+    {
+      // ADR-030 D8 (#645): authorized device takeover — `mode: handoff`
+      // advances the generation and mints a one-time handoff; `mode: revoke`
+      // advances it and revokes the current lease. Both write their own audit
+      // action, so the registry deliberately omits a single auditAction.
+      // Admin-only + attempt scope (scoped Admin; Q12/C3): Proctor never
+      // receives the permission.
+      method: "POST",
+      path: "/attempts/:attemptId/lease/takeover",
+      legacyGate: "Admin",
+      permission: Permission.AttemptDeviceTakeover,
+      scope: Scope.Attempt,
+      resolver: "attempt",
       sensitive: true,
       proctorAccess: "admin_only",
       migrationStage: 7,

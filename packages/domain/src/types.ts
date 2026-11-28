@@ -270,6 +270,21 @@ export interface ControlFlags {
    * attachment rules). Draft-editable; frozen with controlFlags at publish.
    */
   requireRosterAdmission: boolean;
+  /**
+   * Single-device answering for THIS exam (ADR-030 D8, #645). The explicit
+   * carrier of the answer-lease policy: when true, the exam's attempts are
+   * bound to one held lease per generation and device changes require the
+   * authorized takeover protocol. Draft-editable; frozen with controlFlags
+   * at publish. `requireRosterAdmission` independently entails the same
+   * constraint (roster admission is a single-device admission mechanism) —
+   * `requiresSingleDeviceAnswering` in @exam/exam-engine is the ONE derived
+   * predicate both flags feed, never a second policy source.
+   *
+   * Publish rejects this flag on a paper with question-level attachments
+   * (Q4-d) and requires the deployment ceiling to admit
+   * `attempt.single_device`.
+   */
+  requireSingleActiveDevice: boolean;
   batchSize: number;
   batchInterval: number;
   restrictIp: boolean;
@@ -975,7 +990,10 @@ export interface GraderExamAssignmentResult {
  * domain-level canonical literal union; the contract layer mirrors it as
  * `AttemptCommandTypeSchema` (single source of truth is this union).
  */
-export type AttemptCommandType = "force_submit" | "misconduct_mark";
+export type AttemptCommandType =
+  | "force_submit"
+  | "misconduct_mark"
+  | "lease_takeover";
 
 /**
  * Canonical `force_submit` request payload stored in a receipt's
@@ -997,10 +1015,31 @@ export interface MisconductMarkRequestPayload {
   notes: string;
 }
 
+/** Takeover mode: `handoff` mints a one-time handoff; `revoke` only revokes. */
+export type AttemptLeaseTakeoverMode = "handoff" | "revoke";
+
+/**
+ * Canonical `lease_takeover` request payload stored in a receipt's
+ * `request_payload` jsonb (ADR-030 D8). It is the command identity for
+ * operationId replay/conflict: the same operationId with a different mode,
+ * request id, expected generation, or operator basis is a conflict, not a
+ * replay. `requestId` is the operator-facing NON-bearer identifier; no token
+ * or digest is ever part of this payload.
+ */
+export interface LeaseTakeoverRequestPayload {
+  commandType: "lease_takeover";
+  attemptId: string;
+  mode: AttemptLeaseTakeoverMode;
+  expectedGeneration: number;
+  requestId: string | null;
+  basis: string;
+}
+
 /** Union of the canonical per-command request payloads. */
 export type AttemptCommandRequestPayload =
   | ForceSubmitRequestPayload
-  | MisconductMarkRequestPayload;
+  | MisconductMarkRequestPayload
+  | LeaseTakeoverRequestPayload;
 
 /**
  * Canonical `force_submit` result payload stored in a receipt's
@@ -1048,10 +1087,31 @@ export interface MisconductMarkResultPayload {
   appliedAt: string;
 }
 
+/**
+ * Canonical `lease_takeover` result payload stored in a receipt's
+ * `result_payload` jsonb (ADR-030 D8). The immutable committed fact:
+ * generations observed/advanced, the handoff identity (null for `revoke`),
+ * and the terminal/conflict disposition. No token or digest is ever stored
+ * here.
+ */
+export interface LeaseTakeoverResultPayload {
+  commandType: "lease_takeover";
+  attemptId: string;
+  mode: AttemptLeaseTakeoverMode;
+  previousGeneration: number;
+  generation: number;
+  handoffId: string | null;
+  handoffExpiresAt: string | null;
+  terminal: boolean;
+  conflict: "generation_mismatch" | null;
+  appliedAt: string;
+}
+
 /** Union of the canonical per-command result payloads. */
 export type AttemptCommandResultPayload =
   | ForceSubmitResultPayload
-  | MisconductMarkResultPayload;
+  | MisconductMarkResultPayload
+  | LeaseTakeoverResultPayload;
 
 /**
  * Per-command canonical INPUT shapes. `canonicalizeAttemptCommandRequest`
@@ -1063,6 +1123,13 @@ export type AttemptCommandResultPayload =
 export interface AttemptCommandInputByType {
   force_submit: { reason: string };
   misconduct_mark: { severity: "warning" | "serious"; notes: string };
+  lease_takeover: {
+    attemptId: string;
+    mode: AttemptLeaseTakeoverMode;
+    expectedGeneration: number;
+    requestId: string | null;
+    basis: string;
+  };
 }
 
 /**
@@ -1073,4 +1140,5 @@ export interface AttemptCommandInputByType {
 export interface AttemptCommandPayloadByType {
   force_submit: ForceSubmitRequestPayload;
   misconduct_mark: MisconductMarkRequestPayload;
+  lease_takeover: LeaseTakeoverRequestPayload;
 }

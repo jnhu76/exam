@@ -72,6 +72,11 @@ const ControlFlagsSchema = z.object({
   // publish/enable validations reject attachment-bearing frozen snapshots
   // (Q4-d). Default false: ordinary account exams are unaffected.
   requireRosterAdmission: z.boolean().default(false),
+  // ADR-030 D8 (#645): single-device answering for this exam. Draft-editable;
+  // frozen with controlFlags at publish. Publish rejects it on attachment-
+  // bearing papers (Q4-d) and requires the deployment ceiling to admit
+  // `attempt.single_device`.
+  requireSingleActiveDevice: z.boolean().default(false),
   batchSize: z.number().int().min(1).default(10),
   batchInterval: z.number().int().min(1).default(3),
   restrictIp: z.boolean().default(false),

@@ -15377,6 +15377,10 @@
                                 "type": "boolean",
                                 "default": false
                               },
+                              "requireSingleActiveDevice": {
+                                "type": "boolean",
+                                "default": false
+                              },
                               "batchSize": {
                                 "type": "integer",
                                 "minimum": 1,
@@ -15880,6 +15884,10 @@
                           "type": "boolean",
                           "default": false
                         },
+                        "requireSingleActiveDevice": {
+                          "type": "boolean",
+                          "default": false
+                        },
                         "batchSize": {
                           "type": "integer",
                           "minimum": 1,
@@ -16259,6 +16267,10 @@
                           "type": "boolean",
                           "default": false
                         },
+                        "requireSingleActiveDevice": {
+                          "type": "boolean",
+                          "default": false
+                        },
                         "batchSize": {
                           "type": "integer",
                           "minimum": 1,
@@ -16627,6 +16639,10 @@
                         "type": "boolean",
                         "default": false
                       },
+                      "requireSingleActiveDevice": {
+                        "type": "boolean",
+                        "default": false
+                      },
                       "batchSize": {
                         "type": "integer",
                         "minimum": 1,
@@ -16824,6 +16840,10 @@
                           "default": false
                         },
                         "requireRosterAdmission": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "requireSingleActiveDevice": {
                           "type": "boolean",
                           "default": false
                         },
@@ -17331,6 +17351,10 @@
                           "type": "boolean",
                           "default": false
                         },
+                        "requireSingleActiveDevice": {
+                          "type": "boolean",
+                          "default": false
+                        },
                         "batchSize": {
                           "type": "integer",
                           "minimum": 1,
@@ -17687,6 +17711,10 @@
                           "default": false
                         },
                         "requireRosterAdmission": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "requireSingleActiveDevice": {
                           "type": "boolean",
                           "default": false
                         },
@@ -18066,6 +18094,10 @@
                           "default": false
                         },
                         "requireRosterAdmission": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "requireSingleActiveDevice": {
                           "type": "boolean",
                           "default": false
                         },
@@ -18471,6 +18503,10 @@
                           "type": "boolean",
                           "default": false
                         },
+                        "requireSingleActiveDevice": {
+                          "type": "boolean",
+                          "default": false
+                        },
                         "batchSize": {
                           "type": "integer",
                           "minimum": 1,
@@ -18867,6 +18903,10 @@
                           "type": "boolean",
                           "default": false
                         },
+                        "requireSingleActiveDevice": {
+                          "type": "boolean",
+                          "default": false
+                        },
                         "batchSize": {
                           "type": "integer",
                           "minimum": 1,
@@ -19243,6 +19283,10 @@
                           "default": false
                         },
                         "requireRosterAdmission": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "requireSingleActiveDevice": {
                           "type": "boolean",
                           "default": false
                         },
@@ -32001,7 +32045,11 @@
                         },
                         "commandType": {
                           "type": "string",
-                          "enum": ["force_submit", "misconduct_mark"]
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
                         },
                         "disposition": {
                           "type": "string",
@@ -32116,6 +32164,67 @@
                                 "appliedAt"
                               ],
                               "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
                             }
                           ]
                         },
@@ -32143,7 +32252,11 @@
                         },
                         "commandType": {
                           "type": "string",
-                          "enum": ["force_submit", "misconduct_mark"]
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
                         },
                         "disposition": {
                           "type": "string",
@@ -32258,6 +32371,67 @@
                                 "appliedAt"
                               ],
                               "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
                             }
                           ]
                         },
@@ -32285,7 +32459,11 @@
                         },
                         "commandType": {
                           "type": "string",
-                          "enum": ["force_submit", "misconduct_mark"]
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
                         },
                         "disposition": {
                           "type": "string",
@@ -32397,6 +32575,67 @@
                               "required": [
                                 "commandType",
                                 "misconduct",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
                                 "appliedAt"
                               ],
                               "additionalProperties": false
@@ -32660,7 +32899,11 @@
                         },
                         "commandType": {
                           "type": "string",
-                          "enum": ["force_submit", "misconduct_mark"]
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
                         },
                         "disposition": {
                           "type": "string",
@@ -32775,6 +33018,67 @@
                                 "appliedAt"
                               ],
                               "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
                             }
                           ]
                         },
@@ -32802,7 +33106,11 @@
                         },
                         "commandType": {
                           "type": "string",
-                          "enum": ["force_submit", "misconduct_mark"]
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
                         },
                         "disposition": {
                           "type": "string",
@@ -32917,6 +33225,67 @@
                                 "appliedAt"
                               ],
                               "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
                             }
                           ]
                         },
@@ -32944,7 +33313,11 @@
                         },
                         "commandType": {
                           "type": "string",
-                          "enum": ["force_submit", "misconduct_mark"]
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
                         },
                         "disposition": {
                           "type": "string",
@@ -33056,6 +33429,67 @@
                               "required": [
                                 "commandType",
                                 "misconduct",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
                                 "appliedAt"
                               ],
                               "additionalProperties": false
@@ -34610,6 +35044,1330 @@
             }
           },
           "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/attempts/{attemptId}/lease/takeover-request": {
+      "post": {
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "attemptId",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-role": ["Candidate"],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "attemptId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": ["attemptId", "requestId", "expiresAt"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized — missing or invalid authentication cookie",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode)."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden — insufficient role or capability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode)."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/attempts/{attemptId}/lease/takeover": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": ["handoff", "revoke"]
+                  },
+                  "expectedGeneration": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "nullable": true
+                  },
+                  "basis": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "operationId",
+                  "mode",
+                  "expectedGeneration",
+                  "basis"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "attemptId",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-role": ["Admin"],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "commandType": {
+                          "type": "string",
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
+                        },
+                        "disposition": {
+                          "type": "string",
+                          "enum": ["applied"]
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": ["applied"]
+                        },
+                        "resultPayload": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["force_submit"]
+                                },
+                                "beforeStatus": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_started",
+                                    "queued",
+                                    "in_progress",
+                                    "disrupted",
+                                    "submitted",
+                                    "graded",
+                                    "voided"
+                                  ]
+                                },
+                                "afterStatus": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_started",
+                                    "queued",
+                                    "in_progress",
+                                    "disrupted",
+                                    "submitted",
+                                    "graded",
+                                    "voided"
+                                  ]
+                                },
+                                "submittedAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "gradedAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "beforeStatus",
+                                "afterStatus",
+                                "submittedAt",
+                                "gradedAt",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["misconduct_mark"]
+                                },
+                                "misconduct": {
+                                  "type": "object",
+                                  "properties": {
+                                    "flaggedAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "flaggedBy": {
+                                      "type": "string"
+                                    },
+                                    "notes": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 1000
+                                    },
+                                    "severity": {
+                                      "type": "string",
+                                      "enum": ["warning", "serious"]
+                                    }
+                                  },
+                                  "required": [
+                                    "flaggedAt",
+                                    "flaggedBy",
+                                    "notes",
+                                    "severity"
+                                  ],
+                                  "additionalProperties": false,
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "misconduct",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "operationId",
+                        "commandType",
+                        "disposition",
+                        "outcome",
+                        "resultPayload",
+                        "createdAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "commandType": {
+                          "type": "string",
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
+                        },
+                        "disposition": {
+                          "type": "string",
+                          "enum": ["no_change"]
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": ["no_change"]
+                        },
+                        "resultPayload": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["force_submit"]
+                                },
+                                "beforeStatus": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_started",
+                                    "queued",
+                                    "in_progress",
+                                    "disrupted",
+                                    "submitted",
+                                    "graded",
+                                    "voided"
+                                  ]
+                                },
+                                "afterStatus": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_started",
+                                    "queued",
+                                    "in_progress",
+                                    "disrupted",
+                                    "submitted",
+                                    "graded",
+                                    "voided"
+                                  ]
+                                },
+                                "submittedAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "gradedAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "beforeStatus",
+                                "afterStatus",
+                                "submittedAt",
+                                "gradedAt",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["misconduct_mark"]
+                                },
+                                "misconduct": {
+                                  "type": "object",
+                                  "properties": {
+                                    "flaggedAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "flaggedBy": {
+                                      "type": "string"
+                                    },
+                                    "notes": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 1000
+                                    },
+                                    "severity": {
+                                      "type": "string",
+                                      "enum": ["warning", "serious"]
+                                    }
+                                  },
+                                  "required": [
+                                    "flaggedAt",
+                                    "flaggedBy",
+                                    "notes",
+                                    "severity"
+                                  ],
+                                  "additionalProperties": false,
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "misconduct",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "operationId",
+                        "commandType",
+                        "disposition",
+                        "outcome",
+                        "resultPayload",
+                        "createdAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "commandType": {
+                          "type": "string",
+                          "enum": [
+                            "force_submit",
+                            "misconduct_mark",
+                            "lease_takeover"
+                          ]
+                        },
+                        "disposition": {
+                          "type": "string",
+                          "enum": ["idempotent_replay"]
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": ["applied", "no_change"]
+                        },
+                        "resultPayload": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["force_submit"]
+                                },
+                                "beforeStatus": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_started",
+                                    "queued",
+                                    "in_progress",
+                                    "disrupted",
+                                    "submitted",
+                                    "graded",
+                                    "voided"
+                                  ]
+                                },
+                                "afterStatus": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_started",
+                                    "queued",
+                                    "in_progress",
+                                    "disrupted",
+                                    "submitted",
+                                    "graded",
+                                    "voided"
+                                  ]
+                                },
+                                "submittedAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "gradedAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "beforeStatus",
+                                "afterStatus",
+                                "submittedAt",
+                                "gradedAt",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["misconduct_mark"]
+                                },
+                                "misconduct": {
+                                  "type": "object",
+                                  "properties": {
+                                    "flaggedAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "flaggedBy": {
+                                      "type": "string"
+                                    },
+                                    "notes": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 1000
+                                    },
+                                    "severity": {
+                                      "type": "string",
+                                      "enum": ["warning", "serious"]
+                                    }
+                                  },
+                                  "required": [
+                                    "flaggedAt",
+                                    "flaggedBy",
+                                    "notes",
+                                    "severity"
+                                  ],
+                                  "additionalProperties": false,
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "misconduct",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "commandType": {
+                                  "type": "string",
+                                  "enum": ["lease_takeover"]
+                                },
+                                "attemptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "mode": {
+                                  "type": "string",
+                                  "enum": ["handoff", "revoke"]
+                                },
+                                "previousGeneration": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "handoffId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "nullable": true
+                                },
+                                "handoffExpiresAt": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "nullable": true
+                                },
+                                "terminal": {
+                                  "type": "boolean"
+                                },
+                                "conflict": {
+                                  "type": "string",
+                                  "enum": ["generation_mismatch"],
+                                  "nullable": true
+                                },
+                                "appliedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              },
+                              "required": [
+                                "commandType",
+                                "attemptId",
+                                "mode",
+                                "previousGeneration",
+                                "generation",
+                                "handoffId",
+                                "handoffExpiresAt",
+                                "terminal",
+                                "conflict",
+                                "appliedAt"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "operationId",
+                        "commandType",
+                        "disposition",
+                        "outcome",
+                        "resultPayload",
+                        "createdAt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized — missing or invalid authentication cookie",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode)."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/attempts/{attemptId}/lease/claim": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": ["requestId"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "attemptId",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-role": ["Candidate"],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "claimed": {
+                      "type": "boolean",
+                      "enum": [true]
+                    },
+                    "attemptId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "generation": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": ["claimed", "attemptId", "generation"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized — missing or invalid authentication cookie",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode)."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden — insufficient role or capability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode)."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
             "description": "Default Response",
             "content": {
               "application/json": {

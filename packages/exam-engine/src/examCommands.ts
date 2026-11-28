@@ -368,6 +368,29 @@ export async function publishExam(
       );
     }
   }
+  // ADR-030 D8 (#645): `requireSingleActiveDevice` is the explicit
+  // single-device policy carrier. Freezing it commits the deployment to the
+  // `attempt.single_device` capability for this exam's whole lifecycle, and
+  // Q4-d limits the first round to attachment-free papers — judged on the
+  // ACTUAL material being frozen (the rows re-read inside this transaction),
+  // naming every offending question. Ordinary account exams that leave the
+  // flag false keep the current attachment rules untouched.
+  if (exam.controlFlags.requireSingleActiveDevice) {
+    requiredCapabilities.add("attempt.single_device");
+    const withAttachments = questions.filter(
+      (question) => question.attachments.length > 0,
+    );
+    if (withAttachments.length > 0) {
+      const offendingQuestionIds = withAttachments.map(
+        (question) => question.id,
+      );
+      // Q4-d: the rejection names every offending question on the wire.
+      throw new ValidationError(
+        `single-device answering requires an attachment-free paper; questions with attachments: ${offendingQuestionIds.join(", ")}`,
+        { questions: offendingQuestionIds },
+      );
+    }
+  }
   const unadmitted = SUPPORTED_PRODUCT_CAPABILITIES.filter(
     (capability) =>
       requiredCapabilities.has(capability) && !deployment.allows(capability),

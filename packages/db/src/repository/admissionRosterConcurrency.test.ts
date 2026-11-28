@@ -106,6 +106,7 @@ beforeAll(async () => {
       disableCopyPaste: false,
       requireQueue: false,
       requireRosterAdmission: true,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

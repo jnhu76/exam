@@ -427,6 +427,7 @@ describe("EXAM-668 — shared candidate deadline reader lock relations", () => {
             disableCopyPaste: false,
             requireQueue: false,
             requireRosterAdmission: false,
+            requireSingleActiveDevice: false,
             batchSize: 10,
             batchInterval: 3,
             restrictIp: false,

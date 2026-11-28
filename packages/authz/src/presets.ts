@@ -101,6 +101,9 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   Permission.AttemptMisconductMark,
   Permission.AttemptTimeGrant,
   Permission.AttemptForceSubmit,
+  // Authorized device takeover (ADR-030 D8, #645) — Admin-only, scoped to
+  // the target attempt's organization+exam by the route resolver.
+  Permission.AttemptDeviceTakeover,
   Permission.AttemptExport,
   // Grading — compat superset (preserve current Admin grading access)
   Permission.GradingQueueView,
@@ -290,6 +293,7 @@ export const ROLE_PRESETS: Record<RoleKey, RolePreset> = {
     sensitivePermissions: [
       Permission.UserRoleAssign,
       Permission.AttemptForceSubmit,
+      Permission.AttemptDeviceTakeover,
       Permission.AttemptTimeGrant,
       Permission.AttemptMisconductMark,
       Permission.IncidentResolve,

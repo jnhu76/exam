@@ -291,7 +291,7 @@ describe("registry/runtime conformance", () => {
     const ownAttemptEntries = runtimeAuthzRegistryEntries.filter(
       (e) => e.runtimeAuthz?.kind === "own_attempt",
     );
-    expect(ownAttemptEntries).toHaveLength(6);
+    expect(ownAttemptEntries).toHaveLength(8);
     for (const entry of ownAttemptEntries) {
       const strategy = entry.runtimeAuthz! as Extract<
         CandidateRuntimeAuthzStrategy,
