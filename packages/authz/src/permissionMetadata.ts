@@ -82,6 +82,16 @@ export const PERMISSION_METADATA = {
   [Permission.CandidateFieldCreate]: { category: PermissionCategory.Candidate },
   [Permission.CandidateFieldUpdate]: { category: PermissionCategory.Candidate },
   [Permission.CandidateFieldDelete]: { category: PermissionCategory.Candidate },
+  // Candidate binding (ADR-030 D2/D3, #645) — candidate-identity domain.
+  [Permission.CandidateBindingBind]: {
+    category: PermissionCategory.Candidate,
+  },
+  [Permission.CandidateBindingUnbind]: {
+    category: PermissionCategory.Candidate,
+  },
+  [Permission.CandidateBindingRebind]: {
+    category: PermissionCategory.Candidate,
+  },
 
   // §4.3 Course / Question
   [Permission.CourseView]: { category: PermissionCategory.Course },
@@ -107,6 +117,17 @@ export const PERMISSION_METADATA = {
   [Permission.ExamExtend]: { category: PermissionCategory.Exam },
   [Permission.ExamResultPublish]: { category: PermissionCategory.Exam },
   [Permission.ExamEnrollmentManage]: { category: PermissionCategory.Exam },
+  // Roster admission commands (ADR-030 D3, #645) — exam-scoped staff surface.
+  [Permission.ExamRosterManage]: { category: PermissionCategory.Exam },
+  [Permission.ExamAdmissionCredentialIssue]: {
+    category: PermissionCategory.Exam,
+  },
+  [Permission.ExamAdmissionCredentialRevoke]: {
+    category: PermissionCategory.Exam,
+  },
+  [Permission.ExamAdmissionSessionRevoke]: {
+    category: PermissionCategory.Exam,
+  },
 
   // §4.5 Candidate Runtime
   [Permission.ExamTake]: { category: PermissionCategory.AttemptRuntime },

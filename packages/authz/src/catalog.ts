@@ -47,6 +47,14 @@ export const Permission = {
   CandidateFieldCreate: "candidate_field.create",
   CandidateFieldUpdate: "candidate_field.update",
   CandidateFieldDelete: "candidate_field.delete",
+  // Candidate binding commands (ADR-030 D2/D3, #645): staff-verified account
+  // association for candidate profiles. First round is Admin-only. Bind and
+  // claim share CandidateBindingBind (a successful claim IS a bind event,
+  // audited under its own action); unbind (Q5.1 ruling) and rebind
+  // (privileged correction) are separate grants.
+  CandidateBindingBind: "candidate.binding.bind",
+  CandidateBindingUnbind: "candidate.binding.unbind",
+  CandidateBindingRebind: "candidate.binding.rebind",
 
   // §4.3 Course / Question
   CourseView: "course.view",
@@ -72,6 +80,16 @@ export const Permission = {
   ExamExtend: "exam.extend",
   ExamResultPublish: "exam.result.publish",
   ExamEnrollmentManage: "exam.enrollment.manage",
+  // Roster admission commands (ADR-030 D3, #645): first round is Admin-only
+  // (Teacher's ExamEnrollmentManage still covers only account-profile
+  // enrollment). Roster register/update/revoke share ExamRosterManage;
+  // credential issue/revoke and session revoke are separate grants. The
+  // session REISSUE command (recovery-request/claim) is the W3
+  // device-takeover surface and is NOT granted here yet.
+  ExamRosterManage: "exam.roster.manage",
+  ExamAdmissionCredentialIssue: "exam.admission.credential.issue",
+  ExamAdmissionCredentialRevoke: "exam.admission.credential.revoke",
+  ExamAdmissionSessionRevoke: "exam.admission.session.revoke",
 
   // §4.5 Candidate Runtime
   ExamTake: "exam.take",

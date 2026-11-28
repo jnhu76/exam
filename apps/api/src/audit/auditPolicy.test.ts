@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { AuditAction, type AuditActionKey } from "@exam/authz";
-import { validateAuditPayload } from "./auditPolicy.js";
+import {
+  AUDIT_ACTION_DEFINITIONS,
+  validateAuditPayload,
+} from "./auditPolicy.js";
 
 const INCIDENT_ID = "incident-1";
 const EXAM_ID = "exam-1";
@@ -318,5 +321,127 @@ describe("auditPolicy — Proctor-to-Exam assignment payloads (ADR-015 §14)", (
         reasonCode: "x".repeat(101),
       }),
     ).toThrow();
+  });
+});
+
+describe("auditPolicy — roster admission & candidate binding payloads (ADR-030 D3/D4, #645)", () => {
+  const EXAM = "exam-s4b";
+  const ENTRY = "roster-entry-1";
+  const PROFILE = "profile-1";
+  const USER_A = "user-a";
+  const USER_B = "user-b";
+
+  it("roster lifecycle payloads carry the exam/entry anchors; update pins before/after keys", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionRosterRegister, {
+        examId: EXAM,
+        rosterEntryId: ENTRY,
+        registrationKey: "s-001",
+      }),
+    ).toMatchObject({ registrationKey: "s-001" });
+
+    expect(
+      validateAuditPayload(AuditAction.AdmissionRosterUpdate, {
+        examId: EXAM,
+        rosterEntryId: ENTRY,
+        previousRegistrationKey: "s-001",
+        registrationKey: "s-002",
+      }),
+    ).toMatchObject({ previousRegistrationKey: "s-001" });
+
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionRosterUpdate, {
+        examId: EXAM,
+        rosterEntryId: ENTRY,
+        registrationKey: "s-002",
+      }),
+    ).toThrow(); // missing before-pointer — strict object
+  });
+
+  it("credential issue NEVER accepts a token or digest field", () => {
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM,
+        rosterEntryId: ENTRY,
+        credentialId: "cred-1",
+        operationId: "op-1",
+        newlyIssued: true,
+        token: "secret",
+      }),
+    ).toThrow(); // strict object: no token can ever enter the audit row
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM,
+        rosterEntryId: ENTRY,
+        credentialId: "cred-1",
+        operationId: "op-1",
+        newlyIssued: true,
+        tokenDigest: "0".repeat(64),
+      }),
+    ).toThrow();
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM,
+        rosterEntryId: ENTRY,
+        credentialId: "cred-1",
+        operationId: "op-1",
+        newlyIssued: false,
+      }),
+    ).toMatchObject({ newlyIssued: false });
+  });
+
+  it("binding events require the basis; rebind requires the reviewer; unbind pins the removed account", () => {
+    const base = { candidateProfileId: PROFILE, userId: USER_B };
+    expect(() =>
+      validateAuditPayload(AuditAction.CandidateBindingBind, base),
+    ).toThrow(); // basis is required (operator's 依据)
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingBind, {
+        ...base,
+        basis: "现场核验身份证明",
+      }),
+    ).toMatchObject({ basis: "现场核验身份证明" });
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingClaim, {
+        ...base,
+        basis: "核验后认领名册档案",
+      }),
+    ).toMatchObject({ userId: USER_B });
+
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingUnbind, {
+        candidateProfileId: PROFILE,
+        previousUserId: USER_A,
+        basis: "账号归属更正",
+      }),
+    ).toMatchObject({ previousUserId: USER_A });
+
+    const rebind = {
+      candidateProfileId: PROFILE,
+      previousUserId: USER_A,
+      userId: USER_B,
+      basis: "特权更正：绑错账号",
+    };
+    expect(() =>
+      validateAuditPayload(AuditAction.CandidateBindingRebind, rebind),
+    ).toThrow(); // reviewerId is required on the privileged correction
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingRebind, {
+        ...rebind,
+        reviewerId: "reviewer-1",
+      }),
+    ).toMatchObject({ reviewerId: "reviewer-1", previousUserId: USER_A });
+  });
+
+  it("session.reissue stays RESERVED with no active emitter (W3 seam)", () => {
+    // Lifecycle asserted through the definitions (an actual emit of a
+    // reserved action is refused at the writer boundary by
+    // assertActiveAuditAction).
+    expect(
+      AUDIT_ACTION_DEFINITIONS[AuditAction.AdmissionSessionReissue].lifecycle,
+    ).toBe("reserved");
+    expect(
+      AUDIT_ACTION_DEFINITIONS[AuditAction.AdmissionSessionRevoke].lifecycle,
+    ).toBe("active");
   });
 });

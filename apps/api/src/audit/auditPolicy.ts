@@ -69,6 +69,18 @@ const incidentVersion = z.number().int().positive();
 const usernamePayload: AuditPayloadSchema = z
   .object({ username: z.string().max(50), source: z.literal("local_script") })
   .strict();
+// Operator-provided basis (依据) for a binding event (ADR-030 D2/D5 ledger):
+// why the operator authorized the association. Required, non-empty.
+const bindingBasis = z.string().min(1).max(1_000);
+// Bind/claim event payload: the target account and the basis. Claim is a
+// bind event after ownership verification (audited under its own action).
+const bindingEventPayload: AuditPayloadSchema = z
+  .object({
+    candidateProfileId: identifier,
+    userId: identifier,
+    basis: bindingBasis,
+  })
+  .strict();
 const changedFieldsPayload: AuditPayloadSchema = z
   .object({ changedFields: z.array(shortText).max(32) })
   .strict();
@@ -1046,6 +1058,158 @@ export const AUDIT_ACTION_DEFINITIONS = {
         assignmentId: identifier,
         actorId: identifier,
         revokedAt: z.string().datetime(),
+      })
+      .strict(),
+  ),
+
+  // ── Roster admission & candidate binding (ADR-030 D3/D4, #645) ──
+  //
+  // All roster-admission and binding commands are in-transaction authority /
+  // credential / privileged-mutation facts: the audit row commits with the
+  // command (atomic) or the command rolls back with it. Payloads NEVER
+  // carry a token or its digest (credential plaintext exists only in its
+  // one-time delivery channel).
+  //
+  // The binding event ledger (ADR-030 D2/D5): every event carries the
+  // operator-provided basis (依据) and the before/after user pointers, so
+  // the ledger alone explains who authorized what and which account gained
+  // or lost view access. C1 ruling: after a rebind the new account follows
+  // the EXISTING score-visibility rules (no per-access re-review); Q5.1:
+  // unbind removes the original account's view access via the live
+  // candidate_profiles.user_id the own-scope chain already reads.
+  // Roster lifecycle: the admission EVIDENCE is the roster row itself (the
+  // Q10-a frozen snapshot lives on exam_roster_entries); the audit row is
+  // the command record. Domain-state durability therefore follows the
+  // Course* precedent (best_effort) instead of the credential family.
+  [AuditAction.AdmissionRosterRegister]: definition(
+    "active",
+    "best_effort",
+    "domain_state",
+    "low",
+    z
+      .object({
+        examId: identifier,
+        rosterEntryId: identifier,
+        registrationKey: shortText,
+      })
+      .strict(),
+  ),
+  [AuditAction.AdmissionRosterUpdate]: definition(
+    "active",
+    "best_effort",
+    "domain_state",
+    "low",
+    z
+      .object({
+        examId: identifier,
+        rosterEntryId: identifier,
+        previousRegistrationKey: shortText,
+        registrationKey: shortText,
+      })
+      .strict(),
+  ),
+  [AuditAction.AdmissionRosterRevoke]: definition(
+    "active",
+    "best_effort",
+    "domain_state",
+    "low",
+    z.object({ examId: identifier, rosterEntryId: identifier }).strict(),
+  ),
+  [AuditAction.AdmissionCredentialIssue]: definition(
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    z
+      .object({
+        examId: identifier,
+        rosterEntryId: identifier,
+        credentialId: identifier,
+        operationId: identifier,
+        newlyIssued: z.boolean(),
+      })
+      .strict(),
+  ),
+  [AuditAction.AdmissionCredentialRevoke]: definition(
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    z
+      .object({
+        examId: identifier,
+        rosterEntryId: identifier,
+        credentialId: identifier,
+      })
+      .strict(),
+  ),
+  [AuditAction.AdmissionSessionRevoke]: definition(
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    z
+      .object({
+        examId: identifier,
+        sessionId: identifier,
+      })
+      .strict(),
+  ),
+  [AuditAction.AdmissionSessionReissue]: definition(
+    // RESERVED: the recovery-request/claim reissue flow is the W3
+    // device-takeover surface. The action id and this policy seam exist so
+    // W3 flips lifecycle to active with its emitter; no production emitter
+    // may appear before that slice (EXSEM-19 discipline).
+    "reserved",
+    "atomic",
+    "credential",
+    "low",
+  ),
+  [AuditAction.CandidateBindingBind]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    bindingEventPayload,
+  ),
+  [AuditAction.CandidateBindingClaim]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    bindingEventPayload,
+  ),
+  [AuditAction.CandidateBindingUnbind]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // Q5.1 (approved capability): the payload pins the REMOVED account
+    // (previousUserId) — the ledger fact that ends the original account's
+    // view access.
+    z
+      .object({
+        candidateProfileId: identifier,
+        previousUserId: identifier,
+        basis: bindingBasis,
+      })
+      .strict(),
+  ),
+  [AuditAction.CandidateBindingRebind]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // Privileged correction (BOUND(A) → BOUND(B)): the reviewer must be a
+    // DIFFERENT staff member from the operator (enforced at the command
+    // boundary; the audit row records both identities).
+    z
+      .object({
+        candidateProfileId: identifier,
+        previousUserId: identifier,
+        userId: identifier,
+        reviewerId: identifier,
+        basis: bindingBasis,
       })
       .strict(),
   ),

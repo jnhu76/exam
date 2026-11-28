@@ -144,6 +144,22 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   // scope carrier itself grants zero capabilities.
   Permission.ExamGraderAssignmentView,
   Permission.ExamGraderAssignmentManage,
+  // Roster admission + candidate binding (ADR-030 D2/D3, #645) —
+  // first-round grants are Admin-ONLY: roster register/update/revoke,
+  // credential issue/revoke, session revoke, and the binding commands
+  // (bind/claim share CandidateBindingBind; unbind = Q5.1 ruling; rebind =
+  // privileged correction). Teacher's ExamEnrollmentManage still covers
+  // account-profile enrollment only; Proctor/Grader/Candidate get nothing
+  // here. Session REISSUE (recovery-request/claim, W3) is NOT granted yet —
+  // no route consumes it (EXSEM-19: vocabulary without a consumer grants
+  // nothing).
+  Permission.ExamRosterManage,
+  Permission.ExamAdmissionCredentialIssue,
+  Permission.ExamAdmissionCredentialRevoke,
+  Permission.ExamAdmissionSessionRevoke,
+  Permission.CandidateBindingBind,
+  Permission.CandidateBindingUnbind,
+  Permission.CandidateBindingRebind,
 ];
 
 // ───────────────────────── Teacher (course/exam manager) ─────────────────────────
