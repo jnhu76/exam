@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TakeExamPage } from "./TakeExamPage";
@@ -187,6 +188,43 @@ describe("TakeExamPage — lease revoked stop state", () => {
     expect(screen.getByTestId("lease-revoked-alert")).toHaveTextContent(
       "本次作答已在另一设备继续",
     );
+  });
+
+  it("submit 409 LEASE_REVOKED enters the stopped state", async () => {
+    installTakeRoute(buildSnapshot());
+    apiPost.mockImplementation(async (path: string) => {
+      if (typeof path === "string" && path.includes("/submit")) {
+        throw new ApiError(409, "lease revoked", "LEASE_REVOKED");
+      }
+      return { ok: true, serverNow: NOW };
+    });
+
+    // The dialog invokes `void handleSubmit()` and deliberately discards the
+    // rejection (the on-page prompt is the feedback); capture it so the
+    // intentional discard is asserted instead of failing the run globally.
+    const discarded: unknown[] = [];
+    const onUnhandled = (err: unknown) => discarded.push(err);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      renderPage();
+      await screen.findByText("填空 q1");
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "交卷" }));
+      const dialog = await screen.findByRole("dialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "确认交卷" }),
+      );
+
+      const alert = await screen.findByTestId(
+        "lease-revoked-alert",
+        {},
+        { timeout: 4_000 },
+      );
+      expect(alert).toHaveTextContent("本次作答已在另一设备继续");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(discarded).toHaveLength(1);
   });
 
   it("take 409 LEASE_REVOKED shows the prompt in the load-error surface without a retry action", async () => {
