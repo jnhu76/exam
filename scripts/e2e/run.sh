@@ -42,6 +42,12 @@
 #                       minimal-* 外的全部 spec；minimal 仅运行 minimal-* spec
 #                       （它们断言 presentation === "minimal"）。跨预设点名 spec
 #                       会在发现阶段失败（no tests found），不会跑错部署。
+#   PRODUCT_CAPABILITIES_APPEND
+#                       静态能力追加清单（ADR-022 D4 / ADR-030 D7）：逗号分隔的
+#                       ProductCapabilityId，随 PRODUCT_PRESET 一起透传给 API
+#                       server（组合根唯一取值点；领域 resolver 校验最终组合）。
+#                       默认空 = 不追加（既有 spec 的部署行为不变）；名册试点
+#                       部署传 admission.roster,attempt.single_device。
 #   KEEP_SERVER=1     等价于 --keep-server
 #   E2E_WORKERS       并行 shard 数；--keep-server / --no-reseed 仅支持 =1
 #
@@ -770,6 +776,7 @@ launch_api() {
     PUBLIC_WEB_ORIGIN="http://localhost:${port}" \
     APP_MODE=e2e \
     PRODUCT_PRESET="${PRODUCT_PRESET:-standard}" \
+    PRODUCT_CAPABILITIES_APPEND="${PRODUCT_CAPABILITIES_APPEND:-}" \
     HEARTBEAT_TIMEOUT_MS=15000 HEARTBEAT_SCAN_INTERVAL_MS=5000 DEADLINE_SCAN_INTERVAL_MS=5000 \
     setsid "${cmd[@]}" >"$logfile" 2>&1 &
   LAUNCHED_PID=$!
