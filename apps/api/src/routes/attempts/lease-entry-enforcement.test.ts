@@ -18,10 +18,12 @@ import attemptRoutes from "../attempts.js";
 import {
   DEFAULT_CONTROL_FLAGS,
   buildExamPayload,
+  disruptAttempt,
   ensureCandidateProfile,
   enrollCandidateForExam,
 } from "./__tests__/attempts.testHelpers.js";
 import { scanDatabaseForDisruptedAttempts } from "../../plugins/heartbeat.js";
+import { scanDatabaseForExpiredAttempts } from "../../plugins/deadlineScanner.js";
 
 /**
  * W3-b per-entry holder proof matrix (ADR-030 D8, #645):
@@ -86,7 +88,7 @@ function secondSessionToken(): string {
 }
 
 async function createSingleDeviceExam(
-  overrides: { title?: string } = {},
+  overrides: { title?: string; closeAt?: Date } = {},
 ): Promise<string> {
   const res = await ctx.app.inject({
     method: "POST",
@@ -97,6 +99,9 @@ async function createSingleDeviceExam(
       questionIds: [questionId],
       totalScore: 50,
       passingScore: 0,
+      ...(overrides.closeAt
+        ? { closeAt: overrides.closeAt.toISOString() }
+        : {}),
       controlFlags: {
         ...DEFAULT_CONTROL_FLAGS,
         requireSingleActiveDevice: true,
@@ -122,8 +127,10 @@ interface Started {
   leaseToken: string;
 }
 
-async function startAttempt(): Promise<Started> {
-  const examId = await createSingleDeviceExam();
+async function startAttempt(
+  overrides: { closeAt?: Date } = {},
+): Promise<Started> {
+  const examId = await createSingleDeviceExam(overrides);
   const start = await ctx.app.inject({
     method: "POST",
     url: `/api/attempts/${examId}/start`,
@@ -179,6 +186,41 @@ async function takeoverAndClaim(
   };
 }
 
+async function takeoverRequest(
+  attemptId: string,
+  token = secondSessionToken(),
+): Promise<{ requestId: string; token: string }> {
+  const res = await ctx.app.inject({
+    method: "POST",
+    url: `/api/attempts/${attemptId}/lease/takeover-request`,
+    ...candidateCookies(token),
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  return { requestId: res.json().requestId as string, token };
+}
+
+function staffTakeover(
+  attemptId: string,
+  input: {
+    requestId: string;
+    expectedGeneration: number;
+    operationId?: string;
+  },
+) {
+  return ctx.app.inject({
+    method: "POST",
+    url: `/api/attempts/${attemptId}/lease/takeover`,
+    payload: {
+      operationId: input.operationId ?? randomUUID(),
+      mode: "handoff",
+      expectedGeneration: input.expectedGeneration,
+      requestId: input.requestId,
+      basis: "verified device replacement",
+    },
+    ...adminCookies(),
+  });
+}
+
 async function save(
   attemptId: string,
   body: {
@@ -216,6 +258,13 @@ async function receipts(attemptId: string) {
     .select()
     .from(schema.examAnswerSaveReceipts)
     .where(eq(schema.examAnswerSaveReceipts.attemptId, attemptId));
+}
+
+async function commandReceipts(attemptId: string) {
+  return ctx.db
+    .select()
+    .from(schema.attemptCommandReceipts)
+    .where(eq(schema.attemptCommandReceipts.attemptId, attemptId));
 }
 
 async function activeLease(attemptId: string) {
@@ -721,12 +770,14 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
       },
     });
     expect(firstSubmit.statusCode, firstSubmit.body).toBe(200);
+    expect(firstSubmit.headers["cache-control"]).toBe("no-store");
 
+    const operationId = randomUUID();
     const takeover = await ctx.app.inject({
       method: "POST",
       url: `/api/attempts/${started.attemptId}/lease/takeover`,
       payload: {
-        operationId: randomUUID(),
+        operationId,
         mode: "handoff",
         expectedGeneration: 0,
         requestId,
@@ -736,7 +787,36 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
     });
     expect(takeover.statusCode, takeover.body).toBe(200);
     expect(takeover.json().resultPayload.terminal).toBe(true);
+    expect(takeover.json().resultPayload.handoffId).toBeNull();
     expect((await attemptRow(started.attemptId)).leaseGeneration).toBe(0);
+
+    // A-03c: the SAME operationId replayed after the terminal transition
+    // returns the stored terminal fact — no new receipt, no handoff.
+    const takeoverReplay = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${started.attemptId}/lease/takeover`,
+      payload: {
+        operationId,
+        mode: "handoff",
+        expectedGeneration: 0,
+        requestId,
+        basis: "terminal attempt",
+      },
+      ...adminCookies(),
+    });
+    expect(takeoverReplay.statusCode, takeoverReplay.body).toBe(200);
+    expect(takeoverReplay.json().disposition).toBe("idempotent_replay");
+    expect(takeoverReplay.json().resultPayload.terminal).toBe(true);
+    expect(
+      (await commandReceipts(started.attemptId)).filter(
+        (r) => r.commandType === "lease_takeover",
+      ),
+    ).toHaveLength(1);
+    const handoffs = await ctx.db
+      .select()
+      .from(schema.attemptLeaseHandoffs)
+      .where(eq(schema.attemptLeaseHandoffs.attemptId, started.attemptId));
+    expect(handoffs).toHaveLength(0);
 
     const replay = await ctx.app.inject({
       method: "POST",
@@ -747,6 +827,7 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
       },
     });
     expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.headers["cache-control"]).toBe("no-store");
     expect(replay.json().status).toMatch(/submitted|graded/);
   });
 
@@ -802,6 +883,7 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
       cookies: { "auth-token": newToken, "attempt-lease": newLease },
     });
     expect(newSubmit.statusCode, newSubmit.body).toBe(200);
+    expect(newSubmit.headers["cache-control"]).toBe("no-store");
     const graded = await attemptRow(started.attemptId);
     expect(graded.status).toBe("graded");
     expect(graded.gradedAt).not.toBeNull();
@@ -858,4 +940,235 @@ describe("A-10 — takeover refreshes lastActivityAt monotonically", () => {
       ctx.setNow(null);
     }
   });
+});
+
+describe("A-07/A-09b — deadline interleavings and existing-outcome fail-closed", () => {
+  async function gradingEntries(attemptId: string) {
+    return ctx.db
+      .select()
+      .from(schema.attemptGradingEntries)
+      .where(eq(schema.attemptGradingEntries.attemptId, attemptId));
+  }
+
+  it("A-07a: candidate submit first; the deadline scanner is a no-op", async () => {
+    const t0 = new Date();
+    const closeAt = new Date(t0.getTime() + 120_000);
+    ctx.setNow(t0);
+    try {
+      const started = await startAttempt({ closeAt });
+      ctx.setNow(new Date(closeAt.getTime() - 1_000));
+      const submit = await ctx.app.inject({
+        method: "POST",
+        url: `/api/attempts/${started.attemptId}/submit`,
+        cookies: {
+          "auth-token": ctx.candidateToken,
+          "attempt-lease": started.leaseToken,
+        },
+      });
+      expect(submit.statusCode, submit.body).toBe(200);
+      expect(submit.headers["cache-control"]).toBe("no-store");
+      const beforeScan = await attemptRow(started.attemptId);
+      // As-built candidate-submit reason vocabulary is `manual`.
+      expect(beforeScan.submissionReason).toBe("manual");
+
+      ctx.setNow(new Date(closeAt.getTime() + 1_000));
+      await scanDatabaseForExpiredAttempts(
+        ctx.app,
+        () => new Date(closeAt.getTime() + 1_000),
+      );
+      const afterScan = await attemptRow(started.attemptId);
+      expect(["submitted", "graded"]).toContain(afterScan.status);
+      expect(afterScan.submissionReason).toBe("manual");
+      expect(afterScan.submittedAt).toEqual(beforeScan.submittedAt);
+      expect(await gradingEntries(started.attemptId)).toHaveLength(1);
+    } finally {
+      ctx.setNow(null);
+    }
+  }, 15_000);
+
+  it("A-07b: scanner freeze first; submit returns the idempotent terminal result", async () => {
+    const t0 = new Date();
+    const closeAt = new Date(t0.getTime() + 120_000);
+    ctx.setNow(t0);
+    try {
+      const started = await startAttempt({ closeAt });
+      ctx.setNow(new Date(closeAt.getTime() + 1_000));
+      await scanDatabaseForExpiredAttempts(
+        ctx.app,
+        () => new Date(closeAt.getTime() + 1_000),
+      );
+      const frozen = await attemptRow(started.attemptId);
+      expect(["submitted", "graded"]).toContain(frozen.status);
+      expect(frozen.submissionReason).toBe("deadline");
+      expect(frozen.submittedAt).toEqual(closeAt);
+      expect(await gradingEntries(started.attemptId)).toHaveLength(1);
+
+      const submit = await ctx.app.inject({
+        method: "POST",
+        url: `/api/attempts/${started.attemptId}/submit`,
+        cookies: {
+          "auth-token": ctx.candidateToken,
+          "attempt-lease": started.leaseToken,
+        },
+      });
+      expect(submit.statusCode, submit.body).toBe(200);
+      expect(submit.headers["cache-control"]).toBe("no-store");
+      const after = await attemptRow(started.attemptId);
+      expect(after.submissionReason).toBe("deadline");
+      expect(after.submittedAt).toEqual(frozen.submittedAt);
+      expect(await gradingEntries(started.attemptId)).toHaveLength(1);
+    } finally {
+      ctx.setNow(null);
+    }
+  }, 15_000);
+
+  it("A-07c: takeover reconciles first (terminal, no advance); old submit is not LEASE_REVOKED", async () => {
+    const t0 = new Date();
+    const closeAt = new Date(t0.getTime() + 120_000);
+    ctx.setNow(t0);
+    try {
+      const started = await startAttempt({ closeAt });
+      const request = await takeoverRequest(started.attemptId);
+      ctx.setNow(new Date(closeAt.getTime() + 1_000));
+      const takeover = await staffTakeover(started.attemptId, {
+        requestId: request.requestId,
+        expectedGeneration: 0,
+      });
+      expect(takeover.statusCode, takeover.body).toBe(200);
+      expect(takeover.json().disposition).toBe("no_change");
+      expect(takeover.json().resultPayload.terminal).toBe(true);
+      expect(takeover.json().resultPayload.handoffId).toBeNull();
+      const afterTakeover = await attemptRow(started.attemptId);
+      expect(afterTakeover.leaseGeneration).toBe(0);
+
+      const oldSubmit = await ctx.app.inject({
+        method: "POST",
+        url: `/api/attempts/${started.attemptId}/submit`,
+        cookies: {
+          "auth-token": ctx.candidateToken,
+          "attempt-lease": started.leaseToken,
+        },
+      });
+      expect(oldSubmit.statusCode, oldSubmit.body).toBe(200);
+      expect(oldSubmit.json().status).toMatch(/submitted|graded/);
+      const final = await attemptRow(started.attemptId);
+      expect(final.submissionReason).toBe("deadline");
+      expect(final.leaseGeneration).toBe(0);
+
+      const handoffs = await ctx.db
+        .select()
+        .from(schema.attemptLeaseHandoffs)
+        .where(eq(schema.attemptLeaseHandoffs.attemptId, started.attemptId));
+      expect(handoffs).toHaveLength(0);
+      expect(await gradingEntries(started.attemptId)).toHaveLength(1);
+    } finally {
+      ctx.setNow(null);
+    }
+  }, 15_000);
+
+  it("A-07c-scanner: scanner freeze first, then takeover returns terminal", async () => {
+    const t0 = new Date();
+    const closeAt = new Date(t0.getTime() + 120_000);
+    ctx.setNow(t0);
+    try {
+      const started = await startAttempt({ closeAt });
+      const request = await takeoverRequest(started.attemptId);
+      ctx.setNow(new Date(closeAt.getTime() + 1_000));
+      await scanDatabaseForExpiredAttempts(
+        ctx.app,
+        () => new Date(closeAt.getTime() + 1_000),
+      );
+      const takeover = await staffTakeover(started.attemptId, {
+        requestId: request.requestId,
+        expectedGeneration: 0,
+      });
+      expect(takeover.statusCode, takeover.body).toBe(200);
+      expect(takeover.json().disposition).toBe("no_change");
+      expect(takeover.json().resultPayload.terminal).toBe(true);
+      expect((await attemptRow(started.attemptId)).leaseGeneration).toBe(0);
+      const handoffs = await ctx.db
+        .select()
+        .from(schema.attemptLeaseHandoffs)
+        .where(eq(schema.attemptLeaseHandoffs.attemptId, started.attemptId));
+      expect(handoffs).toHaveLength(0);
+    } finally {
+      ctx.setNow(null);
+    }
+  }, 15_000);
+
+  it("A-09b: an existing interruption outcome makes takeover fail closed", async () => {
+    const started = await startAttempt();
+    const request = await takeoverRequest(started.attemptId);
+    await disruptAttempt(ctx.db, ctx.org.id, started.attemptId, {
+      policy: "strict",
+    });
+    const disrupted = await attemptRow(started.attemptId);
+    const interruptionId = disrupted.currentInterruptionId!;
+    expect(interruptionId).toBeTruthy();
+    // Simulate a half-recovered episode: the current interruption already has
+    // a restored outcome while the attempt is (again) disrupted.
+    await ctx.db.insert(schema.attemptInterruptionEvents).values({
+      id: randomUUID(),
+      organizationId: ctx.org.id,
+      attemptId: started.attemptId,
+      interruptionId,
+      eventType: "restored",
+      occurredAt: new Date(),
+      observedLastActivityAt: null,
+      detectionSource: null,
+      timeoutSeconds: null,
+      policy: "strict",
+      eligibleSeconds: 0,
+      timeAdjustmentId: null,
+      actorId: null,
+      reasonCode: "strict_zero_grant",
+    } as never);
+
+    const takeover = await staffTakeover(started.attemptId, {
+      requestId: request.requestId,
+      expectedGeneration: 0,
+    });
+    expect(takeover.statusCode, takeover.body).toBe(400);
+    expect(takeover.json().error.code).toBe("VALIDATION_ERROR");
+
+    const after = await attemptRow(started.attemptId);
+    expect(after.status).toBe("disrupted");
+    expect(after.leaseGeneration).toBe(0);
+    const handoffs = await ctx.db
+      .select()
+      .from(schema.attemptLeaseHandoffs)
+      .where(eq(schema.attemptLeaseHandoffs.attemptId, started.attemptId));
+    expect(handoffs).toHaveLength(0);
+    expect(
+      (await commandReceipts(started.attemptId)).filter(
+        (r) => r.commandType === "lease_takeover",
+      ),
+    ).toHaveLength(0);
+    const leases = await ctx.db
+      .select()
+      .from(schema.attemptLeases)
+      .where(eq(schema.attemptLeases.attemptId, started.attemptId));
+    expect(
+      leases.filter((l) => l.revokedAt === null && l.supersededAt === null),
+    ).toHaveLength(1);
+    const events = await ctx.db
+      .select()
+      .from(schema.attemptInterruptionEvents)
+      .where(
+        eq(schema.attemptInterruptionEvents.interruptionId, interruptionId),
+      );
+    expect(events.filter((e) => e.eventType === "restored")).toHaveLength(1);
+    expect(events.filter((e) => e.eventType === "detected")).toHaveLength(1);
+    await ctx.drainAuditWrites();
+    const audits = await ctx.db
+      .select()
+      .from(schema.auditLogs)
+      .where(
+        and(
+          eq(schema.auditLogs.targetId, started.attemptId),
+          eq(schema.auditLogs.action, "attempt.lease.takeover"),
+        ),
+      );
+    expect(audits).toHaveLength(0);
+  }, 15_000);
 });

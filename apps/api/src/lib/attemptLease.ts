@@ -155,6 +155,11 @@ export function createAttemptLeaseGuard(input: {
       now,
       expiresAt: attemptLeaseExpiry(exam, now),
     });
+    // Serialize concurrent first-request mints: the attempt row touch makes a
+    // REPEATABLE READ contender that snapshotted before this commit fail its
+    // later A-lock read with 40001; the transaction retry then sees this
+    // lease (gen-0 bootstrap/token proof) instead of racing the unique index.
+    await repo.touchAttemptRow(ctx, attemptId, now);
     issuedToken = rawToken;
   }
 

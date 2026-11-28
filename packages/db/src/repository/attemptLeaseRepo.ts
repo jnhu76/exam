@@ -151,6 +151,31 @@ export function createAttemptLeaseRepo(db: Database) {
     return rows.length;
   }
 
+  /**
+   * Row-version touch on the attempt, in the SAME transaction as a lease
+   * mint. Under REPEATABLE READ, a concurrent protected transaction that
+   * snapshotted before the mint but acquires the Attempt row lock afterwards
+   * observes a concurrent update (40001) and the whole transaction retries
+   * onto the new snapshot — where the winner's active lease is visible. This
+   * is what converges concurrent generation-0 first requests (take×take /
+   * take×save / take×submit) onto ONE lease instead of a unique violation.
+   */
+  async function touchAttemptRow(
+    ctx: TenantContext | RequestContext,
+    attemptId: string,
+    now: Date,
+  ): Promise<void> {
+    await db
+      .update(examAttempts)
+      .set({ updatedAt: now })
+      .where(
+        and(
+          eq(examAttempts.organizationId, resolveOrganizationId(ctx)),
+          eq(examAttempts.id, attemptId),
+        ),
+      );
+  }
+
   /** Inserts one lease row (the caller has already established generation). */
   async function insertLease(
     ctx: TenantContext | RequestContext,
@@ -373,6 +398,7 @@ export function createAttemptLeaseRepo(db: Database) {
     advanceGeneration,
     revokeExpiredActive,
     insertLease,
+    touchAttemptRow,
     supersedeActive,
     revokeActive,
     createTakeoverRequest,

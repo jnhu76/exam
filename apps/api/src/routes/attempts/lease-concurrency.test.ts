@@ -303,6 +303,176 @@ afterAll(async () => {
   resetResolvedProductConfigurationForTest();
 }, 30_000);
 
+/** Starts an attempt, then removes its lease to emulate a deploy-time row. */
+async function preLeaseAttempt(): Promise<Started> {
+  const started = await startAttempt();
+  await ctx.db
+    .delete(schema.attemptLeases)
+    .where(eq(schema.attemptLeases.attemptId, started.attemptId));
+  return started;
+}
+
+function takeRequest(attemptId: string, token: string) {
+  return ctx.app.inject({
+    method: "GET",
+    url: `/api/candidate/attempts/${attemptId}/take`,
+    cookies: { "auth-token": token },
+  });
+}
+
+function takeRequestOnSecondApp(attemptId: string, token: string) {
+  return secondApp.app.inject({
+    method: "GET",
+    url: `/api/candidate/attempts/${attemptId}/take`,
+    cookies: { "auth-token": token },
+  });
+}
+
+function saveRequest(attemptId: string, token: string, onSecondApp = false) {
+  const inject = (onSecondApp ? secondApp.app : ctx.app).inject;
+  return inject({
+    method: "POST",
+    url: `/api/attempts/${attemptId}/answers/${questionId}`,
+    payload: {
+      attemptId,
+      questionId,
+      answer: true,
+      clientSeq: 1,
+      clientSavedAt: new Date().toISOString(),
+      baseVersion: 0,
+    },
+    cookies: { "auth-token": token },
+  });
+}
+
+function submitRequest(attemptId: string, token: string, onSecondApp = false) {
+  const inject = (onSecondApp ? secondApp.app : ctx.app).inject;
+  return inject({
+    method: "POST",
+    url: `/api/attempts/${attemptId}/submit`,
+    cookies: { "auth-token": token },
+  });
+}
+
+/**
+ * Runs two concurrent `app.inject` calls behind an EXTERNAL enrollment-row
+ * gate, so both transactions snapshot BEFORE either can mint and both are
+ * proven to be waiting (pg_locks). Releasing the gate makes the race real:
+ * the first mints, the second must converge through the 40001 retry (the
+ * attempt-row version touch), not through a unique violation.
+ */
+async function overlapBehindEnrollmentGate<T>(
+  enrollmentId: string,
+  start: () => Promise<T>,
+): Promise<T> {
+  const gate = await createPostgresDatabase(iso.databaseUrl, iso.schemaName);
+  const observer = await createPostgresDatabase(
+    iso.databaseUrl,
+    iso.schemaName,
+  );
+  const held = createDeferred<void>("f1-gate-held");
+  const release = createDeferred<void>("f1-release-gate");
+  let tx: Promise<unknown> | null = null;
+  try {
+    tx = gate.sql.begin(async (inner) => {
+      await inner.unsafe(
+        `SELECT 1 FROM "exam_enrollments" WHERE "id" = $1 FOR UPDATE`,
+        [enrollmentId],
+      );
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    const pending = start();
+    const waiters = await waitForUngrantedLockWaiters(observer.sql, 2);
+    expect(waiters.length).toBeGreaterThanOrEqual(2);
+    release.resolve();
+    await tx;
+    return await pending;
+  } finally {
+    release.resolve();
+    await tx?.catch(() => undefined);
+    await gate.sql.end();
+    await observer.sql.end();
+  }
+}
+
+describe("F1/M-01 — generation-0 concurrent first requests converge on one lease", () => {
+  it("take×take: both succeed through the retry/bootstrap path, exactly one lease", async () => {
+    const started = await preLeaseAttempt();
+    const [a, b] = await overlapBehindEnrollmentGate(started.enrollmentId, () =>
+      Promise.all([
+        takeRequest(started.attemptId, ctx.candidateToken),
+        takeRequestOnSecondApp(started.attemptId, ctx.candidateToken),
+      ]),
+    );
+    expect(a.statusCode, a.body).toBe(200);
+    expect(b.statusCode, b.body).toBe(200);
+    const leases = await leaseRows(started.attemptId);
+    expect(leases).toHaveLength(1);
+    expect(leases[0]!.generation).toBe(0);
+    expect(
+      (
+        await ctx.db
+          .select()
+          .from(schema.examAttempts)
+          .where(eq(schema.examAttempts.id, started.attemptId))
+      )[0]!.status,
+    ).toBe("in_progress");
+  }, 15_000);
+
+  it("take×save: both succeed, exactly one lease, the answer is persisted", async () => {
+    const started = await preLeaseAttempt();
+    const [take, save] = await overlapBehindEnrollmentGate(
+      started.enrollmentId,
+      () =>
+        Promise.all([
+          takeRequest(started.attemptId, ctx.candidateToken),
+          saveRequest(started.attemptId, ctx.candidateToken, true),
+        ]),
+    );
+    expect(take.statusCode, take.body).toBe(200);
+    expect(save.statusCode, save.body).toBe(200);
+    expect(save.json().accepted).toBe(true);
+    const leases = await leaseRows(started.attemptId);
+    expect(leases).toHaveLength(1);
+    const answers = (
+      await ctx.db
+        .select()
+        .from(schema.examAttempts)
+        .where(eq(schema.examAttempts.id, started.attemptId))
+    )[0]!.answers;
+    expect(
+      (answers as Array<{ questionId: string; answer: unknown }>).find(
+        (a) => a.questionId === questionId,
+      )?.answer,
+    ).toBe(true);
+  }, 15_000);
+
+  it("take×submit: both succeed, exactly one lease, no 500", async () => {
+    const started = await preLeaseAttempt();
+    const [take, submit] = await overlapBehindEnrollmentGate(
+      started.enrollmentId,
+      () =>
+        Promise.all([
+          takeRequest(started.attemptId, ctx.candidateToken),
+          submitRequest(started.attemptId, ctx.candidateToken, true),
+        ]),
+    );
+    expect(take.statusCode, take.body).toBe(200);
+    expect(submit.statusCode, submit.body).toBe(200);
+    const leases = await leaseRows(started.attemptId);
+    expect(leases).toHaveLength(1);
+    const status = (
+      await ctx.db
+        .select()
+        .from(schema.examAttempts)
+        .where(eq(schema.examAttempts.id, started.attemptId))
+    )[0]!.status;
+    expect(["in_progress", "submitted", "graded"]).toContain(status);
+  }, 15_000);
+});
+
 describe("A-06 — two takeover instructions on one old generation", () => {
   it("blocks both on the enrollment gate, then applies exactly one", async () => {
     const started = await startAttempt();
