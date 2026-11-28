@@ -1336,6 +1336,21 @@ const zhCN = {
         "email.outbox_created": "创建发件记录",
         "email.send_failed": "发送邮件失败",
         "email.send_retried": "重试发送邮件",
+        // Roster admission & candidate binding (ADR-030 D3/D4, #645). The
+        // session reissue flow ships with W3 (lifecycle: reserved there);
+        // its copy is required by the same declare-an-action → copy-is-
+        // required rule as the email outbox block above.
+        "admission.roster.register": "登记名册",
+        "admission.roster.update": "更正名册",
+        "admission.roster.revoke": "撤销名册",
+        "admission.credential.issue": "发放准考凭证",
+        "admission.credential.revoke": "撤销准考凭证",
+        "admission.session.revoke": "撤销准入会话",
+        "admission.session.reissue": "重建准入会话",
+        "candidate.binding.bind": "绑定考生账号",
+        "candidate.binding.claim": "认领考生档案",
+        "candidate.binding.unbind": "解绑考生账号",
+        "candidate.binding.rebind": "更正考生绑定",
       },
       filterTargets: {
         all: "全部目标",

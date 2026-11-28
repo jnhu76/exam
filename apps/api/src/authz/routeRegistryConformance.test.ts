@@ -39,6 +39,8 @@ import systemRoutes from "../routes/system.js";
 import importLogRoutes from "../routes/importLogs.js";
 import { emailRoutes } from "../routes/email.js";
 import auditRoutes from "../routes/audit.js";
+import admissionRosterRoutes from "../routes/admissionRoster.js";
+import candidateBindingRoutes from "../routes/candidateBinding.js";
 import { buildTestApp } from "../routes/testHelpers.js";
 
 function asArray<T>(value: T | T[]): T[] {
@@ -184,6 +186,8 @@ const combinedPlugin: FastifyPluginAsync = async (fastify) => {
   await fastify.register(importLogRoutes);
   await fastify.register(emailRoutes);
   await fastify.register(auditRoutes);
+  await fastify.register(admissionRosterRoutes);
+  await fastify.register(candidateBindingRoutes);
 };
 
 describe("registry/runtime conformance", () => {
@@ -487,6 +491,118 @@ describe("registry/runtime conformance", () => {
         permission,
         resolverKey: "attempt",
         resourceIdKey: "attemptId",
+      });
+    },
+  );
+
+  // ──────────────── S4-B roster admission & binding gates (#645) ────────────────
+
+  /**
+   * ADR-030 D3/D2: the staff admission commands are exam-scoped through the
+   * exam resolver; the binding commands are candidate-scoped through the
+   * NEWLY-REGISTERED candidate resolver (the D7 step-4 authorization
+   * vocabulary). All ten routes are Admin-only (proctorAccess admin_only in
+   * the registry) with exactly one scoped gate and zero legacy gates.
+   */
+  const s4bScopedSpecs: Array<{
+    method: string;
+    path: string;
+    permission: string;
+    resolverKey: string;
+    resourceIdKey: string;
+  }> = [
+    {
+      method: "POST",
+      path: "/exams/:examId/roster",
+      permission: "exam.roster.manage",
+      resolverKey: "exam",
+      resourceIdKey: "examId",
+    },
+    {
+      method: "PATCH",
+      path: "/exams/:examId/roster/:entryId",
+      permission: "exam.roster.manage",
+      resolverKey: "exam",
+      resourceIdKey: "examId",
+    },
+    {
+      method: "DELETE",
+      path: "/exams/:examId/roster/:entryId",
+      permission: "exam.roster.manage",
+      resolverKey: "exam",
+      resourceIdKey: "examId",
+    },
+    {
+      method: "POST",
+      path: "/exams/:examId/admission-credentials",
+      permission: "exam.admission.credential.issue",
+      resolverKey: "exam",
+      resourceIdKey: "examId",
+    },
+    {
+      method: "DELETE",
+      path: "/exams/:examId/admission-credentials/:credentialId",
+      permission: "exam.admission.credential.revoke",
+      resolverKey: "exam",
+      resourceIdKey: "examId",
+    },
+    {
+      method: "DELETE",
+      path: "/exams/:examId/admission-sessions/:sessionId",
+      permission: "exam.admission.session.revoke",
+      resolverKey: "exam",
+      resourceIdKey: "examId",
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/bind",
+      permission: "candidate.binding.bind",
+      resolverKey: "candidate",
+      resourceIdKey: "id",
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/claim",
+      permission: "candidate.binding.bind",
+      resolverKey: "candidate",
+      resourceIdKey: "id",
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/unbind",
+      permission: "candidate.binding.unbind",
+      resolverKey: "candidate",
+      resourceIdKey: "id",
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/rebind",
+      permission: "candidate.binding.rebind",
+      resolverKey: "candidate",
+      resourceIdKey: "id",
+    },
+  ];
+
+  it.each(s4bScopedSpecs)(
+    "[S4-B] $method $path — scoped $resolverKey resolver gate, Admin-only",
+    ({ method, path, permission, resolverKey, resourceIdKey }) => {
+      const matches = capturedRoutes.filter(
+        (r) => r.method === method && r.url.endsWith(path),
+      );
+      expect(matches, `no captured route for ${method} ${path}`).toHaveLength(
+        1,
+      );
+      const route = matches[0]!;
+      expect(route.scopedCapabilityHandlerCount).toBe(1);
+      expect(route.flatCapabilityHandlerCount).toBe(0);
+      expect(route.roleHandlerCount).toBe(0);
+      expect(route.permissionListHandlerCount).toBe(0);
+      expect(route.authzHandlers).toHaveLength(1);
+      expect(route.authzHandlers[0]).toEqual({
+        kind: "scoped",
+        permission,
+        resolverKey,
+        resourceIdKey,
       });
     },
   );

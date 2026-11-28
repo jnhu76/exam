@@ -2753,6 +2753,9 @@ export const schema = {
   attemptCommandReceipts,
   examAnswerSaveReceipts,
   examAdmissions,
+  examRosterEntries,
+  admissionCredentials,
+  admissionSessions,
   staffInvitations,
   passwordResetTokens,
 };
