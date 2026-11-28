@@ -190,6 +190,26 @@ export async function adminPost(
 }
 
 /**
+ * Whether the E2E deployment appended the roster pilot pair
+ * (`PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device`), as
+ * projected by the server's ONE resolved product configuration.
+ *
+ * The default Standard E2E lane boots WITHOUT the append env; roster-pilot
+ * specs must skip there instead of red-lighting the lane. The pilot lane (or
+ * CI job) runs with the append env and then exercises them for real.
+ */
+export async function rosterPilotEnabled(
+  request: APIRequestContext,
+): Promise<boolean> {
+  const response = await request.get(`${BASE_URL}/api/system/public-config`);
+  if (!response.ok()) return false;
+  const body = (await response.json()) as {
+    product?: { enabled?: string[] };
+  };
+  return body.product?.enabled?.includes("admission.roster") ?? false;
+}
+
+/**
  * GET as admin. Returns the raw response — caller asserts status.
  */
 export async function adminGet(

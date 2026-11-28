@@ -4,6 +4,7 @@ import {
   adminApiToken,
   adminPost,
   answerTrueFalse,
+  rosterPilotEnabled,
   submitExam,
   waitForSaveSaved,
 } from "../lib/flow";
@@ -11,10 +12,11 @@ import {
 /**
  * #645 S5 — roster admission on a PUBLISHED QUEUE exam, browser-level (L4).
  *
- * Deployment shape: the runner launches the API with
+ * Deployment shape: the PILOT lane launches the API with
  * PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device
  * (scripts/e2e/run.sh is the E2E env authority), the Standard preset, and no
- * per-spec server env.
+ * per-spec server env. The default/CI Standard lane (no append) SKIPS this
+ * spec after checking the deployed public-config.
  *
  * Journey:
  *   1. staff enables roster admission on the seeded PUBLISHED paper (the
@@ -100,6 +102,12 @@ test.describe("roster admission queue journey (#645)", () => {
     browser,
     request,
   }) => {
+    if (!(await rosterPilotEnabled(request))) {
+      test.skip(
+        true,
+        "admission.roster is not appended to this E2E deployment; run the pilot lane with PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device",
+      );
+    }
     const adminToken = await adminApiToken(request);
     const exam = await seedExam(request, "roster-q", {
       requireQueue: { batchSize: 1, batchInterval: 10 },

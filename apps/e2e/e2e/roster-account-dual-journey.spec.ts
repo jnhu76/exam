@@ -13,6 +13,7 @@ import {
   adminPost,
   answerTrueFalse,
   candidateLogin,
+  rosterPilotEnabled,
   startExamFromList,
   submitExam,
   waitForSaveSaved,
@@ -22,9 +23,11 @@ import {
  * #645 W4-c — SAME exam, account + roster candidates, dual-browser journey.
  *
  * Deployment shape: `scripts/e2e/run.sh` is the only E2E env authority; the
- * caller passes PRODUCT_PRESET=standard and
+ * PILOT lane passes PRODUCT_PRESET=standard and
  * PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device. The spec
- * sets NO server env of its own.
+ * sets NO server env of its own. On the default/CI Standard lane (no append)
+ * the spec SKIPS after checking the deployed public-config, so the lane stays
+ * green without silently claiming pilot coverage.
  *
  * Journey (one published queue paper, `requireSingleActiveDevice=true` frozen
  * at publish, roster admission enabled on the published paper):
@@ -181,6 +184,12 @@ test.describe("roster + account dual-browser journey (#645 W4-c)", () => {
     browser,
   }) => {
     test.setTimeout(240_000);
+    if (!(await rosterPilotEnabled(request))) {
+      test.skip(
+        true,
+        "admission.roster is not appended to this E2E deployment; run the pilot lane with PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device",
+      );
+    }
     const adminToken = await adminApiToken(request);
 
     const seeded = await seedExam(request, "dual-journey", {
