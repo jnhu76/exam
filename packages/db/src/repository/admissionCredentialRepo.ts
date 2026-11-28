@@ -1,7 +1,7 @@
 import type { Database } from "../types.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { admissionCredentials } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -162,12 +162,15 @@ export function createAdmissionCredentialRepo(db: Database) {
     },
 
     /**
-     * Single-statement CAS consumption (the redemption entry, later slice):
-     * the UPDATE itself is the arbiter — `consumed_at IS NULL AND
-     * revoked_at IS NULL` — so two concurrent redemptions of the same
-     * digest yield exactly one winner; the loser gets `null`. The digest is
-     * globally unique (256-bit token), so no org predicate is needed for
-     * lookup; the caller enforces org/exam scope from the returned row.
+     * Single-statement CAS consumption (the redemption entry, F-08): the
+     * UPDATE itself is the arbiter — `consumed_at IS NULL AND
+     * revoked_at IS NULL AND expires_at > now` — so two concurrent
+     * redemptions of the same digest yield exactly one winner, and an
+     * EXPIRED credential is rejected by the same predicate (no
+     * preview→CAS TOCTOU window: the expiry judgement and the consumption
+     * commit in one statement). The digest is globally unique (256-bit
+     * token), so no org predicate is needed for lookup; the caller enforces
+     * org/exam scope from the returned row.
      */
     async consumeByTokenDigest(
       ctx: TenantContext | RequestContext,
@@ -182,6 +185,7 @@ export function createAdmissionCredentialRepo(db: Database) {
             eq(admissionCredentials.tokenDigest, input.tokenDigest),
             isNull(admissionCredentials.consumedAt),
             isNull(admissionCredentials.revokedAt),
+            gt(admissionCredentials.expiresAt, input.now),
           ),
         )
         .returning();

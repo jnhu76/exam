@@ -543,3 +543,67 @@ describe("roster materialization (single roster-profile write path, N-01)", () =
     ).rejects.toThrow(/revoked/);
   });
 });
+
+describe("credential TTL inside the CAS predicate (F-08)", () => {
+  it("an EXPIRED credential is rejected by the consume CAS itself (no preview TOCTOU)", async () => {
+    const repo = createAdmissionCredentialRepo(db);
+    const rosterRepo = createExamRosterRepo(db);
+    const entry = await rosterRepo.registerEntry(ctx, {
+      examId,
+      registrationKey: `ttl-${randomUUID().slice(0, 8)}`,
+      snapshot: {},
+      now: new Date(),
+    });
+    const issuedAt = new Date(Date.now() - 7_200_000);
+    const { row } = await repo.issue(ctx, {
+      examId,
+      rosterEntryId: entry.id,
+      tokenDigest: randomUUID().replace(/-/g, "").repeat(2).slice(0, 64),
+      issuedAt,
+      expiresAt: new Date(Date.now() - 3_600_000), // already expired
+      issuedBy: adminUserId,
+      operationId: `op-${randomUUID()}`,
+    });
+
+    // The CAS predicate itself carries `expires_at > now`: an expired row is
+    // NOT consumed and no session can be minted from it.
+    const consumed = await repo.consumeByTokenDigest(ctx, {
+      tokenDigest: row.tokenDigest,
+      now: new Date(),
+    });
+    expect(consumed).toBeNull();
+    const reread = await repo.findById(ctx, row.id);
+    expect(reread!.consumedAt).toBeNull();
+  });
+
+  it("expiry and consumption share one statement: a live credential still consumes exactly once", async () => {
+    const repo = createAdmissionCredentialRepo(db);
+    const rosterRepo = createExamRosterRepo(db);
+    const entry = await rosterRepo.registerEntry(ctx, {
+      examId,
+      registrationKey: `ttl-live-${randomUUID().slice(0, 8)}`,
+      snapshot: {},
+      now: new Date(),
+    });
+    const { row } = await repo.issue(ctx, {
+      examId,
+      rosterEntryId: entry.id,
+      tokenDigest: randomUUID().replace(/-/g, "").repeat(2).slice(0, 64),
+      issuedAt: new Date(),
+      expiresAt: new Date(Date.now() + 3_600_000),
+      issuedBy: adminUserId,
+      operationId: `op-${randomUUID()}`,
+    });
+    const first = await repo.consumeByTokenDigest(ctx, {
+      tokenDigest: row.tokenDigest,
+      now: new Date(),
+    });
+    expect(first!.id).toBe(row.id);
+    expect(
+      await repo.consumeByTokenDigest(ctx, {
+        tokenDigest: row.tokenDigest,
+        now: new Date(),
+      }),
+    ).toBeNull();
+  });
+});
