@@ -47,6 +47,10 @@ function usePairAppended(): void {
 let ctx: TestContext;
 let courseId: string;
 let questionId: string;
+let journeyExamIdForR2: string;
+let r2AdmittedEntryId: string;
+let rosterProfileCountBeforeR2 = 0;
+let cookieExamId: string;
 
 function adminCookies() {
   return { cookies: { "auth-token": ctx.adminToken } };
@@ -171,6 +175,32 @@ beforeAll(async () => {
     await fastify.register(attemptRoutes);
   });
   await seedCourseAndQuestion();
+  journeyExamIdForR2 = await seedPublishedExam({
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    detectTabSwitch: false,
+    disableCopyPaste: false,
+    requireQueue: true,
+    requireRosterAdmission: true,
+    batchSize: 1,
+    batchInterval: 1,
+    restrictIp: false,
+    requireLockdown: false,
+    showResultImmediately: true,
+  });
+  cookieExamId = await seedPublishedExam({
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    detectTabSwitch: false,
+    disableCopyPaste: false,
+    requireQueue: false,
+    requireRosterAdmission: true,
+    batchSize: 10,
+    batchInterval: 3,
+    restrictIp: false,
+    requireLockdown: false,
+    showResultImmediately: true,
+  });
 }, 120_000);
 
 afterAll(async () => {
@@ -194,6 +224,7 @@ describe("S4-c roster journey (published queue exam)", () => {
   let rosterEntryId: string;
   let sessionToken: string;
   let candidateProfileId: string;
+  let journeyAttemptId: string;
 
   it("enables roster admission on the PUBLISHED paper (reverse order, snapshot clean)", async () => {
     examId = await seedPublishedExam({
@@ -409,6 +440,136 @@ describe("S4-c roster journey (published queue exam)", () => {
     expect(admissions).toHaveLength(1);
     expect(admissions[0]!.consumedAt).not.toBeNull();
     expect(admissions[0]!.consumedAttemptId).toBe(attempt.id);
+    journeyAttemptId = attempt.id as string;
+  });
+
+  it("the session reads its own exam only (GET /candidate/exams lists just this exam)", async () => {
+    // Enroll the SAME roster profile into a second, non-roster exam — the
+    // session must never see it (ADR-030 D3:449-455).
+    const otherExamId = await seedPublishedExam({
+      shuffleQuestions: false,
+      shuffleOptions: false,
+      detectTabSwitch: false,
+      disableCopyPaste: false,
+      requireQueue: false,
+      requireRosterAdmission: false,
+      batchSize: 10,
+      batchInterval: 3,
+      restrictIp: false,
+      requireLockdown: false,
+      showResultImmediately: true,
+    });
+    const enroll = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${otherExamId}/enrollments`,
+      payload: { candidateIds: [candidateProfileId] },
+      ...adminCookies(),
+    });
+    expect(enroll.statusCode, enroll.body).toBe(200);
+
+    const list = await ctx.app.inject({
+      method: "GET",
+      url: "/api/candidate/exams",
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(list.statusCode, list.body).toBe(200);
+    const listed = list.json() as Array<{ examId: string }>;
+    expect(listed.map((e) => e.examId)).toEqual([examId]);
+
+    // The other exam's detail is invisible to the session (exam-scope pin →
+    // anti-enumeration 404), even though the profile holds an enrollment.
+    const foreign = await ctx.app.inject({
+      method: "GET",
+      url: `/api/candidate/exams/${otherExamId}`,
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(foreign.statusCode).toBe(404);
+  });
+
+  it("the session takes the paper, saves an answer and submits (own-attempt by candidateId+examId)", async () => {
+    const take = await ctx.app.inject({
+      method: "GET",
+      url: `/api/candidate/attempts/${journeyAttemptId}/take`,
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(take.statusCode, take.body).toBe(200);
+    expect(take.json().questions).toHaveLength(1);
+    expect(take.json().questions[0].id).toBe(questionId);
+
+    const save = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${journeyAttemptId}/answers/${questionId}`,
+      payload: {
+        attemptId: journeyAttemptId,
+        questionId,
+        answer: "b",
+        clientSeq: 1,
+        clientSavedAt: new Date().toISOString(),
+        baseVersion: 0,
+      },
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(save.statusCode, save.body).toBe(200);
+    expect(save.json().accepted).toBe(true);
+
+    const submit = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${journeyAttemptId}/submit`,
+      payload: { attemptId: journeyAttemptId },
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(submit.statusCode, submit.body).toBe(200);
+    expect(submit.json().status).toMatch(/submitted|graded/);
+
+    // Anti-enumeration across principals: an unknown attempt id is 404.
+    const unknown = await ctx.app.inject({
+      method: "GET",
+      url: `/api/candidate/attempts/${randomUUID()}/take`,
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(unknown.statusCode).toBe(404);
+
+    // A DIFFERENT roster candidate on the SAME exam gets the same 404 for
+    // this attempt (the own-attempt gate's candidateId predicate) — the
+    // session scope is the candidate × exam pair, not the exam alone.
+    const second = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/roster`,
+      payload: { registrationKey: "s-101", snapshot: { name: "赵六" } },
+      ...adminCookies(),
+    });
+    expect(second.statusCode, second.body).toBe(201);
+    const secondCredential = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/admission-credentials`,
+      payload: {
+        rosterEntryId: second.json().id,
+        operationId: `op-${randomUUID()}`,
+        ttlSeconds: 3_600,
+      },
+      ...adminCookies(),
+    });
+    const secondRedeem = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token: secondCredential.json().token },
+    });
+    expect(secondRedeem.statusCode).toBe(200);
+    const secondSetCookie = secondRedeem.headers["set-cookie"] as unknown;
+    const secondCookieLine = (
+      Array.isArray(secondSetCookie) ? secondSetCookie[0] : secondSetCookie
+    ) as string;
+    const secondSession = secondCookieLine
+      .split(";")[0]!
+      .split("=")
+      .slice(1)
+      .join("=");
+    const crossCandidate = await ctx.app.inject({
+      method: "GET",
+      url: `/api/candidate/attempts/${journeyAttemptId}/take`,
+      cookies: { "admission-session": secondSession },
+    });
+    expect(crossCandidate.statusCode).toBe(404);
   });
 });
 
@@ -493,5 +654,230 @@ describe("S4-c ordinary account exams keep current behavior", () => {
     });
     expect(start.statusCode, start.body).toBe(201);
     expect(start.json().questionSnapshot).toHaveLength(1);
+  });
+});
+
+describe("S4-c R2 — withdrawing the ceiling stops NEW entry, keeps admitted sessions", () => {
+  beforeAll(async () => {
+    // R2 fixture: one entry that gets admitted before the withdrawal.
+    const registered = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${journeyExamIdForR2}/roster`,
+      payload: {
+        registrationKey: "r2-admitted",
+        snapshot: { name: "R2 已换" },
+      },
+      ...adminCookies(),
+    });
+    expect(registered.statusCode, registered.body).toBe(201);
+    r2AdmittedEntryId = registered.json().id;
+  });
+
+  it("rejects a valid un-redeemed credential with the SAME shape once admission.roster is withdrawn (no session, no materialization)", async () => {
+    // A roster row that was never materialized (a registered-but-unclaimed
+    // row can exist from a pre-withdrawal deployment / direct provisioning).
+    const now = new Date();
+    const entryId = randomUUID();
+    await ctx.db.insert(schema.examRosterEntries).values({
+      id: entryId,
+      organizationId: ctx.org.id,
+      examId: journeyExamIdForR2,
+      registrationKey: "r2-entry",
+      snapshot: { name: "R2 考生" },
+      status: "registered",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Issue while the trial ceiling is still admitted.
+    const issue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${journeyExamIdForR2}/admission-credentials`,
+      payload: {
+        rosterEntryId: entryId,
+        operationId: `op-${randomUUID()}`,
+        ttlSeconds: 3_600,
+      },
+      ...adminCookies(),
+    });
+    expect(issue.statusCode, issue.body).toBe(201);
+    const token = issue.json().token as string;
+
+    const before = await ctx.db
+      .select()
+      .from(schema.admissionSessions)
+      .where(eq(schema.admissionSessions.examId, journeyExamIdForR2));
+    expect(before).toHaveLength(0);
+    // Roster-profile count authority for the "no materialization" assertion.
+    rosterProfileCountBeforeR2 = (
+      await ctx.db
+        .select()
+        .from(schema.candidateProfiles)
+        .where(
+          and(
+            eq(schema.candidateProfiles.organizationId, ctx.org.id),
+            eq(schema.candidateProfiles.source, "roster"),
+          ),
+        )
+    ).length;
+
+    // R2: withdraw the bootstrap append configuration (restart-equivalent).
+    delete process.env.PRODUCT_CAPABILITIES_APPEND;
+    resetRuntimeConfigForTest();
+    resetResolvedProductConfigurationForTest();
+    try {
+      const redeem = await ctx.app.inject({
+        method: "POST",
+        url: "/api/admission-sessions/redeem",
+        payload: { token },
+      });
+      const unknown = await ctx.app.inject({
+        method: "POST",
+        url: "/api/admission-sessions/redeem",
+        payload: { token: "r2-unknown-token-000000000000" },
+      });
+      expect(redeem.statusCode).toBe(409);
+      expect(unknown.statusCode).toBe(409);
+      // Same shape: the withdrawal is indistinguishable from an invalid
+      // credential (no configuration/existence oracle).
+      const strip = (body: string) => {
+        const parsed = JSON.parse(body) as { error: Record<string, unknown> };
+        delete (parsed.error as Record<string, unknown>).requestId;
+        return parsed.error;
+      };
+      expect(strip(redeem.body)).toEqual(strip(unknown.body));
+
+      // No new admission session and NO materialization happened.
+      const after = await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.examId, journeyExamIdForR2));
+      expect(after).toHaveLength(0);
+      const entry = await ctx.db
+        .select()
+        .from(schema.examRosterEntries)
+        .where(eq(schema.examRosterEntries.id, entryId));
+      expect(entry[0]!.candidateProfileId).toBeNull();
+      expect(entry[0]!.status).toBe("registered");
+      const rosterProfiles = await ctx.db
+        .select()
+        .from(schema.candidateProfiles)
+        .where(
+          and(
+            eq(schema.candidateProfiles.organizationId, ctx.org.id),
+            eq(schema.candidateProfiles.source, "roster"),
+          ),
+        );
+      // The journey's own materialized profile is the only roster profile —
+      // the rejected redemption created none.
+      expect(rosterProfiles.length).toBe(rosterProfileCountBeforeR2);
+    } finally {
+      usePairAppended();
+    }
+  });
+
+  it("an already-redeemed session keeps working after the ceiling is withdrawn (admitted = admitted)", async () => {
+    // Fresh entry + credential + redemption under the trial ceiling.
+    const issue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${journeyExamIdForR2}/admission-credentials`,
+      payload: {
+        rosterEntryId: r2AdmittedEntryId,
+        operationId: `op-${randomUUID()}`,
+        ttlSeconds: 3_600,
+      },
+      ...adminCookies(),
+    });
+    expect(issue.statusCode, issue.body).toBe(201);
+    const redeem = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token: issue.json().token },
+    });
+    expect(redeem.statusCode).toBe(200);
+    const setCookie = redeem.headers["set-cookie"] as unknown;
+    const cookieLine = (
+      Array.isArray(setCookie) ? setCookie[0] : setCookie
+    ) as string;
+    const admittedSession = cookieLine
+      .split(";")[0]!
+      .split("=")
+      .slice(1)
+      .join("=");
+
+    delete process.env.PRODUCT_CAPABILITIES_APPEND;
+    resetRuntimeConfigForTest();
+    resetResolvedProductConfigurationForTest();
+    try {
+      // The admitted candidate's session still authorizes the protected
+      // entry: queue join succeeds and the admission row is created.
+      const queue = await ctx.app.inject({
+        method: "POST",
+        url: `/api/attempts/${journeyExamIdForR2}/queue`,
+        cookies: { "admission-session": admittedSession },
+      });
+      expect(queue.statusCode, queue.body).toBe(200);
+    } finally {
+      usePairAppended();
+    }
+  });
+});
+
+describe("S4-c admission-session cookie transport policy", () => {
+  it("sets Secure only when the canonical origin is https (F-03)", async () => {
+    const original = process.env.PUBLIC_WEB_ORIGIN;
+    const redeemFresh = async (): Promise<string> => {
+      const register = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${cookieExamId}/roster`,
+        payload: {
+          registrationKey: `cookie-${randomUUID().slice(0, 8)}`,
+          snapshot: { name: "Cookie 考生" },
+        },
+        ...adminCookies(),
+      });
+      expect(register.statusCode, register.body).toBe(201);
+      const issue = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${cookieExamId}/admission-credentials`,
+        payload: {
+          rosterEntryId: register.json().id,
+          operationId: `op-${randomUUID()}`,
+          ttlSeconds: 3_600,
+        },
+        ...adminCookies(),
+      });
+      expect(issue.statusCode, issue.body).toBe(201);
+      const redeem = await ctx.app.inject({
+        method: "POST",
+        url: "/api/admission-sessions/redeem",
+        payload: { token: issue.json().token },
+      });
+      expect(redeem.statusCode, redeem.body).toBe(200);
+      const setCookie = redeem.headers["set-cookie"] as unknown;
+      return (Array.isArray(setCookie) ? setCookie[0] : setCookie) as string;
+    };
+
+    try {
+      process.env.PUBLIC_WEB_ORIGIN = "https://exam.example.test";
+      resetRuntimeConfigForTest();
+      resetResolvedProductConfigurationForTest();
+      const httpsCookie = await redeemFresh();
+      expect(httpsCookie.toLowerCase()).toContain("secure");
+
+      process.env.PUBLIC_WEB_ORIGIN = "http://localhost:5173";
+      resetRuntimeConfigForTest();
+      resetResolvedProductConfigurationForTest();
+      const httpCookie = await redeemFresh();
+      expect(httpCookie.toLowerCase()).not.toContain("secure");
+    } finally {
+      if (original === undefined) {
+        delete process.env.PUBLIC_WEB_ORIGIN;
+      } else {
+        process.env.PUBLIC_WEB_ORIGIN = original;
+      }
+      resetRuntimeConfigForTest();
+      resetResolvedProductConfigurationForTest();
+    }
   });
 });

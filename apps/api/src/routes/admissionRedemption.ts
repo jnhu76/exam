@@ -8,6 +8,8 @@ import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCred
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import type { Exam, RequestContext } from "@exam/domain";
+import { getRuntimeConfig } from "../config/runtimeConfig.js";
+import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
 
 /**
  * Credential redemption — the CANDIDATE-facing admission entry (ADR-030
@@ -155,6 +157,17 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       if (!exam.controlFlags.requireRosterAdmission) {
         return reject();
       }
+      // R2 (Q9 ruling): the DEPLOYMENT ceiling is the authoritative gate for
+      // NEW entry. When the bootstrap append configuration is withdrawn
+      // (admission.roster no longer admitted), a holder of a still-valid,
+      // un-redeemed credential must NOT be able to enter — the SAME-shape
+      // rejection keeps the withdrawal indistinguishable from an invalid
+      // credential (no existence or configuration oracle). Already-redeemed
+      // sessions are unaffected: the authenticate path never consults the
+      // ceiling, so admitted candidates keep queueing/answering/submitting.
+      if (!getResolvedProductConfiguration().allows("admission.roster")) {
+        return reject();
+      }
 
       let sessionToken: string;
       try {
@@ -195,13 +208,14 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // COOKIE-ONLY delivery (HttpOnly + SameSite=Strict; never body/URL).
+      // `Secure` derives from the canonical origin scheme through the ONE
+      // transport-policy authority (publicWebOrigin.isSecure — the same
+      // derivation the auth cookie uses), so an https origin hardens the
+      // cookie and a LAN/on-prem http origin keeps it deliverable.
       reply.setCookie(ADMISSION_SESSION_COOKIE, sessionToken, {
         httpOnly: true,
         sameSite: "strict",
-        secure: false, // canonical-origin scheme derives the wire policy;
-        // LAN/on-prem HTTP deployments stay reachable (PUBLIC_WEB_ORIGIN
-        // owns Secure when an https origin is configured — the auth cookie
-        // follows the same derivation; revisit together in W3 hardening).
+        secure: getRuntimeConfig().publicWebOrigin.isSecure,
         path: "/",
       });
       return reply.code(200).send({

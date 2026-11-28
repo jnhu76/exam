@@ -126,6 +126,7 @@ function toQueueStatusResponse(
 async function getCandidateProfile(
   fastify: Parameters<FastifyPluginAsync>[0],
   ctx: RequestContext,
+  db: Parameters<FastifyPluginAsync>[0]["db"] = fastify.db,
 ) {
   // ADR-030 D3 (#645): a credential-session principal IS its own candidate
   // profile anchor — the session's candidateId resolves directly (the
@@ -133,7 +134,7 @@ async function getCandidateProfile(
   // cannot resolve it). The session's single-exam scope was already pinned
   // by the eligibility gate before the handler runs.
   if ("kind" in ctx && ctx.kind === "candidate_session") {
-    const profile = await createCandidateRepo(fastify.db).findById(
+    const profile = await createCandidateRepo(db).findById(
       ctx,
       ctx.candidateId,
     );
@@ -142,7 +143,7 @@ async function getCandidateProfile(
     }
     return profile;
   }
-  const candidateProfile = await createCandidateRepo(fastify.db).findByUserId(
+  const candidateProfile = await createCandidateRepo(db).findByUserId(
     ctx,
     ctx.actorId,
   );
@@ -328,20 +329,33 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     },
     async (request) => {
       const ctx = getRequestContext(request);
-      const candidateRepo = createCandidateRepo(fastify.db);
-      const candidateProfile = await candidateRepo.findByUserId(
-        ctx,
-        ctx.actorId,
-      );
+      // Profile-less account candidates keep the documented empty-list
+      // contract (never a 404); a credential session resolves its own
+      // profile id directly.
+      const candidateProfile =
+        "kind" in ctx && ctx.kind === "candidate_session"
+          ? await createCandidateRepo(fastify.db).findById(ctx, ctx.candidateId)
+          : await createCandidateRepo(fastify.db).findByUserId(
+              ctx,
+              ctx.actorId,
+            );
       if (!candidateProfile) {
         return [];
       }
 
       const enrollmentRepo = createEnrollmentRepo(fastify.db);
-      const enrollments = await enrollmentRepo.findByCandidate(
+      const allEnrollments = await enrollmentRepo.findByCandidate(
         ctx,
         candidateProfile.id,
       );
+      // ADR-030 D3:449-455 (#645): a credential-session principal lists ONLY
+      // its own exam — never the profile's other enrollments (the session is
+      // scoped to one exam; other exams of the same candidate are
+      // unreachable, including before the queue-join enrollment exists).
+      const enrollments =
+        "kind" in ctx && ctx.kind === "candidate_session"
+          ? allEnrollments.filter((e) => e.examId === ctx.examId)
+          : allEnrollments;
 
       const attemptRepo = createAttemptRepo(fastify.db);
       // ADR-006: one operation now for this list request.
@@ -1034,10 +1048,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         fastify.db,
         async (tx) => {
           const txRepo = createAttemptRepo(tx);
-          const candidateProfile = await createCandidateRepo(tx).findByUserId(
-            ctx,
-            ctx.actorId,
-          );
+          const candidateProfile = await getCandidateProfile(fastify, ctx, tx);
           if (!candidateProfile) {
             // i18n-copy-allow: developer-diagnostic — thrown message never reaches the client; the error handler serializes the code only
             throw new NotFoundError("候选人资料不存在");
@@ -1238,9 +1249,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       const ctx = getRequestContext(request);
       const { attemptId } = parsed.data;
 
-      const candidateProfile = await createCandidateRepo(
-        fastify.db,
-      ).findByUserId(ctx, ctx.actorId);
+      const candidateProfile = await getCandidateProfile(fastify, ctx);
       if (!candidateProfile) {
         throw new NotFoundError("Candidate profile not found");
       }
