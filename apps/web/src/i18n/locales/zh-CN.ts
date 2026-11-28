@@ -808,6 +808,12 @@ const zhCN = {
     error: {
       loadFailed: "加载成绩失败",
     },
+    // ADR-030 D6 / Q8-a: roster (credential-session) candidates have no
+    // self-service result; staff deliver the published results.
+    submitted: {
+      title: "已交卷",
+      body: "答卷已提交。成绩将由考务人员在发布后统一交付。",
+    },
     summary: {
       // Threshold-only form: the candidate result DTO carries no full-marks
       // field (minimal projection), so this surface states the requirement

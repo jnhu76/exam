@@ -16,6 +16,7 @@ import attemptRoutes from "../attempts.js";
 import courseRoutes from "../course.js";
 import questionRoutes from "../question.js";
 import examRoutes from "../exam.js";
+import authRoutes from "../auth.js";
 
 /**
  * S4-c end-to-end API journey (ADR-030 D3 + Q4-d, #645, Owner ruling 3):
@@ -167,6 +168,7 @@ async function seedPublishedExam(
 beforeAll(async () => {
   usePairAppended();
   ctx = await buildTestApp(async (fastify) => {
+    await fastify.register(authRoutes, { prefix: "/auth" });
     await fastify.register(courseRoutes);
     await fastify.register(questionRoutes);
     await fastify.register(examRoutes, { prefix: "" });
@@ -357,6 +359,22 @@ describe("S4-c roster journey (published queue exam)", () => {
     // The session token is COOKIE-ONLY: never body, never URL.
     expect(redeem.body).not.toContain(token);
     sessionToken = cookieLine.split(";")[0]!.split("=").slice(1).join("=");
+
+    // ADR-030 D3: /auth/me projects the credential-session identity (the
+    // SPA's session-restore probe) — no users row, Candidate role, the
+    // ADR-fixed capability subset, and the roster snapshot's display name.
+    const me = await ctx.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(me.statusCode, me.body).toBe(200);
+    const meBody = me.json();
+    expect(meBody.id).toBe(candidateProfileId);
+    expect(meBody.role).toBe("Candidate");
+    expect(meBody.name).toBe("王五");
+    expect(meBody.capabilities).toContain("exam.take");
+    expect(meBody.capabilities).not.toContain("score.own.view");
 
     const sessions = await ctx.db
       .select()

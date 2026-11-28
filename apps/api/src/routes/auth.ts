@@ -28,6 +28,7 @@ import {
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { signJWT, verifyJWT } from "@exam/auth/session";
 import { createUserRepo } from "@exam/db/repository/userRepo";
+import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createUserRoleAssignmentRepo } from "@exam/db/repository/userRoleAssignmentRepo";
 import { createOrganizationRepo } from "@exam/db/repository/organizationRepo";
 import { createStaffInvitationRepo } from "@exam/db/repository/staffInvitationRepo";
@@ -574,8 +575,34 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
      * MeResponseSchema; 404 if the user no longer exists.
      */
     async (request, reply) => {
-      const userRepo = createUserRepo(fastify.db);
       const ctx = getRequestContext(request);
+      // ADR-030 D3 (#645): a credential-session principal is a first-class
+      // request subject (no users row). Its /auth/me projection is the
+      // session identity: the materialized candidate profile id, a stable
+      // roster label (the frozen snapshot's name when present), the fixed
+      // Candidate role and the ADR-fixed capability subset resolved at
+      // authenticate time. The SPA's session-restore probe consumes this.
+      if ("kind" in ctx && ctx.kind === "candidate_session") {
+        const rosterEntry = await createExamRosterRepo(
+          fastify.db,
+        ).findByCandidateProfileId(ctx, ctx.candidateId);
+        const snapshotName = rosterEntry?.snapshot?.name;
+        const displayName =
+          typeof snapshotName === "string" && snapshotName.trim() !== ""
+            ? snapshotName
+            : "名册考生";
+        return reply.code(200).send(
+          MeResponseSchema.parse({
+            id: ctx.candidateId,
+            username: `roster-${ctx.candidateId.slice(0, 8)}`,
+            name: displayName,
+            role: "Candidate",
+            organizationId: ctx.organizationId,
+            capabilities: ctx.capabilities,
+          }),
+        );
+      }
+      const userRepo = createUserRepo(fastify.db);
       const user = await userRepo.findByOrganizationAndId(ctx, ctx.actorId);
 
       if (!user) {

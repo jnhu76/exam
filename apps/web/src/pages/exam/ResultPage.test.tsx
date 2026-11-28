@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
+import { AuthProvider } from "@/contexts/AuthContext";
 import { ResultPage } from "./ResultPage";
 
 // The shell's viewport switch is CSS-only, so BOTH representations of the
@@ -48,6 +49,7 @@ vi.mock("@/lib/api", () => ({
   api: {
     get: vi.fn(),
   },
+  setNavigate: vi.fn(),
 }));
 
 const getMock = vi.mocked(api.get);
@@ -971,5 +973,33 @@ describe("ResultPage", () => {
     expect(await screen.findByTestId("result-status-message")).toBeVisible();
     expect(screen.queryByTestId("result-total-score")).not.toBeInTheDocument();
     expect(screen.queryByText("已通过")).not.toBeInTheDocument();
+  });
+});
+
+describe("ResultPage — credential-session candidates have no self-service result (Q8-a, #645)", () => {
+  it("shows the submission confirmation instead of a load error when the principal has no score capability", async () => {
+    getMock.mockRejectedValueOnce(new Error("PERMISSION_DENIED"));
+    render(
+      <MemoryRouter initialEntries={["/exam/attempt-1/result"]}>
+        <AuthProvider
+          initialUser={{
+            id: "11111111-1111-4111-8111-111111111111",
+            username: "roster-1111",
+            name: "名册考生",
+            role: "Candidate",
+            organizationId: "22222222-2222-4222-8222-222222222222",
+            capabilities: ["exam.take", "attempt.start"],
+          }}
+        >
+          <Routes>
+            <Route path="/exam/:attemptId/result" element={<ResultPage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByTestId("result-no-self-service"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("result-total-score")).toBeNull();
   });
 });

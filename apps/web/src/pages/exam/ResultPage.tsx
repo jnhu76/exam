@@ -29,6 +29,9 @@ import { ContentDocumentRenderer } from "@/components/shared/content/ContentDocu
 import { ContentScrollFocusContext } from "@/components/shared/content/ContentScrollViewport";
 import { useVerticalOverflowObservation } from "@/hooks/useVerticalOverflowObservation";
 import { api } from "@/lib/api";
+import { useOptionalAuthContext } from "@/contexts/AuthContext";
+import { can } from "@/lib/capabilities";
+import { Permission } from "@exam/authz";
 import { getTypeLabel } from "@/lib/constants";
 import { routes } from "@/lib/routes";
 import { Button } from "@/components/ui/button";
@@ -441,6 +444,8 @@ export function ResultPage() {
   const { attemptId } = useParams<{ attemptId: string }>();
   const navigate = useNavigate();
   const { t } = useTranslation();
+  // Optional: this page also renders in isolated tests without AuthProvider.
+  const user = useOptionalAuthContext()?.user ?? null;
   // The visible snapshot is bound to the attemptId that produced it: an
   // attempt switch (this page is NOT remounted per :attemptId) must render
   // the current attempt's loading state — never the previous attempt's
@@ -492,6 +497,31 @@ export function ResultPage() {
   const result =
     snapshot && snapshot.attemptId === attemptId ? snapshot.result : null;
 
+  // ADR-030 D6 / Q8-a (#645): a credential-session candidate has NO
+  // self-service result surface (scores remain delivered by authorized
+  // staff after the publication gate). Its truthful result view is the
+  // submission confirmation — never a score and never a generic "load
+  // failed" error for an access the product deliberately does not grant.
+  const noSelfServiceResult =
+    user !== null &&
+    !can(user, Permission.ScoreOwnView) &&
+    can(user, Permission.ExamTake);
+  if (currentFailure && noSelfServiceResult) {
+    return (
+      <PageContainer role="candidate" className="flex flex-col gap-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("candidateResult.submitted.title")}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="type-secondary" data-testid="result-no-self-service">
+              {t("candidateResult.submitted.body")}
+            </p>
+          </CardContent>
+        </Card>
+      </PageContainer>
+    );
+  }
   if (currentFailure)
     return <ErrorState message={currentFailure.message} onRetry={loadResult} />;
   if (!result) return <LoadingState />;

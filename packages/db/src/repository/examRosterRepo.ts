@@ -157,6 +157,28 @@ export function createExamRosterRepo(db: Database) {
     },
 
     /**
+     * Resolves the roster entry materialized INTO a candidate profile (the
+     * credential-session /auth/me display-name projection). Returns the row
+     * regardless of lifecycle status; the caller owns what it needs.
+     */
+    async findByCandidateProfileId(
+      ctx: TenantContext | RequestContext,
+      candidateProfileId: string,
+    ): Promise<RosterEntryRow | null> {
+      const rows = await db
+        .select()
+        .from(examRosterEntries)
+        .where(
+          and(
+            eq(examRosterEntries.organizationId, orgId(ctx)),
+            eq(examRosterEntries.candidateProfileId, candidateProfileId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
      * THE single roster-profile materialization entry (#645 N-01 / D3):
      * idempotently creates the account-less candidate profile for a roster
      * row and backfills the roster row, in the CALLER'S transaction.
