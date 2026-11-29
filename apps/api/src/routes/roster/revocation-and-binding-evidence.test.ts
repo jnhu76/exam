@@ -426,6 +426,184 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     expect(rows).toHaveLength(1);
   });
 
+  it("W-03 S1 — revoking a redeemed, not-started session blocks the next protected read with no attempt side effects", async () => {
+    const examId = await seedRosterExam(false);
+    const entryId = await registerEntry(examId, "w03-s1");
+    const token = await issueCredential(examId, entryId);
+    const redeemRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token },
+    });
+    expect(redeemRes.statusCode, redeemRes.body).toBe(200);
+    const session = sessionCookieFrom(redeemRes);
+    const sessionRow = (
+      await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.examId, examId))
+    )[0]!;
+    expect(sessionRow.revokedAt).toBeNull();
+
+    // The redeemed session works before revocation (S1 = redeemed, not queued).
+    const before = await ctx.app.inject({
+      method: "GET",
+      url: "/api/candidate/exams",
+      cookies: { "admission-session": session },
+    });
+    expect(before.statusCode, before.body).toBe(200);
+
+    const attemptsBefore = await ctx.db
+      .select()
+      .from(schema.examAttempts)
+      .where(eq(schema.examAttempts.examId, examId));
+    const leasesBefore = await ctx.db
+      .select()
+      .from(schema.attemptLeases)
+      .where(eq(schema.attemptLeases.organizationId, ctx.org.id));
+    expect(attemptsBefore).toHaveLength(0);
+
+    const revoke = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/exams/${examId}/admission-sessions/${sessionRow.id}`,
+      ...adminCookies(),
+    });
+    expect(revoke.statusCode, revoke.body).toBe(200);
+
+    // NEXT protected operations: the revoked session is refused at authenticate.
+    const nextRead = await ctx.app.inject({
+      method: "GET",
+      url: "/api/candidate/exams",
+      cookies: { "admission-session": session },
+    });
+    expect(nextRead.statusCode).toBe(401);
+    const nextQueue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": session },
+    });
+    expect(nextQueue.statusCode).toBe(401);
+
+    // No attempt / lease / admission fact was created by the revoke.
+    const attemptsAfter = await ctx.db
+      .select()
+      .from(schema.examAttempts)
+      .where(eq(schema.examAttempts.examId, examId));
+    const leasesAfter = await ctx.db
+      .select()
+      .from(schema.attemptLeases)
+      .where(eq(schema.attemptLeases.organizationId, ctx.org.id));
+    const admissions = await ctx.db
+      .select()
+      .from(schema.examAdmissions)
+      .where(eq(schema.examAdmissions.examId, examId));
+    expect(attemptsAfter).toHaveLength(0);
+    expect(leasesAfter).toHaveLength(leasesBefore.length);
+    expect(admissions).toHaveLength(0);
+    const sessionAfter = (
+      await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.id, sessionRow.id))
+    )[0]!;
+    expect(sessionAfter.revokedAt).not.toBeNull();
+
+    const rows = await auditRows("admission.session.revoke", sessionRow.id);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("W-03 S2 — revoking a queued, attempt-less session blocks the next action and leaves the admission row unconsumed", async () => {
+    const examId = await seedRosterExam(true);
+    const entryId = await registerEntry(examId, "w03-s2");
+    const token = await issueCredential(examId, entryId);
+    const redeemRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token },
+    });
+    expect(redeemRes.statusCode, redeemRes.body).toBe(200);
+    const session = sessionCookieFrom(redeemRes);
+
+    // S2 = admitted in the queue, still NO attempt.
+    const queue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": session },
+    });
+    expect(queue.statusCode, queue.body).toBe(200);
+    expect(queue.json().status).toBe("ready");
+    const admission = (
+      await ctx.db
+        .select()
+        .from(schema.examAdmissions)
+        .where(eq(schema.examAdmissions.examId, examId))
+    )[0]!;
+    expect(admission.admittedAt).not.toBeNull();
+    expect(admission.consumedAt).toBeNull();
+
+    const sessionRow = (
+      await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.examId, examId))
+    )[0]!;
+    const leasesBefore = await ctx.db
+      .select()
+      .from(schema.attemptLeases)
+      .where(eq(schema.attemptLeases.organizationId, ctx.org.id));
+
+    const revoke = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/exams/${examId}/admission-sessions/${sessionRow.id}`,
+      ...adminCookies(),
+    });
+    expect(revoke.statusCode, revoke.body).toBe(200);
+
+    // NEXT protected action and read: both refused at authenticate.
+    const nextQueue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": session },
+    });
+    expect(nextQueue.statusCode).toBe(401);
+    const nextRead = await ctx.app.inject({
+      method: "GET",
+      url: "/api/candidate/exams",
+      cookies: { "admission-session": session },
+    });
+    expect(nextRead.statusCode).toBe(401);
+
+    // No attempt was created and the admitted admission row is untouched.
+    const attempts = await ctx.db
+      .select()
+      .from(schema.examAttempts)
+      .where(eq(schema.examAttempts.examId, examId));
+    const leasesAfter = await ctx.db
+      .select()
+      .from(schema.attemptLeases)
+      .where(eq(schema.attemptLeases.organizationId, ctx.org.id));
+    const admissionAfter = (
+      await ctx.db
+        .select()
+        .from(schema.examAdmissions)
+        .where(eq(schema.examAdmissions.id, admission.id))
+    )[0]!;
+    expect(attempts).toHaveLength(0);
+    expect(leasesAfter).toHaveLength(leasesBefore.length);
+    expect(admissionAfter.admittedAt).toEqual(admission.admittedAt);
+    expect(admissionAfter.consumedAt).toBeNull();
+    const sessionAfter = (
+      await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.id, sessionRow.id))
+    )[0]!;
+    expect(sessionAfter.revokedAt).not.toBeNull();
+
+    const rows = await auditRows("admission.session.revoke", sessionRow.id);
+    expect(rows).toHaveLength(1);
+  });
+
   it("credential revoke blocks the NEXT redemption (same shape) and audits admission.credential.revoke", async () => {
     const examId = await seedRosterExam(false);
     const entryId = await registerEntry(examId, "n03-cred");
