@@ -335,6 +335,13 @@ describe("W-04 S1/S2 — replaying a consumed credential mints nothing", () => {
       .where(eq(schema.examAdmissions.examId, examId));
     expect(admissions).toHaveLength(1);
     expect(admissions[0]!.consumedAt).toBeNull();
+    // S2 means queued but still no attempt: the replay must not have started
+    // this admission (an attempt would consume the admission row).
+    const attempts = await ctx.db
+      .select()
+      .from(schema.examAttempts)
+      .where(eq(schema.examAttempts.examId, examId));
+    expect(attempts).toHaveLength(0);
     const rosterProfilesAfter = await ctx.db
       .select()
       .from(schema.candidateProfiles)
