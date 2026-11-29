@@ -187,7 +187,7 @@ test.describe("roster + account dual-browser journey (#645 W4-c)", () => {
     if (!(await rosterPilotEnabled(request))) {
       test.skip(
         true,
-        "admission.roster is not appended to this E2E deployment; run the pilot lane with PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device",
+        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane runs with the append pair and skips nothing",
       );
     }
     const adminToken = await adminApiToken(request);
