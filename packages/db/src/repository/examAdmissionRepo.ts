@@ -1,5 +1,5 @@
 import type { Database } from "../types.js";
-import { examAdmissions } from "../schema/pg.js";
+import { examAdmissionTerminations, examAdmissions } from "../schema/pg.js";
 import { resolveOptionalOrganizationId } from "./baseRepo.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
@@ -31,6 +31,22 @@ function toRecord(row: AdmissionSelect): AdmissionRow {
     admittedAt: row.admittedAt,
     consumedAt: row.consumedAt,
     consumedAttemptId: row.consumedAttemptId,
+    canceledAt: null,
+  };
+}
+
+function toTerminatedRecord(
+  row: typeof examAdmissionTerminations.$inferSelect,
+): AdmissionRow {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    examId: row.examId,
+    candidateId: row.candidateId,
+    joinedAt: row.joinedAt,
+    admittedAt: row.admittedAt,
+    consumedAt: null,
+    consumedAttemptId: null,
     canceledAt: row.canceledAt,
   };
 }
@@ -76,7 +92,6 @@ export function createExamAdmissionRepo(db: Database) {
               eq(examAdmissions.examId, input.examId),
               eq(examAdmissions.candidateId, input.candidateId),
               isNull(examAdmissions.consumedAt),
-              isNull(examAdmissions.canceledAt),
             ),
           )
           .limit(1);
@@ -100,7 +115,11 @@ export function createExamAdmissionRepo(db: Database) {
                 examAdmissions.examId,
                 examAdmissions.candidateId,
               ],
-              where: sql`consumed_at IS NULL AND canceled_at IS NULL`,
+              // Exact v0.0.17 arbiter predicate. The index predicate must not
+              // be stronger than this (`canceled_at` is archived, not a live
+              // column): a stronger predicate breaks the old image's
+              // ON CONFLICT inference during the R1 window (42P10).
+              where: sql`consumed_at IS NULL`,
             })
             .returning();
           if (inserted[0]) {
@@ -150,7 +169,6 @@ export function createExamAdmissionRepo(db: Database) {
             eq(examAdmissions.examId, examId),
             eq(examAdmissions.candidateId, candidateId),
             isNull(examAdmissions.consumedAt),
-            isNull(examAdmissions.canceledAt),
           ),
         )
         .limit(1);
@@ -192,11 +210,9 @@ export function createExamAdmissionRepo(db: Database) {
           and(
             eq(examAdmissions.organizationId, organizationId),
             eq(examAdmissions.examId, examId),
-            // Canceled rows left the schedule: they hold no batch slot
-            // anymore (ADR-030 D3 S2), so they are not ahead of anyone.
-            isNull(examAdmissions.canceledAt),
-            // Stable schedule ordinal: all non-canceled memberships
-            // (active + consumed).
+            // Stable schedule ordinal: all live memberships (active +
+            // consumed). Terminated rows were archived and hold no batch
+            // slot anymore (ADR-030 D3 S2), so they are not ahead of anyone.
             or(
               lt(examAdmissions.joinedAt, joinedAt),
               and(
@@ -225,7 +241,6 @@ export function createExamAdmissionRepo(db: Database) {
             eq(examAdmissions.organizationId, organizationId),
             eq(examAdmissions.examId, examId),
             isNull(examAdmissions.consumedAt),
-            isNull(examAdmissions.canceledAt),
             // UI position ordering key: (joined_at, id) over active rows.
             or(
               lt(examAdmissions.joinedAt, joinedAt),
@@ -249,12 +264,7 @@ export function createExamAdmissionRepo(db: Database) {
         .update(examAdmissions)
         .set({ admittedAt, updatedAt: admittedAt })
         .where(
-          and(
-            eq(examAdmissions.id, id),
-            isNull(examAdmissions.admittedAt),
-            // A canceled membership is terminal: it can never be admitted.
-            isNull(examAdmissions.canceledAt),
-          ),
+          and(eq(examAdmissions.id, id), isNull(examAdmissions.admittedAt)),
         )
         .returning();
       return rows[0] ? toRecord(rows[0]) : null;
@@ -282,9 +292,6 @@ export function createExamAdmissionRepo(db: Database) {
             eq(examAdmissions.examId, examId),
             eq(examAdmissions.candidateId, candidateId),
             isNull(examAdmissions.consumedAt),
-            // A canceled membership is terminal: it can never be consumed to
-            // start an attempt (the DB CHECK keeps the pair exclusive too).
-            isNull(examAdmissions.canceledAt),
           ),
         )
         .returning();
@@ -293,11 +300,16 @@ export function createExamAdmissionRepo(db: Database) {
 
     /**
      * Write-once cancel/terminate (ADR-030 D3 "主动撤销" S2): inside the
-     * session.revoke transaction, puts the candidate's unconsumed
-     * membership into the terminal path. Returns the canceled row, or null
-     * when there is nothing to terminate (S1: no membership row; S3: already
-     * consumed; repeat calls on an already-canceled row). The row is
-     * retained as history — never deleted, never admitted, never consumed.
+     * session.revoke transaction, moves the candidate's unconsumed
+     * membership into `exam_admission_terminations` (same id). Returns the
+     * terminated row, or null when there is nothing to terminate (S1: no
+     * membership row; S3: already consumed; repeat calls: already moved).
+     * The row is never deleted — it stays the durable history the revoke
+     * audit's terminatedAdmissionId points at.
+     *
+     * WHY one statement: the DELETE + archive INSERT must be atomic even when
+     * a caller does not wrap the command, and the DELETE is the write-once
+     * CAS (the row can only leave the live table once).
      */
     async cancelActiveForCandidateExam(
       ctx: TenantContext | RequestContext,
@@ -307,39 +319,73 @@ export function createExamAdmissionRepo(db: Database) {
       canceledAt: Date,
     ): Promise<AdmissionRow | null> {
       void resolveOptionalOrganizationId(ctx);
-      const rows = await db
-        .update(examAdmissions)
-        .set({ canceledAt, updatedAt: canceledAt })
-        .where(
-          and(
-            eq(examAdmissions.organizationId, organizationId),
-            eq(examAdmissions.examId, examId),
-            eq(examAdmissions.candidateId, candidateId),
-            isNull(examAdmissions.consumedAt),
-            isNull(examAdmissions.canceledAt),
-          ),
+      const movedRows = (await db.execute<{ id: string }>(sql`
+        WITH moved AS (
+          DELETE FROM "exam_admissions"
+          WHERE "organization_id" = ${organizationId}
+            AND "exam_id" = ${examId}
+            AND "candidate_id" = ${candidateId}
+            AND "consumed_at" IS NULL
+          RETURNING "id", "organization_id", "exam_id", "candidate_id",
+                    "joined_at", "admitted_at"
         )
-        .returning();
-      return rows[0] ? toRecord(rows[0]) : null;
+        INSERT INTO "exam_admission_terminations"
+          ("id", "organization_id", "exam_id", "candidate_id",
+           "joined_at", "admitted_at", "canceled_at")
+        SELECT "id", "organization_id", "exam_id", "candidate_id",
+               "joined_at", "admitted_at", ${canceledAt.toISOString()}::timestamptz
+        FROM moved
+        RETURNING "id"
+      `)) as unknown as Array<{ id: string }>;
+      const movedId = movedRows[0]?.id;
+      if (!movedId) return null;
+      const archived = await db
+        .select()
+        .from(examAdmissionTerminations)
+        .where(eq(examAdmissionTerminations.id, movedId))
+        .limit(1);
+      return archived[0] ? toTerminatedRecord(archived[0]) : null;
     },
 
+    /**
+     * Operator listing over the durable queue: live memberships plus
+     * terminated history (archived by cancelActiveForCandidateExam), ordered
+     * by (joined_at, id) so the derivation's position math sees one stream.
+     */
     async listByExam(
       ctx: TenantContext | RequestContext,
       organizationId: string,
       examId: string,
     ): Promise<AdmissionRow[]> {
       void resolveOptionalOrganizationId(ctx);
-      const rows = await db
-        .select()
-        .from(examAdmissions)
-        .where(
-          and(
-            eq(examAdmissions.organizationId, organizationId),
-            eq(examAdmissions.examId, examId),
+      const [liveRows, terminatedRows] = await Promise.all([
+        db
+          .select()
+          .from(examAdmissions)
+          .where(
+            and(
+              eq(examAdmissions.organizationId, organizationId),
+              eq(examAdmissions.examId, examId),
+            ),
           ),
-        )
-        .orderBy(asc(examAdmissions.joinedAt), asc(examAdmissions.id));
-      return rows.map(toRecord);
+        db
+          .select()
+          .from(examAdmissionTerminations)
+          .where(
+            and(
+              eq(examAdmissionTerminations.organizationId, organizationId),
+              eq(examAdmissionTerminations.examId, examId),
+            ),
+          ),
+      ]);
+      return [
+        ...liveRows.map(toRecord),
+        ...terminatedRows.map(toTerminatedRecord),
+      ].sort((a, b) => {
+        const byJoinedAt = a.joinedAt.getTime() - b.joinedAt.getTime();
+        if (byJoinedAt !== 0) return byJoinedAt;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
     },
   };
 }

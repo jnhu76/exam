@@ -2552,8 +2552,10 @@ export const examAnswerSaveReceipts = pgTable(
  *   waiting   = admitted_at IS NULL (not released by the batch schedule)
  *   admitted  = admitted_at NOT NULL AND consumed_at IS NULL
  *   consumed  = consumed_at NOT NULL (attempt started; consumed_attempt_id set)
- *   canceled  = canceled_at NOT NULL (terminal: session.revoke terminated this
- *               membership before any attempt; row kept as history)
+ *   canceled  = terminal session.revoke outcome: the unconsumed membership is
+ *               MOVED to `exam_admission_terminations` (same id, same
+ *               organization/exam/candidate; ADR-030 D3 S2) and is never
+ *               admitted or consumed afterwards.
  *
  * admitted_at is the MATERIALIZED admission fact — written once by the CAS in
  * reconcileAdmission on the candidate's first authoritative interaction after
@@ -2561,10 +2563,14 @@ export const examAnswerSaveReceipts = pgTable(
  * disconnected candidates legitimately keep admitted_at NULL until they poll
  * or start; nothing may interpret it as an SLA/ordering/deadline authority.
  *
- * INVARIANT: at most one ACTIVE membership per (organization, exam,
+ * INVARIANT: at most one NON-CONSUMED membership per (organization, exam,
  * candidate) — the partial unique index carries it at the DB, not in
- * application code. ACTIVE means not consumed AND not canceled; both terminal
- * families are history, so a re-join (retake flow, or re-queuing after a
+ * application code. The predicate is exactly `consumed_at IS NULL`: the
+ * previous release (v0.0.17) infers this arbiter with its own
+ * `ON CONFLICT ... WHERE consumed_at IS NULL`, so the R1 rollback window
+ * requires this index shape (0053; pinned by
+ * migrations/0053-r1-admission-write-compatibility.test.ts). Canceled rows
+ * live in the archive table, so a re-join (retake flow, or re-queuing after a
  * revoked session) always inserts a fresh row.
  *
  * QUEUE ADMISSION IS NOT TIME AUTHORITY: joined_at is an ordering key and
@@ -2589,29 +2595,21 @@ export const examAdmissions = pgTable(
     admittedAt: timestamp("admitted_at", { withTimezone: true, mode: "date" }),
     consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
     consumedAttemptId: text("consumed_attempt_id"),
-    /**
-     * Cancel/terminate terminal state (ADR-030 D3 "主动撤销" S2): an explicit
-     * session.revoke puts the candidate's unconsumed membership into a
-     * terminal path. The row is retained as history — never admitted after
-     * cancellation, never consumed, and never blocking a later re-join.
-     * Mutually exclusive with consumption (DB CHECK); write-once via the
-     * repo CAS.
-     */
-    canceledAt: timestamp("canceled_at", { withTimezone: true, mode: "date" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (table) => [
-    // Q3: one ACTIVE membership per candidate and exam. ACTIVE means not
-    // consumed AND not canceled — both terminal families are history and do
-    // not block a retake re-join or a post-revocation re-join.
+    // One NON-CONSUMED membership per candidate and exam. The predicate is
+    // the v0.0.17-compatible arbiter (see the table doclet): do not add
+    // `canceled_at` here — canceled rows are archived, and a stronger
+    // predicate breaks the previous release's ON CONFLICT inference (42P10).
     uniqueIndex("exam_admissions_org_exam_candidate_active_unique")
       .on(table.organizationId, table.examId, table.candidateId)
-      .where(sql`consumed_at IS NULL AND canceled_at IS NULL`),
+      .where(sql`consumed_at IS NULL`),
     // Position/anchor math: active rows of an exam in durable join order.
     index("exam_admissions_org_exam_joined_idx")
       .on(table.organizationId, table.examId, table.joinedAt, table.id)
-      .where(sql`consumed_at IS NULL AND canceled_at IS NULL`),
+      .where(sql`consumed_at IS NULL`),
     // Operator visibility listing (all rows, join order).
     index("exam_admissions_org_exam_created_idx").on(
       table.organizationId,
@@ -2633,22 +2631,60 @@ export const examAdmissions = pgTable(
       "exam_admissions_admitted_before_consumed_check",
       sql`${table.consumedAt} IS NULL OR ${table.admittedAt} IS NOT NULL`,
     ),
-    // A canceled (terminated) membership is never consumed and never paired
-    // with an attempt: cancel applies only to unconsumed rows (ADR-030 D3
-    // S2; S3 rows are already consumed and unaffected by session revocation).
-    check(
-      "exam_admissions_canceled_unconsumed_check",
-      sql`
-        ${table.canceledAt} IS NULL
-        OR
-        (${table.consumedAt} IS NULL AND ${table.consumedAttemptId} IS NULL)
-      `,
-    ),
     foreignKey({
       columns: [table.organizationId, table.consumedAttemptId],
       foreignColumns: [examAttempts.organizationId, examAttempts.id],
       name: "exam_admissions_org_attempt_fk",
     }),
+  ],
+);
+
+/**
+ * Terminal admission history (ADR-030 D3 "主动撤销" S2, #645).
+ *
+ * `session.revoke` moves the candidate's unconsumed `exam_admissions` row here
+ * in the SAME transaction (`exam_admission_terminations` keeps the admission
+ * id). A terminated membership is never admitted, never consumed, and never
+ * blocks a later re-join; it is still the row the revoke audit's
+ * `terminatedAdmissionId` points at, and the operator admission listing
+ * unions it back in as `status = canceled`.
+ *
+ * WHY a separate table: the live table's partial unique arbiter must stay
+ * exactly `WHERE consumed_at IS NULL` so the previous release's
+ * `ON CONFLICT` inference keeps working during the R1 rollback window, and a
+ * canceled row would otherwise occupy that one-active-membership slot. The
+ * archive preserves the row (id, queue facts, termination instant) without a
+ * second status column or a second uniqueness domain.
+ */
+export const examAdmissionTerminations = pgTable(
+  "exam_admission_terminations",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    candidateId: text("candidate_id")
+      .notNull()
+      .references(() => candidateProfiles.id),
+    joinedAt: timestamp("joined_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    admittedAt: timestamp("admitted_at", { withTimezone: true, mode: "date" }),
+    canceledAt: timestamp("canceled_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    index("exam_admission_terminations_org_exam_joined_idx").on(
+      table.organizationId,
+      table.examId,
+      table.joinedAt,
+      table.id,
+    ),
   ],
 );
 
@@ -3129,6 +3165,7 @@ export const schema = {
   attemptLeaseHandoffs,
   examAnswerSaveReceipts,
   examAdmissions,
+  examAdmissionTerminations,
   examRosterEntries,
   admissionCredentials,
   admissionSessions,

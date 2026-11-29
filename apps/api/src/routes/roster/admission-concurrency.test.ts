@@ -469,23 +469,35 @@ describe("W-03 S2 — session revoke races start on the released admission (ADR-
       .select()
       .from(schema.examAttempts)
       .where(eq(schema.examAttempts.examId, examId));
-    const admissions = await ctx.db
-      .select()
-      .from(schema.examAdmissions)
-      .where(eq(schema.examAdmissions.examId, examId));
-    expect(admissions).toHaveLength(1);
-    const admission = admissions[0]!;
+    const [liveAdmissions, terminated] = await Promise.all([
+      ctx.db
+        .select()
+        .from(schema.examAdmissions)
+        .where(eq(schema.examAdmissions.examId, examId)),
+      ctx.db
+        .select()
+        .from(schema.examAdmissionTerminations)
+        .where(eq(schema.examAdmissionTerminations.examId, examId)),
+    ]);
+    // Exactly one terminal family: the live consumed row OR the archived
+    // termination written by the winning DELETE.
+    expect(liveAdmissions.length + terminated.length).toBe(1);
+    let terminatedAdmissionId: string | null = null;
 
-    if (admission.canceledAt !== null) {
-      // Revoke won: terminal cancel, nothing consumable, no attempt.
-      expect(admission.consumedAt).toBeNull();
-      expect(admission.consumedAttemptId).toBeNull();
+    if (terminated.length === 1) {
+      // Revoke won: terminal cancel archived under the admission id, nothing
+      // consumable left live, no attempt.
+      const admission = terminated[0]!;
+      expect(admission.canceledAt).not.toBeNull();
+      expect(liveAdmissions).toHaveLength(0);
       expect(attempts).toHaveLength(0);
+      terminatedAdmissionId = admission.id;
     } else {
       // Start won: terminal consumption paired with the attempt; the revoke
       // degraded to the S3 no-op (session revoked, attempt untouched).
+      const admission = liveAdmissions[0]!;
       expect(admission.consumedAt).not.toBeNull();
-      expect(admission.canceledAt).toBeNull();
+      expect(terminated).toHaveLength(0);
       expect(attempts).toHaveLength(1);
       expect(attempts[0]!.id).toBe(admission.consumedAttemptId);
       expect(attempts[0]!.status).toBe("in_progress");
@@ -513,8 +525,7 @@ describe("W-03 S2 — session revoke races start on the released admission (ADR-
     expect(audits[0]!.metadata).toMatchObject({
       examId,
       sessionId: sessionRow.id,
-      terminatedAdmissionId:
-        admission.canceledAt !== null ? admission.id : null,
+      terminatedAdmissionId,
     });
   });
 });

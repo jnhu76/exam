@@ -563,8 +563,8 @@ describe("W-02 断线重连 — the same session token reconnects at every stage
     expect(queueAfter.json().position).toBe(1);
 
     // EV-DB: the reconnect reused the one admission row (no second join, no
-    // terminal transition) — same id, same admitted fact, still unconsumed
-    // and uncanceled.
+    // terminal transition) — same id, same admitted fact, still unconsumed;
+    // no terminated history exists for this exam.
     const admissionsAfter = await ctx.db
       .select()
       .from(schema.examAdmissions)
@@ -573,7 +573,12 @@ describe("W-02 断线重连 — the same session token reconnects at every stage
     expect(admissionsAfter[0]!.id).toBe(admissionBefore.id);
     expect(admissionsAfter[0]!.admittedAt).toEqual(admissionBefore.admittedAt);
     expect(admissionsAfter[0]!.consumedAt).toBeNull();
-    expect(admissionsAfter[0]!.canceledAt).toBeNull();
+    expect(
+      await ctx.db
+        .select()
+        .from(schema.examAdmissionTerminations)
+        .where(eq(schema.examAdmissionTerminations.examId, examId)),
+    ).toHaveLength(0);
 
     // The reconnected candidate then takes the paper normally.
     const start = await ctx.app.inject({

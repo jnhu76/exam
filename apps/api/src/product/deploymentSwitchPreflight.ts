@@ -168,8 +168,8 @@ export async function collectOutstandingObligations(
 
   // Active (unconsumed) queue memberships on open exams: the participant is
   // in the queue path — joined, waiting/ready, not yet holding an attempt.
-  // Canceled (terminated) memberships are terminal history, not queue
-  // participants (ADR-030 D3 S2).
+  // Terminated memberships are archived (ADR-030 D3 S2), so this live-table
+  // read is already the queue population.
   const activeAdmissions = openExamIds.length
     ? await db
         .select({
@@ -181,7 +181,6 @@ export async function collectOutstandingObligations(
           and(
             inArray(schema.examAdmissions.examId, openExamIds),
             isNull(schema.examAdmissions.consumedAt),
-            isNull(schema.examAdmissions.canceledAt),
           ),
         )
     : [];

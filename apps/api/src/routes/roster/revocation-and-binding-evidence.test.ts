@@ -606,17 +606,25 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     });
     expect(nextRead.statusCode).toBe(401);
 
-    // Layer 2 — the admission row: terminal, retained as history, never
-    // consumed and never paired with an attempt.
-    const admissionAfter = (
+    // Layer 2 — the admission row: it left the live table (the v0.0.17-
+    // compatible one-non-consumed-membership slot is free) and the SAME id is
+    // retained in the termination archive, which is the history the revoke
+    // audit points at.
+    expect(
       await ctx.db
         .select()
         .from(schema.examAdmissions)
-        .where(eq(schema.examAdmissions.id, admission.id))
+        .where(eq(schema.examAdmissions.id, admission.id)),
+    ).toHaveLength(0);
+    const admissionAfter = (
+      await ctx.db
+        .select()
+        .from(schema.examAdmissionTerminations)
+        .where(eq(schema.examAdmissionTerminations.id, admission.id))
     )[0]!;
     expect(admissionAfter.canceledAt).not.toBeNull();
-    expect(admissionAfter.consumedAt).toBeNull();
-    expect(admissionAfter.consumedAttemptId).toBeNull();
+    expect(admissionAfter.candidateId).toBe(admission.candidateId);
+    expect(admissionAfter.joinedAt).toEqual(admission.joinedAt);
 
     // No further valid transition exists on the TERMINAL row: neither the
     // write-once admit CAS nor the consume CAS can act on a canceled row.
@@ -717,8 +725,8 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     const admissionReRead = (
       await ctx.db
         .select()
-        .from(schema.examAdmissions)
-        .where(eq(schema.examAdmissions.id, admission.id))
+        .from(schema.examAdmissionTerminations)
+        .where(eq(schema.examAdmissionTerminations.id, admission.id))
     )[0]!;
     expect(sessionReRead.revokedAt).toEqual(sessionAfter.revokedAt);
     expect(admissionReRead.canceledAt).toEqual(admissionAfter.canceledAt);
@@ -885,8 +893,20 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     expect(start.statusCode, start.body).toBe(201);
     const attemptId = start.json().id as string;
 
-    // A's admission history: the TERMINAL row untouched, the FRESH row
-    // consumed and paired with the attempt.
+    // A's admission history: the TERMINAL row is retained in the archive
+    // under its original id; only the FRESH live row is consumed and paired
+    // with the attempt (the archived row does not occupy the live arbiter).
+    const aTerminated = await ctx.db
+      .select()
+      .from(schema.examAdmissionTerminations)
+      .where(
+        and(
+          eq(schema.examAdmissionTerminations.examId, examId),
+          eq(schema.examAdmissionTerminations.candidateId, a.profileId),
+        ),
+      );
+    expect(aTerminated).toHaveLength(1);
+    expect(aTerminated[0]!.canceledAt).not.toBeNull();
     const aRows = await ctx.db
       .select()
       .from(schema.examAdmissions)
@@ -897,12 +917,43 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
         ),
       )
       .orderBy(schema.examAdmissions.joinedAt);
-    expect(aRows).toHaveLength(2);
-    expect(aRows[0]!.canceledAt).not.toBeNull();
-    expect(aRows[0]!.consumedAt).toBeNull();
-    expect(aRows[1]!.canceledAt).toBeNull();
-    expect(aRows[1]!.consumedAt).not.toBeNull();
-    expect(aRows[1]!.consumedAttemptId).toBe(attemptId);
+    expect(aRows).toHaveLength(1);
+    expect(aRows[0]!.joinedAt.getTime()).toBeGreaterThan(
+      aTerminated[0]!.joinedAt.getTime(),
+    );
+    expect(aRows[0]!.consumedAt).not.toBeNull();
+    expect(aRows[0]!.consumedAttemptId).toBe(attemptId);
+
+    // Operator listing unions the archived termination back in as history:
+    // A shows canceled (no position) + consumed; B stays the only waiting
+    // position. The archive move is invisible on the wire.
+    const listing = await ctx.app.inject({
+      method: "GET",
+      url: `/api/admin/exams/${examId}/admissions`,
+      ...adminCookies(),
+    });
+    expect(listing.statusCode, listing.body).toBe(200);
+    const aItems = (
+      listing.json().items as Array<{
+        candidateId: string;
+        status: string;
+        position: number | null;
+        canceledAt: string | null;
+      }>
+    ).filter((item) => item.candidateId === a.profileId);
+    expect(aItems.map((item) => item.status)).toEqual(["canceled", "consumed"]);
+    expect(aItems[0]!.canceledAt).not.toBeNull();
+    expect(aItems[0]!.position).toBeNull();
+    const bItems = (
+      listing.json().items as Array<{
+        candidateId: string;
+        status: string;
+        position: number | null;
+      }>
+    ).filter((item) => item.candidateId === b.profileId);
+    expect(bItems).toHaveLength(1);
+    expect(["waiting", "admitted"]).toContain(bItems[0]!.status);
+    expect(bItems[0]!.position).toBe(1);
   });
 
   it("credential revoke blocks the NEXT redemption (same shape) and audits admission.credential.revoke", async () => {

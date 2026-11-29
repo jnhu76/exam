@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RequestContext } from "@exam/domain";
 import { beforeAll, describe, expect, it, afterAll } from "vitest";
+import { eq } from "drizzle-orm";
 import { getWorkerScopedTestDb } from "../testDb.js";
 import { schema } from "../schema/pg.js";
 import { createExamAdmissionRepo } from "./examAdmissionRepo.js";
@@ -608,7 +609,7 @@ describe("cancelActiveForCandidateExam (ADR-030 D3 主动撤销 S2 terminal stat
       candidateId,
       joinedAt: new Date(),
     });
-    await repo.admitOnce(ctx, row.id, new Date());
+    const admitted = await repo.admitOnce(ctx, row.id, new Date());
 
     const canceledAt = new Date();
     const canceled = await repo.cancelActiveForCandidateExam(
@@ -622,6 +623,29 @@ describe("cancelActiveForCandidateExam (ADR-030 D3 主动撤销 S2 terminal stat
     expect(canceled?.canceledAt).toEqual(canceledAt);
     expect(canceled?.consumedAt).toBeNull();
     expect(canceled?.consumedAttemptId).toBeNull();
+
+    // The live row is gone (it no longer occupies the v0.0.17-compatible
+    // one-non-consumed-membership slot) and the SAME id is retained in the
+    // archive, which is the history the revoke audit points at.
+    expect(
+      await db
+        .select()
+        .from(schema.examAdmissions)
+        .where(eq(schema.examAdmissions.id, row.id)),
+    ).toHaveLength(0);
+    const archived = await db
+      .select()
+      .from(schema.examAdmissionTerminations)
+      .where(eq(schema.examAdmissionTerminations.id, row.id));
+    expect(archived).toHaveLength(1);
+    expect(archived[0]).toMatchObject({
+      organizationId: orgId,
+      examId,
+      candidateId,
+      joinedAt: row.joinedAt,
+      admittedAt: admitted?.admittedAt,
+      canceledAt,
+    });
 
     // Write-once CAS: a repeat cancel leaves the terminal fact untouched.
     expect(
