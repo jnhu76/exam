@@ -46,6 +46,31 @@ unchanged NOT NULL notification recipient):
 pnpm --filter @exam/db test src/migrations/0048-r1-compatibility.test.ts
 ```
 
+The same release (and the later `#645` admission slice) also carries the
+`exam_admissions` queue schema. Its R1 premise is the **write path of the
+previous binary**, not just a read shape:
+
+- `exam_admissions` keeps the partial unique arbiter
+  `(organization_id, exam_id, candidate_id) WHERE consumed_at IS NULL` —
+  exactly the index `v0.0.17` infers with its
+  `ON CONFLICT (...) WHERE consumed_at IS NULL` queue join. PostgreSQL cannot
+  infer an index whose predicate is stronger, so this shape must not change
+  for the duration of R1;
+- a membership terminated by a session revocation (ADR-030 D3 S2) is moved to
+  `exam_admission_terminations` (same admission id). The live table therefore
+  holds only non-consumed memberships, terminated history stays queryable,
+  and a post-revocation re-queue still inserts a fresh live membership;
+- `canceled_at` is not a column of the live table (0053 moves the terminal
+  fact out), and the previous binary never sees or writes it.
+
+This is pinned by
+`packages/db/src/migrations/0053-r1-admission-write-compatibility.test.ts`,
+which executes the exact old queue INSERT against the migrated schema
+(idempotent replay included), and by the R1 drill with the published
+`ghcr.io/jnhu76/exam:v0.0.17` image (ordinary account candidate: queue →
+batch release → start). **No extra rollback step is required**; the image pin
+in §4 remains the only carrier.
+
 ## 2. Preconditions (all must hold)
 
 1. The previous release image pair is available (online pull or offline
