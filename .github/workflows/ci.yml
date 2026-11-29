@@ -838,7 +838,7 @@ jobs:
           echo "pilot capabilities verified: admission.roster + attempt.single_device"
 
       - name: Run roster pilot E2E (named specs; any skip fails)
-        run: pnpm --filter @exam/e2e exec playwright test roster-admission-queue roster-account-dual-journey
+        run: pnpm --filter @exam/e2e exec playwright test roster-admission-queue roster-account-dual-journey roster-device-takeover
 
       - name: Stop server
         if: always()
