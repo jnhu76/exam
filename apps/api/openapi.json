@@ -20608,7 +20608,12 @@
                           },
                           "status": {
                             "type": "string",
-                            "enum": ["waiting", "admitted", "consumed"]
+                            "enum": [
+                              "waiting",
+                              "admitted",
+                              "consumed",
+                              "canceled"
+                            ]
                           },
                           "position": {
                             "type": "integer",
@@ -20634,6 +20639,11 @@
                             "type": "string",
                             "format": "uuid",
                             "nullable": true
+                          },
+                          "canceledAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true
                           }
                         },
                         "required": [
@@ -20643,7 +20653,8 @@
                           "joinedAt",
                           "admittedAt",
                           "consumedAt",
-                          "consumedAttemptId"
+                          "consumedAttemptId",
+                          "canceledAt"
                         ],
                         "additionalProperties": false
                       }
