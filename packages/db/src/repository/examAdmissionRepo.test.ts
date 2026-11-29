@@ -150,6 +150,11 @@ async function createFreshExam(): Promise<string> {
   return id;
 }
 
+/** Thin alias kept for the schedule-authority describe blocks. */
+async function seedCandidate(candidateId: string): Promise<void> {
+  await seedCandidateProfile(candidateId);
+}
+
 beforeAll(async () => {
   const isolated = await getWorkerScopedTestDb();
   db = isolated.db;
@@ -385,10 +390,6 @@ describe("examAdmissionRepo (real PostgreSQL)", () => {
 });
 
 describe("durable schedule authority across instances", () => {
-  async function seedCandidate(candidateId: string): Promise<void> {
-    await seedCandidateProfile(candidateId);
-  }
-
   it("T3 — restart invariance: a fresh repo instance reads the same schedule facts", async () => {
     const localExamId = await createFreshExam();
     const repo1 = createExamAdmissionRepo(db);
@@ -581,5 +582,201 @@ describe("durable schedule authority across instances", () => {
     );
     expect(ordinalBefore).toBe(1);
     expect(ordinalAfter).toBe(1);
+  });
+});
+
+describe("cancelActiveForCandidateExam (ADR-030 D3 主动撤销 S2 terminal state)", () => {
+  it("cancels the unconsumed membership once; S1, S3 and repeats are no-ops", async () => {
+    const repo = createExamAdmissionRepo(db);
+    const candidateId = randomUUID();
+    await seedCandidateProfile(candidateId);
+
+    // S1: no membership row exists — nothing to terminate.
+    expect(
+      await repo.cancelActiveForCandidateExam(
+        ctx,
+        orgId,
+        examId,
+        candidateId,
+        new Date(),
+      ),
+    ).toBeNull();
+
+    const row = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId,
+      candidateId,
+      joinedAt: new Date(),
+    });
+    await repo.admitOnce(ctx, row.id, new Date());
+
+    const canceledAt = new Date();
+    const canceled = await repo.cancelActiveForCandidateExam(
+      ctx,
+      orgId,
+      examId,
+      candidateId,
+      canceledAt,
+    );
+    expect(canceled?.id).toBe(row.id);
+    expect(canceled?.canceledAt).toEqual(canceledAt);
+    expect(canceled?.consumedAt).toBeNull();
+    expect(canceled?.consumedAttemptId).toBeNull();
+
+    // Write-once CAS: a repeat cancel leaves the terminal fact untouched.
+    expect(
+      await repo.cancelActiveForCandidateExam(
+        ctx,
+        orgId,
+        examId,
+        candidateId,
+        new Date(),
+      ),
+    ).toBeNull();
+
+    // S3: a consumed membership is never terminated by a cancel.
+    const otherId = randomUUID();
+    await seedCandidateProfile(otherId);
+    const other = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId,
+      candidateId: otherId,
+      joinedAt: new Date(),
+    });
+    await repo.admitOnce(ctx, other.id, new Date());
+    await repo.consumeActive(
+      ctx,
+      orgId,
+      examId,
+      otherId,
+      new Date(),
+      await seedAttempt(otherId),
+    );
+    expect(
+      await repo.cancelActiveForCandidateExam(
+        ctx,
+        orgId,
+        examId,
+        otherId,
+        new Date(),
+      ),
+    ).toBeNull();
+  });
+
+  it("a canceled row is not active, not admittable, and not consumable", async () => {
+    const repo = createExamAdmissionRepo(db);
+    const candidateId = randomUUID();
+    await seedCandidateProfile(candidateId);
+    const row = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId,
+      candidateId,
+      joinedAt: new Date(),
+    });
+    await repo.cancelActiveForCandidateExam(
+      ctx,
+      orgId,
+      examId,
+      candidateId,
+      new Date(),
+    );
+
+    expect(await repo.findActive(ctx, orgId, examId, candidateId)).toBeNull();
+    expect(await repo.admitOnce(ctx, row.id, new Date())).toBeNull();
+    expect(
+      await repo.consumeActive(
+        ctx,
+        orgId,
+        examId,
+        candidateId,
+        new Date(),
+        randomUUID(),
+      ),
+    ).toBeNull();
+  });
+
+  it("a re-join after cancel inserts a FRESH membership (the terminal row does not block)", async () => {
+    const repo = createExamAdmissionRepo(db);
+    const candidateId = randomUUID();
+    await seedCandidateProfile(candidateId);
+    const first = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId,
+      candidateId,
+      joinedAt: new Date(),
+    });
+    await repo.cancelActiveForCandidateExam(
+      ctx,
+      orgId,
+      examId,
+      candidateId,
+      new Date(),
+    );
+
+    const fresh = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId,
+      candidateId,
+      joinedAt: new Date(),
+    });
+    expect(fresh.id).not.toBe(first.id);
+    expect(fresh.canceledAt).toBeNull();
+    // The fresh membership is fully live: admittable and consumable.
+    const admittedFresh = await repo.admitOnce(ctx, fresh.id, new Date());
+    expect(admittedFresh?.admittedAt).not.toBeNull();
+    const attemptId = await seedAttempt(candidateId);
+    const consumed = await repo.consumeActive(
+      ctx,
+      orgId,
+      examId,
+      candidateId,
+      new Date(),
+      attemptId,
+    );
+    expect(consumed?.id).toBe(fresh.id);
+    expect(consumed?.consumedAttemptId).toBe(attemptId);
+  });
+
+  it("canceled rows leave the schedule; consumed rows keep it (ordinal/position)", async () => {
+    const localExamId = await createFreshExam();
+    const repo = createExamAdmissionRepo(db);
+    const aId = randomUUID();
+    const bId = randomUUID();
+    await seedCandidate(aId);
+    await seedCandidate(bId);
+
+    const t0 = new Date("2025-01-01T09:00:00.000Z");
+    const a = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId: localExamId,
+      candidateId: aId,
+      joinedAt: t0,
+    });
+    const b = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId: localExamId,
+      candidateId: bId,
+      joinedAt: new Date(t0.getTime() + 1000),
+    });
+    await repo.admitOnce(ctx, a.id, new Date());
+    await repo.admitOnce(ctx, b.id, new Date());
+    expect(
+      await repo.countAllAhead(ctx, orgId, localExamId, b.joinedAt, b.id),
+    ).toBe(1);
+
+    // A's membership is terminated: A stops holding a batch slot.
+    await repo.cancelActiveForCandidateExam(
+      ctx,
+      orgId,
+      localExamId,
+      aId,
+      new Date(),
+    );
+    expect(
+      await repo.countAllAhead(ctx, orgId, localExamId, b.joinedAt, b.id),
+    ).toBe(0);
+    expect(
+      await repo.countActiveAhead(ctx, orgId, localExamId, b.joinedAt, b.id),
+    ).toBe(0);
   });
 });

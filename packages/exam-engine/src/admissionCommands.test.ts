@@ -6,6 +6,7 @@ import {
   reconcileAdmission,
   previewAdmissionStatus,
   ensureStartAdmission,
+  cancelActiveAdmission,
   type AdmissionDeps,
   type AdmissionQueueView,
   type AdmissionState,
@@ -40,7 +41,8 @@ function makeAdmissionRepo(
           r.organizationId === input.organizationId &&
           r.examId === input.examId &&
           r.candidateId === input.candidateId &&
-          r.consumedAt === null,
+          r.consumedAt === null &&
+          r.canceledAt === null,
       );
       if (existing) return existing;
       const row: ExamAdmissionRecord = {
@@ -52,6 +54,7 @@ function makeAdmissionRepo(
         admittedAt: null,
         consumedAt: null,
         consumedAttemptId: null,
+        canceledAt: null,
       };
       store.push(row);
       return row;
@@ -63,7 +66,8 @@ function makeAdmissionRepo(
             r.organizationId === organizationId &&
             r.examId === examId &&
             r.candidateId === candidateId &&
-            r.consumedAt === null,
+            r.consumedAt === null &&
+            r.canceledAt === null,
         ) ?? null
       );
     },
@@ -82,6 +86,7 @@ function makeAdmissionRepo(
         (r) =>
           r.organizationId === organizationId &&
           r.examId === examId &&
+          r.canceledAt === null &&
           (r.joinedAt < joinedAt ||
             (r.joinedAt.getTime() === joinedAt.getTime() && r.id < id)),
       ).length;
@@ -92,13 +97,16 @@ function makeAdmissionRepo(
           r.organizationId === organizationId &&
           r.examId === examId &&
           r.consumedAt === null &&
+          r.canceledAt === null &&
           (r.joinedAt < joinedAt ||
             (r.joinedAt.getTime() === joinedAt.getTime() && r.id < id)),
       ).length;
     },
     async admitOnce(id, admittedAt) {
       const row = store.find((r) => r.id === id);
-      if (!row || row.admittedAt !== null) return null;
+      if (!row || row.admittedAt !== null || row.canceledAt !== null) {
+        return null;
+      }
       row.admittedAt = admittedAt;
       return row;
     },
@@ -114,11 +122,30 @@ function makeAdmissionRepo(
           r.organizationId === organizationId &&
           r.examId === examId &&
           r.candidateId === candidateId &&
-          r.consumedAt === null,
+          r.consumedAt === null &&
+          r.canceledAt === null,
       );
       if (!row) return null;
       row.consumedAt = consumedAt;
       row.consumedAttemptId = attemptId;
+      return row;
+    },
+    async cancelActiveForCandidateExam(
+      organizationId,
+      examId,
+      candidateId,
+      canceledAt,
+    ) {
+      const row = store.find(
+        (r) =>
+          r.organizationId === organizationId &&
+          r.examId === examId &&
+          r.candidateId === candidateId &&
+          r.consumedAt === null &&
+          r.canceledAt === null,
+      );
+      if (!row) return null;
+      row.canceledAt = canceledAt;
       return row;
     },
     async listByExam(organizationId, examId) {
@@ -228,14 +255,18 @@ describe("computeBatchRelease (pure schedule math)", () => {
 });
 
 describe("deriveAdmissionState", () => {
-  it("derives waiting / admitted / consumed from timestamps only", () => {
+  it("derives waiting / admitted / consumed / canceled from timestamps only", () => {
     const state = (
       admittedAt: Date | null,
       consumedAt: Date | null,
-    ): AdmissionState => deriveAdmissionState({ admittedAt, consumedAt });
+      canceledAt: Date | null = null,
+    ): AdmissionState =>
+      deriveAdmissionState({ admittedAt, consumedAt, canceledAt });
     expect(state(null, null)).toBe("waiting");
     expect(state(at(1), null)).toBe("admitted");
     expect(state(at(1), at(2))).toBe("consumed");
+    expect(state(null, null, at(2))).toBe("canceled");
+    expect(state(at(1), null, at(2))).toBe("canceled");
   });
 });
 
@@ -551,6 +582,97 @@ describe("ensureStartAdmission (Q2/Q3 — the start gate fails closed)", () => {
     await expect(ensureStartAdmission(deps, exam, "c3", at(2))).rejects.toThrow(
       QueueAdmissionRequiredError,
     );
+  });
+});
+
+describe("cancelActiveAdmission (ADR-030 D3 主动撤销 S2)", () => {
+  it("terminates the unconsumed membership once; S1/S3/repeat are no-ops", async () => {
+    const repo = makeAdmissionRepo();
+    const deps: AdmissionDeps = { repo };
+    const exam = requireQueueExam();
+
+    // S1: no membership row — nothing to terminate.
+    expect(
+      await cancelActiveAdmission(deps, {
+        organizationId: exam.organizationId,
+        examId: exam.id,
+        candidateId: "no-row",
+        canceledAt: at(1),
+      }),
+    ).toBeNull();
+
+    const joined = await joinAdmissionQueue(deps, exam, "A", T0);
+    await reconcileAdmission(deps, exam, "A", at(1));
+
+    const canceled = await cancelActiveAdmission(deps, {
+      organizationId: exam.organizationId,
+      examId: exam.id,
+      candidateId: "A",
+      canceledAt: at(2),
+    });
+    expect(canceled?.id).toBe(joined.id);
+    expect(canceled?.canceledAt).toEqual(at(2));
+    expect(canceled?.consumedAt).toBeNull();
+    expect(deriveAdmissionState(canceled!)).toBe("canceled");
+
+    // Write-once: a repeat cancel is a no-op (same terminal fact).
+    expect(
+      await cancelActiveAdmission(deps, {
+        organizationId: exam.organizationId,
+        examId: exam.id,
+        candidateId: "A",
+        canceledAt: at(3),
+      }),
+    ).toBeNull();
+    expect(repo.rows.find((r) => r.id === joined.id)?.canceledAt).toEqual(
+      at(2),
+    );
+
+    // S3: a consumed membership is never terminated by a cancel.
+    const b = await joinAdmissionQueue(deps, exam, "B", at(4));
+    await reconcileAdmission(deps, exam, "B", at(4));
+    await repo.consumeActive(
+      exam.organizationId,
+      exam.id,
+      "B",
+      at(5),
+      "attempt-B",
+    );
+    expect(
+      await cancelActiveAdmission(deps, {
+        organizationId: exam.organizationId,
+        examId: exam.id,
+        candidateId: "B",
+        canceledAt: at(6),
+      }),
+    ).toBeNull();
+    expect(b.consumedAt).not.toBeNull();
+    expect(b.canceledAt).toBeNull();
+  });
+
+  it("the start gate fails closed on a canceled membership; re-join builds a fresh one", async () => {
+    const repo = makeAdmissionRepo();
+    const deps: AdmissionDeps = { repo };
+    const exam = requireQueueExam();
+
+    const first = await joinAdmissionQueue(deps, exam, "A", T0);
+    await reconcileAdmission(deps, exam, "A", at(1));
+    await cancelActiveAdmission(deps, {
+      organizationId: exam.organizationId,
+      examId: exam.id,
+      candidateId: "A",
+      canceledAt: at(2),
+    });
+
+    // findActive excludes the terminal row → the start gate fails closed.
+    await expect(ensureStartAdmission(deps, exam, "A", at(3))).rejects.toThrow(
+      QueueAdmissionRequiredError,
+    );
+
+    // Re-queuing inserts a FRESH membership (the terminal row is history).
+    const fresh = await joinAdmissionQueue(deps, exam, "A", at(3));
+    expect(fresh.id).not.toBe(first.id);
+    expect(fresh.canceledAt).toBeNull();
   });
 });
 

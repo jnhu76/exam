@@ -2520,6 +2520,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
         admittedAt: item.admittedAt?.toISOString() ?? null,
         consumedAt: item.consumedAt?.toISOString() ?? null,
         consumedAttemptId: item.consumedAttemptId,
+        canceledAt: item.canceledAt?.toISOString() ?? null,
       }));
 
       return ExamAdmissionsResponseSchema.parse({

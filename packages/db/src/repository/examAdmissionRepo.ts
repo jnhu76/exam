@@ -18,6 +18,7 @@ export interface AdmissionRow {
   admittedAt: Date | null;
   consumedAt: Date | null;
   consumedAttemptId: string | null;
+  canceledAt: Date | null;
 }
 
 function toRecord(row: AdmissionSelect): AdmissionRow {
@@ -30,6 +31,7 @@ function toRecord(row: AdmissionSelect): AdmissionRow {
     admittedAt: row.admittedAt,
     consumedAt: row.consumedAt,
     consumedAttemptId: row.consumedAttemptId,
+    canceledAt: row.canceledAt,
   };
 }
 
@@ -37,9 +39,11 @@ function toRecord(row: AdmissionSelect): AdmissionRow {
  * PostgreSQL implementation of the engine's ExamAdmissionRepository.
  *
  * Correctness is carried by DB mechanics, not application `if`s: the partial
- * unique index owns "one ACTIVE membership per (org, exam, candidate)", the
- * CAS updates own write-once admission and single consumption, and callers
- * run the consume inside the attempt-start transaction.
+ * unique index owns "one ACTIVE membership per (org, exam, candidate)" —
+ * ACTIVE means not consumed AND not canceled (ADR-030 D3 S2: a canceled row
+ * is terminal history and never blocks a re-join) — the CAS updates own
+ * write-once admission, single consumption, and write-once cancel, and
+ * callers run the consume inside the attempt-start transaction.
  */
 export function createExamAdmissionRepo(db: Database) {
   return {
@@ -72,6 +76,7 @@ export function createExamAdmissionRepo(db: Database) {
               eq(examAdmissions.examId, input.examId),
               eq(examAdmissions.candidateId, input.candidateId),
               isNull(examAdmissions.consumedAt),
+              isNull(examAdmissions.canceledAt),
             ),
           )
           .limit(1);
@@ -95,7 +100,7 @@ export function createExamAdmissionRepo(db: Database) {
                 examAdmissions.examId,
                 examAdmissions.candidateId,
               ],
-              where: sql`consumed_at IS NULL`,
+              where: sql`consumed_at IS NULL AND canceled_at IS NULL`,
             })
             .returning();
           if (inserted[0]) {
@@ -145,6 +150,7 @@ export function createExamAdmissionRepo(db: Database) {
             eq(examAdmissions.examId, examId),
             eq(examAdmissions.candidateId, candidateId),
             isNull(examAdmissions.consumedAt),
+            isNull(examAdmissions.canceledAt),
           ),
         )
         .limit(1);
@@ -186,7 +192,11 @@ export function createExamAdmissionRepo(db: Database) {
           and(
             eq(examAdmissions.organizationId, organizationId),
             eq(examAdmissions.examId, examId),
-            // Stable schedule ordinal: all memberships (active + consumed).
+            // Canceled rows left the schedule: they hold no batch slot
+            // anymore (ADR-030 D3 S2), so they are not ahead of anyone.
+            isNull(examAdmissions.canceledAt),
+            // Stable schedule ordinal: all non-canceled memberships
+            // (active + consumed).
             or(
               lt(examAdmissions.joinedAt, joinedAt),
               and(
@@ -215,6 +225,7 @@ export function createExamAdmissionRepo(db: Database) {
             eq(examAdmissions.organizationId, organizationId),
             eq(examAdmissions.examId, examId),
             isNull(examAdmissions.consumedAt),
+            isNull(examAdmissions.canceledAt),
             // UI position ordering key: (joined_at, id) over active rows.
             or(
               lt(examAdmissions.joinedAt, joinedAt),
@@ -238,7 +249,12 @@ export function createExamAdmissionRepo(db: Database) {
         .update(examAdmissions)
         .set({ admittedAt, updatedAt: admittedAt })
         .where(
-          and(eq(examAdmissions.id, id), isNull(examAdmissions.admittedAt)),
+          and(
+            eq(examAdmissions.id, id),
+            isNull(examAdmissions.admittedAt),
+            // A canceled membership is terminal: it can never be admitted.
+            isNull(examAdmissions.canceledAt),
+          ),
         )
         .returning();
       return rows[0] ? toRecord(rows[0]) : null;
@@ -266,6 +282,41 @@ export function createExamAdmissionRepo(db: Database) {
             eq(examAdmissions.examId, examId),
             eq(examAdmissions.candidateId, candidateId),
             isNull(examAdmissions.consumedAt),
+            // A canceled membership is terminal: it can never be consumed to
+            // start an attempt (the DB CHECK keeps the pair exclusive too).
+            isNull(examAdmissions.canceledAt),
+          ),
+        )
+        .returning();
+      return rows[0] ? toRecord(rows[0]) : null;
+    },
+
+    /**
+     * Write-once cancel/terminate (ADR-030 D3 "主动撤销" S2): inside the
+     * session.revoke transaction, puts the candidate's unconsumed
+     * membership into the terminal path. Returns the canceled row, or null
+     * when there is nothing to terminate (S1: no membership row; S3: already
+     * consumed; repeat calls on an already-canceled row). The row is
+     * retained as history — never deleted, never admitted, never consumed.
+     */
+    async cancelActiveForCandidateExam(
+      ctx: TenantContext | RequestContext,
+      organizationId: string,
+      examId: string,
+      candidateId: string,
+      canceledAt: Date,
+    ): Promise<AdmissionRow | null> {
+      void resolveOptionalOrganizationId(ctx);
+      const rows = await db
+        .update(examAdmissions)
+        .set({ canceledAt, updatedAt: canceledAt })
+        .where(
+          and(
+            eq(examAdmissions.organizationId, organizationId),
+            eq(examAdmissions.examId, examId),
+            eq(examAdmissions.candidateId, candidateId),
+            isNull(examAdmissions.consumedAt),
+            isNull(examAdmissions.canceledAt),
           ),
         )
         .returning();

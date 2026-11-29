@@ -409,3 +409,112 @@ describe("N-06 — concurrent start after release converges on one attempt and o
     expect(admissions[0]!.consumedAttemptId).toBe(attemptId);
   });
 });
+
+describe("W-03 S2 — session revoke races start on the released admission (ADR-030 D3)", () => {
+  it("the admission lands in exactly ONE terminal state: consumed (attempt started, S3 semantics) or canceled (no attempt)", async () => {
+    const examId = await seedRosterQueueExam();
+    const entryId = await registerEntry(examId, "race-w03s2");
+    const token = await issueCredential(examId, entryId);
+    const redeemOnce = await redeem(token);
+    expect(redeemOnce.statusCode).toBe(200);
+    const session = sessionCookieFrom(redeemOnce);
+    const queue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": session },
+    });
+    expect(queue.statusCode, queue.body).toBe(200);
+    expect(queue.json().status).toBe("ready");
+    const sessionRow = (
+      await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.examId, examId))
+    )[0]!;
+
+    // Race the staff revoke against the candidate start. The two CAS writes
+    // (consume_active vs cancel_active) are the schedule — whichever wins,
+    // the membership ends in exactly one terminal family:
+    //   revoke first  → start fails closed (canceled row, zero attempts);
+    //   start first   → attempt exists, membership consumed, revoke is the
+    //                   S3 no-op (attempt stays in_progress — revoke ≠ submit).
+    const revoke = () =>
+      ctx.app.inject({
+        method: "DELETE",
+        url: `/api/exams/${examId}/admission-sessions/${sessionRow.id}`,
+        ...adminCookies(),
+      });
+    const start = () =>
+      ctx.app.inject({
+        method: "POST",
+        url: `/api/attempts/${examId}/start`,
+        cookies: { "admission-session": session },
+      });
+    const settled = await Promise.allSettled([revoke(), start()]);
+    for (const s of settled) {
+      expect(s.status).toBe("fulfilled");
+    }
+    const responses = settled.map(
+      (s) =>
+        (s as PromiseFulfilledResult<Awaited<ReturnType<typeof start>>>).value,
+    );
+    // The revoke command always succeeds (session revocation is its own
+    // CAS); the start's outcome depends on the interleaving (401 revoked
+    // session at authenticate; 409 queue gate after the cancel; 400 the
+    // consume CAS losing to the cancel; 201 the start winning outright).
+    expect(responses[0]!.statusCode).toBe(200);
+    expect([201, 400, 409, 401]).toContain(responses[1]!.statusCode);
+
+    const attempts = await ctx.db
+      .select()
+      .from(schema.examAttempts)
+      .where(eq(schema.examAttempts.examId, examId));
+    const admissions = await ctx.db
+      .select()
+      .from(schema.examAdmissions)
+      .where(eq(schema.examAdmissions.examId, examId));
+    expect(admissions).toHaveLength(1);
+    const admission = admissions[0]!;
+
+    if (admission.canceledAt !== null) {
+      // Revoke won: terminal cancel, nothing consumable, no attempt.
+      expect(admission.consumedAt).toBeNull();
+      expect(admission.consumedAttemptId).toBeNull();
+      expect(attempts).toHaveLength(0);
+    } else {
+      // Start won: terminal consumption paired with the attempt; the revoke
+      // degraded to the S3 no-op (session revoked, attempt untouched).
+      expect(admission.consumedAt).not.toBeNull();
+      expect(admission.canceledAt).toBeNull();
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]!.id).toBe(admission.consumedAttemptId);
+      expect(attempts[0]!.status).toBe("in_progress");
+      expect(attempts[0]!.submittedAt).toBeNull();
+    }
+    // The session is revoked either way; the command audited once with the
+    // termination fact visible iff a cancel happened.
+    const sessionAfter = (
+      await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.id, sessionRow.id))
+    )[0]!;
+    expect(sessionAfter.revokedAt).not.toBeNull();
+    const audits = await ctx.db
+      .select()
+      .from(schema.auditLogs)
+      .where(
+        and(
+          eq(schema.auditLogs.action, "admission.session.revoke"),
+          eq(schema.auditLogs.targetId, sessionRow.id),
+        ),
+      );
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.metadata).toMatchObject({
+      examId,
+      sessionId: sessionRow.id,
+      terminatedAdmissionId:
+        admission.canceledAt !== null ? admission.id : null,
+    });
+  });
+});

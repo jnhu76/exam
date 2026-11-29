@@ -1180,6 +1180,11 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.AdmissionSessionRevoke]: definition(
+    // ADR-030 D3 "主动撤销" (#645 W6-b): the S2 effect — terminating the
+    // candidate's unconsumed admission membership — rides the SAME command's
+    // audit row (one transaction, B1 command-level closure).
+    // `terminatedAdmissionId` is non-null iff an admission row was put into
+    // the cancel terminal state (null for S1 no-row and S3 already-consumed).
     "active",
     "atomic",
     "credential",
@@ -1188,6 +1193,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .object({
         examId: identifier,
         sessionId: identifier,
+        terminatedAdmissionId: identifier.nullable(),
       })
       .strict(),
   ),

@@ -481,6 +481,19 @@ export function createExamAdmissionRepoAdapter(
         consumedAt,
         attemptId,
       ),
+    cancelActiveForCandidateExam: (
+      organizationId,
+      examId,
+      candidateId,
+      canceledAt,
+    ) =>
+      repo.cancelActiveForCandidateExam(
+        ctx,
+        organizationId,
+        examId,
+        candidateId,
+        canceledAt,
+      ),
     listByExam: (organizationId, examId) =>
       repo.listByExam(ctx, organizationId, examId),
   };

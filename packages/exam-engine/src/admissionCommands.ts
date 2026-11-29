@@ -22,7 +22,7 @@ import { QueueAdmissionRequiredError } from "@exam/domain";
  */
 
 /** Durable admission lifecycle states, all derived from timestamps. */
-export type AdmissionState = "waiting" | "admitted" | "consumed";
+export type AdmissionState = "waiting" | "admitted" | "consumed" | "canceled";
 
 /** A durable admission membership row. */
 export interface ExamAdmissionRecord {
@@ -34,6 +34,10 @@ export interface ExamAdmissionRecord {
   admittedAt: Date | null;
   consumedAt: Date | null;
   consumedAttemptId: string | null;
+  /** Terminal cancel fact (ADR-030 D3 S2): session.revoke terminated this
+   * membership before any attempt; retained as history, mutually exclusive
+   * with consumption. */
+  canceledAt: Date | null;
 }
 
 /** Candidate-facing derived queue view (contract-mappable). */
@@ -51,8 +55,9 @@ export interface AdmissionQueueView {
 export interface ExamAdmissionRepository {
   /**
    * Idempotent join: inserts a membership row, or returns the existing
-   * ACTIVE row when present. Rows whose `consumed_at` is set are history;
-   * a re-join inserts a fresh membership (retake flow).
+   * ACTIVE row when present. Rows whose `consumed_at` or `canceled_at` is
+   * set are history; a re-join inserts a fresh membership (retake flow, or
+   * re-queuing after a revoked session).
    */
   joinActive(input: {
     organizationId: string;
@@ -61,7 +66,7 @@ export interface ExamAdmissionRepository {
     joinedAt: Date;
   }): Promise<ExamAdmissionRecord>;
 
-  /** The candidate's ACTIVE (not consumed) membership, if any. */
+  /** The candidate's ACTIVE (not consumed, not canceled) membership, if any. */
   findActive(
     organizationId: string,
     examId: string,
@@ -79,9 +84,11 @@ export interface ExamAdmissionRepository {
   ): Promise<Date | null>;
 
   /**
-   * Count of ALL memberships (active + consumed) strictly ahead of
-   * (joinedAt, id). This is the candidate's stable schedule ordinal; it never
-   * changes when another candidate starts.
+   * Count of ALL non-canceled memberships (active + consumed) strictly ahead
+   * of (joinedAt, id). This is the candidate's stable schedule ordinal; it
+   * never changes when another candidate starts, and a canceled (terminated)
+   * membership stops holding a batch slot. Consumed rows are history, but
+   * they keep the epoch from shifting when the active set shrinks.
    */
   countAllAhead(
     organizationId: string,
@@ -90,7 +97,8 @@ export interface ExamAdmissionRepository {
     id: string,
   ): Promise<number>;
 
-  /** Count of ACTIVE memberships strictly ahead of (joinedAt, id) — UI position. */
+  /** Count of ACTIVE (not consumed, not canceled) memberships strictly ahead
+   * of (joinedAt, id) — UI position. */
   countActiveAhead(
     organizationId: string,
     examId: string,
@@ -99,17 +107,19 @@ export interface ExamAdmissionRepository {
   ): Promise<number>;
 
   /**
-   * Write-once admission: sets admitted_at iff still NULL. Returns the
-   * admitted row, or null when the row was already admitted/consumed
-   * (idempotent CAS — concurrent reconciliations converge on one fact).
+   * Write-once admission: sets admitted_at iff still NULL and the row is not
+   * canceled. Returns the admitted row, or null when the row was already
+   * admitted/consumed/canceled (idempotent CAS — concurrent reconciliations
+   * converge on one fact).
    */
   admitOnce(id: string, admittedAt: Date): Promise<ExamAdmissionRecord | null>;
 
   /**
    * Consume the ACTIVE membership inside the attempt-start transaction:
-   * sets consumed_at + consumed_attempt_id iff consumed_at IS NULL. Returns
-   * null when there is nothing to consume (zero rows = caller must fail the
-   * transaction — fail-closed against duplicate consumption).
+   * sets consumed_at + consumed_attempt_id iff consumed_at IS NULL and
+   * canceled_at IS NULL. Returns null when there is nothing to consume
+   * (zero rows = caller must fail the transaction — fail-closed against
+   * duplicate consumption and against canceled memberships).
    */
   consumeActive(
     organizationId: string,
@@ -117,6 +127,20 @@ export interface ExamAdmissionRepository {
     candidateId: string,
     consumedAt: Date,
     attemptId: string,
+  ): Promise<ExamAdmissionRecord | null>;
+
+  /**
+   * Write-once cancel/terminate (ADR-030 D3 "主动撤销" S2): puts the
+   * candidate's unconsumed membership into the terminal path, inside the
+   * session.revoke transaction. Returns the canceled row, or null when
+   * there is nothing to terminate (S1: no row; S3: already consumed;
+   * repeat: already canceled). The row is retained as history.
+   */
+  cancelActiveForCandidateExam(
+    organizationId: string,
+    examId: string,
+    candidateId: string,
+    canceledAt: Date,
   ): Promise<ExamAdmissionRecord | null>;
 
   /** Operator visibility: all memberships of the exam, join order first. */
@@ -163,10 +187,15 @@ export function computeBatchNumber(ordinal: number, batchSize: number): number {
 
 /** Derived lifecycle state — never stored, always computed. */
 export function deriveAdmissionState(
-  record: Pick<ExamAdmissionRecord, "admittedAt" | "consumedAt">,
+  record: Pick<ExamAdmissionRecord, "admittedAt" | "consumedAt" | "canceledAt">,
 ): AdmissionState {
+  // Canceled and consumed are mutually exclusive terminal states (DB CHECK);
+  // either one hides the waiting/admitted distinction.
   if (record.consumedAt !== null) {
     return "consumed";
+  }
+  if (record.canceledAt !== null) {
+    return "canceled";
   }
   return record.admittedAt === null ? "waiting" : "admitted";
 }
@@ -224,6 +253,31 @@ export async function joinAdmissionQueue(
 }
 
 /**
+ * ADR-030 D3 "主动撤销" S2 — terminate the candidate's unconsumed
+ * membership. Called ONLY inside the session.revoke transaction (the two
+ * effects of the one command commit or roll back together). S1 (no
+ * membership row) and S3 (already consumed) are natural no-ops; a repeat
+ * call on a canceled row is a no-op (write-once CAS). The row stays as
+ * history: never admitted, never consumed, never blocking a re-join.
+ */
+export async function cancelActiveAdmission(
+  deps: AdmissionDeps,
+  input: {
+    organizationId: string;
+    examId: string;
+    candidateId: string;
+    canceledAt: Date;
+  },
+): Promise<ExamAdmissionRecord | null> {
+  return deps.repo.cancelActiveForCandidateExam(
+    input.organizationId,
+    input.examId,
+    input.candidateId,
+    input.canceledAt,
+  );
+}
+
+/**
  * Derived queue view for the candidate surface. Pure read: materialization
  * happens through {@link reconcileAdmission} before this is called on the
  * join/status path; `ready` is therefore the durable admitted fact, never a
@@ -250,9 +304,10 @@ export async function previewAdmissionStatus(
   });
 
   if (active === null) {
-    // No active membership (never joined, or prior membership consumed):
-    // no barrier fact to report — position 1, zero wait. The start gate
-    // enforces membership independently.
+    // No active membership (never joined, prior membership consumed, or
+    // prior membership canceled by a session revocation): no barrier fact to
+    // report — position 1, zero wait. The start gate enforces membership
+    // independently.
     return {
       state: "waiting",
       position: 1,
@@ -369,25 +424,28 @@ export async function ensureStartAdmission(
 export interface AdmissionViewItem {
   candidateId: string;
   state: AdmissionState;
-  /** Position among ACTIVE rows; null for consumed rows (history). */
+  /** Position among ACTIVE rows; null for terminal rows (history). */
   position: number | null;
   joinedAt: Date;
   admittedAt: Date | null;
   consumedAt: Date | null;
   consumedAttemptId: string | null;
+  canceledAt: Date | null;
 }
 
 /**
  * Operator visibility derivation (Q10: the durable rows are the ONLY input).
  * Positions derive from the (joined_at, id) order of the active subset —
- * the same ordering authority the candidate surface uses.
+ * the same ordering authority the candidate surface uses. Canceled rows are
+ * terminal history like consumed rows: listed, state `canceled`, no
+ * position.
  */
 export function deriveAdmissionViews(
   records: ExamAdmissionRecord[],
 ): AdmissionViewItem[] {
   const activeIndices = records
     .map((r, index) => ({ r, index }))
-    .filter(({ r }) => r.consumedAt === null)
+    .filter(({ r }) => r.consumedAt === null && r.canceledAt === null)
     // listByExam returns (joined_at, id) order already; re-sort defensively
     // so the derivation stays correct for any row source.
     .sort((a, b) =>
@@ -410,5 +468,6 @@ export function deriveAdmissionViews(
     admittedAt: r.admittedAt,
     consumedAt: r.consumedAt,
     consumedAttemptId: r.consumedAttemptId,
+    canceledAt: r.canceledAt,
   }));
 }

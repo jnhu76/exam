@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
+import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
 import { hashPassword } from "@exam/auth/password";
 import { signJWT } from "@exam/auth/session";
+import type { RequestContext } from "@exam/domain";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
 import { getRuntimeConfig } from "../../config/runtimeConfig.js";
@@ -11,6 +13,7 @@ import type { TestContext } from "../testHelpers.js";
 import { buildTestApp, uniquePrefix } from "../testHelpers.js";
 import admissionRosterRoutes from "../admissionRoster.js";
 import admissionRedemptionRoutes from "../admissionRedemption.js";
+import admissionRecoveryRoutes from "../admissionRecovery.js";
 import candidateBindingRoutes from "../candidateBinding.js";
 import attemptRoutes from "../attempts.js";
 import scoreRoutes from "../scores.js";
@@ -214,9 +217,33 @@ async function adminEnrollProfile(
 function sessionCookieFrom(response: {
   headers: Record<string, unknown>;
 }): string {
+  return cookieFrom(response, "admission-session");
+}
+
+function cookieFrom(
+  response: { headers: Record<string, unknown> },
+  name: string,
+): string {
   const setCookie = response.headers["set-cookie"] as unknown;
-  const line = (Array.isArray(setCookie) ? setCookie[0] : setCookie) as string;
+  const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
+  const line = lines.find((entry) => String(entry).startsWith(`${name}=`)) as
+    | string
+    | undefined;
+  if (!line) throw new Error(`${name} cookie missing from response`);
   return line.split(";")[0]!.split("=").slice(1).join("=");
+}
+
+/** RequestContext for direct repo CAS probes in these tests. */
+function adminCtx(): RequestContext {
+  return {
+    kind: "user",
+    actorId: ctx.admin.id,
+    organizationId: ctx.org.id,
+    role: "Admin",
+    permissions: [],
+    sessionId: "w03-test",
+    targetOrganizationId: ctx.org.id,
+  };
 }
 
 function stripRequestId(body: string): Record<string, unknown> {
@@ -314,6 +341,7 @@ beforeAll(async () => {
     await fastify.register(examRoutes, { prefix: "" });
     await fastify.register(admissionRosterRoutes);
     await fastify.register(admissionRedemptionRoutes);
+    await fastify.register(admissionRecoveryRoutes);
     await fastify.register(candidateBindingRoutes);
     await fastify.register(attemptRoutes);
     await fastify.register(scoreRoutes);
@@ -512,7 +540,7 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     expect(rows).toHaveLength(1);
   });
 
-  it("W-03 S2 — revoking a queued, attempt-less session blocks the next action and leaves the admission row unconsumed", async () => {
+  it("W-03 S2 (D3) — revoking a queued, attempt-less session TERMINATES the admission row; no admit/consume/start path can use it", async () => {
     const examId = await seedRosterExam(true);
     const entryId = await registerEntry(examId, "w03-s2");
     const token = await issueCredential(examId, entryId);
@@ -524,7 +552,8 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     expect(redeemRes.statusCode, redeemRes.body).toBe(200);
     const session = sessionCookieFrom(redeemRes);
 
-    // S2 = admitted in the queue, still NO attempt.
+    // S2 = queued (durable admission row exists, batch-released), still NO
+    // attempt.
     const queue = await ctx.app.inject({
       method: "POST",
       url: `/api/attempts/${examId}/queue`,
@@ -552,6 +581,9 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
       .from(schema.attemptLeases)
       .where(eq(schema.attemptLeases.organizationId, ctx.org.id));
 
+    // Staff revokes the session. The command carries BOTH effects of the D3
+    // "主动撤销" S2 cell in ONE transaction: revoke the session AND put the
+    // unconsumed admission row into its cancel/terminate terminal state.
     const revoke = await ctx.app.inject({
       method: "DELETE",
       url: `/api/exams/${examId}/admission-sessions/${sessionRow.id}`,
@@ -559,7 +591,8 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     });
     expect(revoke.statusCode, revoke.body).toBe(200);
 
-    // NEXT protected action and read: both refused at authenticate.
+    // Layer 1 — the revoked session: NEXT protected action and read both
+    // refused at authenticate.
     const nextQueue = await ctx.app.inject({
       method: "POST",
       url: `/api/attempts/${examId}/queue`,
@@ -573,7 +606,71 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     });
     expect(nextRead.statusCode).toBe(401);
 
-    // No attempt was created and the admitted admission row is untouched.
+    // Layer 2 — the admission row: terminal, retained as history, never
+    // consumed and never paired with an attempt.
+    const admissionAfter = (
+      await ctx.db
+        .select()
+        .from(schema.examAdmissions)
+        .where(eq(schema.examAdmissions.id, admission.id))
+    )[0]!;
+    expect(admissionAfter.canceledAt).not.toBeNull();
+    expect(admissionAfter.consumedAt).toBeNull();
+    expect(admissionAfter.consumedAttemptId).toBeNull();
+
+    // No further valid transition exists on the TERMINAL row: neither the
+    // write-once admit CAS nor the consume CAS can act on a canceled row.
+    const repo = createExamAdmissionRepo(ctx.db);
+    expect(
+      await repo.admitOnce(adminCtx(), admission.id, new Date()),
+    ).toBeNull();
+    expect(
+      await repo.consumeActive(
+        adminCtx(),
+        ctx.org.id,
+        examId,
+        admission.candidateId,
+        new Date(),
+        randomUUID(),
+      ),
+    ).toBeNull();
+
+    // No session path can start an attempt off this admission: reissue a NEW
+    // session (recovery-request → approve → claim), then attempt to start.
+    const request = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-request",
+      payload: { examId, registrationKey: "w03-s2" },
+    });
+    expect(request.statusCode, request.body).toBe(200);
+    const recoveryDevice = cookieFrom(request, "recovery-device");
+    const approve = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/admission-sessions/recovery-requests/${request.json().requestId}/approve`,
+      ...adminCookies(),
+    });
+    expect(approve.statusCode, approve.body).toBe(200);
+    const claimed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-claim",
+      payload: { requestId: request.json().requestId },
+      cookies: { "recovery-device": recoveryDevice },
+    });
+    expect(claimed.statusCode, claimed.body).toBe(200);
+    const newSession = cookieFrom(claimed, "admission-session");
+
+    // The canceled membership is not consumable: the fresh session is
+    // authenticated, but the start gate fails closed (409, the opaque
+    // queue-gate conflict — the queue state is the only barrier the caller
+    // learns about; see QueueAdmissionRequiredError).
+    const start = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/start`,
+      cookies: { "admission-session": newSession },
+    });
+    expect(start.statusCode, start.body).toBe(409);
+    expect(start.json().error.code).toBe("RESOURCE_CONFLICT");
+
     const attempts = await ctx.db
       .select()
       .from(schema.examAttempts)
@@ -582,16 +679,8 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
       .select()
       .from(schema.attemptLeases)
       .where(eq(schema.attemptLeases.organizationId, ctx.org.id));
-    const admissionAfter = (
-      await ctx.db
-        .select()
-        .from(schema.examAdmissions)
-        .where(eq(schema.examAdmissions.id, admission.id))
-    )[0]!;
     expect(attempts).toHaveLength(0);
     expect(leasesAfter).toHaveLength(leasesBefore.length);
-    expect(admissionAfter.admittedAt).toEqual(admission.admittedAt);
-    expect(admissionAfter.consumedAt).toBeNull();
     const sessionAfter = (
       await ctx.db
         .select()
@@ -600,8 +689,220 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     )[0]!;
     expect(sessionAfter.revokedAt).not.toBeNull();
 
+    // Audit: exactly one admission.session.revoke row, and the admission
+    // termination fact is visible in its metadata (same command, one
+    // transaction — B1 command-level closure).
     const rows = await auditRows("admission.session.revoke", sessionRow.id);
     expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata).toMatchObject({
+      examId,
+      sessionId: sessionRow.id,
+      terminatedAdmissionId: admission.id,
+    });
+
+    // Repeat revoke: the route's 409 for an already-revoked session is the
+    // single-transition guard — no second state change anywhere.
+    const again = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/exams/${examId}/admission-sessions/${sessionRow.id}`,
+      ...adminCookies(),
+    });
+    expect(again.statusCode).toBe(409);
+    const sessionReRead = (
+      await ctx.db
+        .select()
+        .from(schema.admissionSessions)
+        .where(eq(schema.admissionSessions.id, sessionRow.id))
+    )[0]!;
+    const admissionReRead = (
+      await ctx.db
+        .select()
+        .from(schema.examAdmissions)
+        .where(eq(schema.examAdmissions.id, admission.id))
+    )[0]!;
+    expect(sessionReRead.revokedAt).toEqual(sessionAfter.revokedAt);
+    expect(admissionReRead.canceledAt).toEqual(admissionAfter.canceledAt);
+    expect(
+      await auditRows("admission.session.revoke", sessionRow.id),
+    ).toHaveLength(1);
+  });
+
+  it("W-03 S2 queue accounting — a terminated row leaves ahead-counts and re-queuing after reissue builds a FRESH consumable membership", async () => {
+    const examId = await seedRosterExam(true);
+    const repo = createExamAdmissionRepo(ctx.db);
+
+    const queueRosterCandidate = async (key: string) => {
+      const entryId = await registerEntry(examId, key);
+      const token = await issueCredential(examId, entryId);
+      const redeem = await ctx.app.inject({
+        method: "POST",
+        url: "/api/admission-sessions/redeem",
+        payload: { token },
+      });
+      expect(redeem.statusCode, redeem.body).toBe(200);
+      const sessionCookie = sessionCookieFrom(redeem);
+      const queueRes = await ctx.app.inject({
+        method: "POST",
+        url: `/api/attempts/${examId}/queue`,
+        cookies: { "admission-session": sessionCookie },
+      });
+      expect(queueRes.statusCode, queueRes.body).toBe(200);
+      const profileId = (
+        await ctx.db
+          .select()
+          .from(schema.examRosterEntries)
+          .where(eq(schema.examRosterEntries.id, entryId))
+      )[0]!.candidateProfileId!;
+      const sessionRow = (
+        await ctx.db
+          .select()
+          .from(schema.admissionSessions)
+          .where(eq(schema.admissionSessions.candidateProfileId, profileId))
+      )[0]!;
+      return { key, sessionCookie, sessionRow, profileId };
+    };
+
+    // A joins first, B second: B sees A ahead.
+    const a = await queueRosterCandidate("w03-s2c-a");
+    const b = await queueRosterCandidate("w03-s2c-b");
+    const bAdmission = (
+      await ctx.db
+        .select()
+        .from(schema.examAdmissions)
+        .where(
+          and(
+            eq(schema.examAdmissions.examId, examId),
+            eq(schema.examAdmissions.candidateId, b.profileId),
+          ),
+        )
+    )[0]!;
+    const bAhead = {
+      joinedAt: bAdmission.joinedAt,
+      id: bAdmission.id,
+    };
+    const bBefore = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": b.sessionCookie },
+    });
+    expect(bBefore.statusCode, bBefore.body).toBe(200);
+    expect(bBefore.json().position).toBe(2);
+    expect(
+      await repo.countAllAhead(
+        adminCtx(),
+        ctx.org.id,
+        examId,
+        bAhead.joinedAt,
+        bAhead.id,
+      ),
+    ).toBe(1);
+    expect(
+      await repo.countActiveAhead(
+        adminCtx(),
+        ctx.org.id,
+        examId,
+        bAhead.joinedAt,
+        bAhead.id,
+      ),
+    ).toBe(1);
+
+    // Staff revokes A's session → A's admission row is terminal.
+    const revoke = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/exams/${examId}/admission-sessions/${a.sessionRow.id}`,
+      ...adminCookies(),
+    });
+    expect(revoke.statusCode, revoke.body).toBe(200);
+
+    // The terminated row no longer inflates B's counts: schedule ordinal and
+    // active position both improve to "nobody ahead".
+    const bAfter = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": b.sessionCookie },
+    });
+    expect(bAfter.statusCode, bAfter.body).toBe(200);
+    expect(bAfter.json().position).toBe(1);
+    expect(
+      await repo.countAllAhead(
+        adminCtx(),
+        ctx.org.id,
+        examId,
+        bAhead.joinedAt,
+        bAhead.id,
+      ),
+    ).toBe(0);
+    expect(
+      await repo.countActiveAhead(
+        adminCtx(),
+        ctx.org.id,
+        examId,
+        bAhead.joinedAt,
+        bAhead.id,
+      ),
+    ).toBe(0);
+
+    // A recovers authorization (reissue) and RE-JOINS: a fresh membership row
+    // is inserted — the terminal row must not block it (partial unique index
+    // predicate excludes canceled rows).
+    const request = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-request",
+      payload: { examId, registrationKey: a.key },
+    });
+    expect(request.statusCode, request.body).toBe(200);
+    const recoveryDevice = cookieFrom(request, "recovery-device");
+    const approve = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/admission-sessions/recovery-requests/${request.json().requestId}/approve`,
+      ...adminCookies(),
+    });
+    expect(approve.statusCode, approve.body).toBe(200);
+    const claimed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-claim",
+      payload: { requestId: request.json().requestId },
+      cookies: { "recovery-device": recoveryDevice },
+    });
+    expect(claimed.statusCode, claimed.body).toBe(200);
+    const newSession = cookieFrom(claimed, "admission-session");
+
+    // Advance the (controllable) clock past the batch interval so the fresh
+    // tail membership is released, then re-queue and START.
+    ctx.setNow(new Date(Date.now() + 5_000));
+    const requeue = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/queue`,
+      cookies: { "admission-session": newSession },
+    });
+    expect(requeue.statusCode, requeue.body).toBe(200);
+
+    const start = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${examId}/start`,
+      cookies: { "admission-session": newSession },
+    });
+    expect(start.statusCode, start.body).toBe(201);
+    const attemptId = start.json().id as string;
+
+    // A's admission history: the TERMINAL row untouched, the FRESH row
+    // consumed and paired with the attempt.
+    const aRows = await ctx.db
+      .select()
+      .from(schema.examAdmissions)
+      .where(
+        and(
+          eq(schema.examAdmissions.examId, examId),
+          eq(schema.examAdmissions.candidateId, a.profileId),
+        ),
+      )
+      .orderBy(schema.examAdmissions.joinedAt);
+    expect(aRows).toHaveLength(2);
+    expect(aRows[0]!.canceledAt).not.toBeNull();
+    expect(aRows[0]!.consumedAt).toBeNull();
+    expect(aRows[1]!.canceledAt).toBeNull();
+    expect(aRows[1]!.consumedAt).not.toBeNull();
+    expect(aRows[1]!.consumedAttemptId).toBe(attemptId);
   });
 
   it("credential revoke blocks the NEXT redemption (same shape) and audits admission.credential.revoke", async () => {

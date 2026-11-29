@@ -24,11 +24,14 @@ import {
 } from "@exam/domain";
 import {
   assertRosterEnablementOnFrozenSnapshot,
+  cancelActiveAdmission,
   findRosterAttachmentViolations,
 } from "@exam/exam-engine";
 import { createExamRepo } from "@exam/db/repository/examRepo";
+import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
 import { reconcileExamForMutation } from "./reconciliation.js";
 import { createExamRepoAdapter } from "../adapters/repoAdapters.js";
+import { createExamAdmissionRepoAdapter } from "../adapters/repoAdapters.js";
 import {
   recordAtomicHttpAudit,
   recordBestEffortAudit,
@@ -603,6 +606,15 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
      * its confirmed answers and its original deadline; continuing requires
      * the W3 reissue flow, ending early goes through force-submit). Not
      * gated by the product ceiling.
+     *
+     * ADR-030 D3 "主动撤销" S2: when the candidate is QUEUED (an unconsumed
+     * membership row exists), the SAME transaction also puts that membership
+     * into its cancel/terminate terminal state — the row stays as history,
+     * is never admitted/consumed afterwards, and stops counting ahead. S1
+     * (no membership) and S3 (already consumed) are natural no-ops; the
+     * admission termination rides the SAME audit row's metadata
+     * (terminatedAdmissionId) because it is one command, one transaction
+     * (B1 command-level closure).
      */
     async (request, reply) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
@@ -631,11 +643,31 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           fastify.now(),
         );
         if (!updated) return null;
+        // D3 S2: terminate the candidate's unconsumed membership in the same
+        // transaction. No-ops for S1/S3 (see the doclet above).
+        const terminated = await cancelActiveAdmission(
+          {
+            repo: createExamAdmissionRepoAdapter(
+              createExamAdmissionRepo(tx),
+              ctx,
+            ),
+          },
+          {
+            organizationId: ctx.organizationId,
+            examId,
+            candidateId: updated.candidateProfileId,
+            canceledAt: fastify.now(),
+          },
+        );
         await recordAtomicHttpAudit(tx, request, ctx, {
           action: AuditAction.AdmissionSessionRevoke,
           targetType: "admission_session",
           targetId: sessionId,
-          metadata: { examId, sessionId },
+          metadata: {
+            examId,
+            sessionId,
+            terminatedAdmissionId: terminated?.id ?? null,
+          },
         });
         return updated;
       });
