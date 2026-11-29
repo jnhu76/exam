@@ -49,8 +49,10 @@
 #                       默认空 = 不追加（既有 spec 的部署行为不变）；名册试点
 #                       部署传 admission.roster,attempt.single_device。
 #   KEEP_SERVER=1     等价于 --keep-server
-#   E2E_WORKERS       并行 shard 数；--keep-server / --no-reseed 仅支持 =1
-#   E2E_PILOT_LANE    1 = roster 试点 lane（W5-b）：要求 E2E_WORKERS=1、
+#   E2E_WORKERS       并行 shard 数；默认 2，E2E_PILOT_LANE=1 且未显式设置时
+#                     默认 1；--keep-server / --no-reseed 仅支持 =1
+#   E2E_PILOT_LANE    1 = roster 试点 lane（W5-b）：点名串行 lane（E2E_WORKERS
+#                     未显式设置时默认 1，显式 >1 被拒绝）、
 #                     PRODUCT_CAPABILITIES_APPEND 显式含
 #                     admission.roster,attempt.single_device、点名运行试点
 #                     spec；启动后核验服务端 public-config 已启用两项能力，
@@ -88,26 +90,36 @@ GREP_PATTERN=""
 SPEC_KEYS=()
 EXTRA_PW_ARGS=()
 
+log()  { printf '\033[1;36m[e2e-wsl]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
+err()  { printf '\033[1;31m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
+
 # ── 并行控制 ──────────────────────────────────────────────────────────
-# E2E_WORKERS：并行 shard 数。默认 2（与 CI 对齐）。
+# E2E_WORKERS：并行 shard 数。默认 2（与 CI 对齐）；E2E_PILOT_LANE=1 且未
+#   显式设置时默认 1 —— 试点 lane 是点名串行 lane，串行属性属于 lane 本身，
+#   不要求调用者额外记住第二个变量（显式 E2E_WORKERS>1 + pilot 仍会被拒绝，
+#   见下方 pilot lane 校验）。
 #   >1 时：为每个 shard 启动独立 exam_e2e_w{N} 库 + 独立 API server（端口
 #          E2E_WORKER_BASE_PORT+i），跑 npx playwright test --shard=i/N。
 #          shard 之间完全隔离（DB/server/端口），文件级 serial 仍被尊重。
 #   =1 时：走原有单 server 单 exam_e2e 库路径（单 shard 模式）。
 # E2E_WORKER_BASE_PORT：并行 shard 的 API server 起始端口，默认 3100。
 # E2E_KEEP_WORKER_DB_ON_FAILURE：失败时保留 worker 库便于 debug（1/0）。
-E2E_WORKERS="${E2E_WORKERS:-2}"
+E2E_PILOT_LANE="${E2E_PILOT_LANE:-0}"
+if [[ -n "${E2E_WORKERS:-}" ]]; then
+  E2E_WORKERS="$E2E_WORKERS"
+elif [[ "$E2E_PILOT_LANE" == "1" ]]; then
+  E2E_WORKERS=1
+else
+  E2E_WORKERS=2
+fi
 if [[ "$E2E_WORKERS" -gt 16 ]]; then
   err "E2E_WORKERS=${E2E_WORKERS} 超过上限 16，拒绝启动（防资源耗尽）"
   exit 2
 fi
 E2E_WORKER_BASE_PORT="${E2E_WORKER_BASE_PORT:-3100}"
 E2E_KEEP_WORKER_DB_ON_FAILURE="${E2E_KEEP_WORKER_DB_ON_FAILURE:-0}"
-E2E_PILOT_LANE="${E2E_PILOT_LANE:-0}"
 
-log()  { printf '\033[1;36m[e2e-wsl]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
-err()  { printf '\033[1;31m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
 
 usage() { sed -n '3,45p' "$0"; }
 
