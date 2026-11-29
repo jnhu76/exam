@@ -824,15 +824,16 @@ jobs:
       # Startup verification, same public-config projection the browser layer
       # consumes: both appended capabilities must be LIVE before a single spec
       # runs, so a silent fallback fails here instead of skipping green.
+      # Container jobs run under `sh -e` — keep this snippet POSIX (no herestrings).
       - name: Verify pilot capabilities are enabled on the server
         run: |
           if ! cfg="$(curl -sf http://localhost:3000/api/system/public-config)"; then
             echo "public-config probe failed" && cat server.log && exit 1
           fi
-          if ! grep -q '"admission.roster"' <<<"$cfg"; then
+          if ! printf '%s' "$cfg" | grep -q '"admission.roster"'; then
             echo "server did not enable admission.roster" && cat server.log && exit 1
           fi
-          if ! grep -q '"attempt.single_device"' <<<"$cfg"; then
+          if ! printf '%s' "$cfg" | grep -q '"attempt.single_device"'; then
             echo "server did not enable attempt.single_device" && cat server.log && exit 1
           fi
           echo "pilot capabilities verified: admission.roster + attempt.single_device"
