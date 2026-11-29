@@ -384,30 +384,59 @@ async function fourCategorySnapshot(attemptId: string) {
   };
 }
 
-/** Bounded wait for N distinct backends waiting on the enrollment row lock. */
+/**
+ * Bounded wait for N distinct backends waiting on THE gate transaction's
+ * enrollment row lock.
+ *
+ * INVARIANT: `pg_locks` is CLUSTER-wide, not database-scoped. Under the
+ * worker-database parallel lanes (verify/CI run 4 API workers against ONE
+ * PostgreSQL instance) another worker's unrelated lock waiters are visible
+ * here, so counting "any ungranted lock" would satisfy the barrier before
+ * our own contenders queued — silently breaking the enqueueOrder proof.
+ * A heap row-lock waiter is reported in exactly one of two shapes (both
+ * observed): a `transactionid` lock on the gate transaction's XID, or a
+ * `tuple` lock on this database's `exam_enrollments` relation. Only those
+ * two shapes belong to this gate; everything else is another worker's lock
+ * traffic and must not count.
+ */
 async function waitForEnrollmentLockWaiters(
-  sql: PostgresDatabaseConnection["sql"],
+  gate: EnrollmentGate,
   count: number,
   timeoutMs = 8_000,
 ): Promise<number[]> {
   const deadline = Date.now() + timeoutMs;
+  const dbOidRows = (await gate.sql.unsafe(
+    `SELECT oid::text AS oid FROM pg_database WHERE datname = current_database()`,
+  )) as Array<{ oid: string }>;
+  const dbOid = dbOidRows[0]!.oid;
   let pids: number[] = [];
   let allWaiting: unknown[] = [];
   while (Date.now() < deadline) {
-    // A lock waiter on a row held by another transaction may be reported
-    // either as a tuple lock on the relation OR as a `transactionid` lock on
-    // the holder's XID (heap_lock_tuple takes both paths). Every blocker in
-    // this isolated schema is one of our contenders, so count distinct pids
-    // with ANY ungranted lock and keep the inventory for failure diagnostics.
-    allWaiting = await sql.unsafe(
+    allWaiting = await gate.sql.unsafe(
       `SELECT pid, locktype, relation::regclass::text AS relation_name,
-              mode, granted
+              mode, granted, transactionid::text AS holder_xid,
+              database::text AS database_oid
          FROM pg_locks
         WHERE NOT granted AND pid <> pg_backend_pid()`,
     );
     pids = [
       ...new Set(
-        (allWaiting as Array<{ pid: number }>)
+        (
+          allWaiting as Array<{
+            pid: number;
+            locktype: string;
+            holder_xid: string | null;
+            relation_name: string | null;
+            database_oid: string | null;
+          }>
+        )
+          .filter(
+            (r) =>
+              (r.locktype === "transactionid" && r.holder_xid === gate.xid) ||
+              (r.locktype === "tuple" &&
+                r.relation_name === "exam_enrollments" &&
+                r.database_oid === dbOid),
+          )
           .map((r) => Number(r.pid))
           .filter((pid) => pid > 0),
       ),
@@ -416,12 +445,14 @@ async function waitForEnrollmentLockWaiters(
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(
-    `expected ${count} lock waiters behind the enrollment gate, observed ${pids.length}: ${pids.join(",")}; all waiting locks: ${JSON.stringify(allWaiting)}`,
+    `expected ${count} lock waiters behind the enrollment gate (xid ${gate.xid}), observed ${pids.length}: ${pids.join(",")}; all waiting locks: ${JSON.stringify(allWaiting)}`,
   );
 }
 
 interface EnrollmentGate {
   sql: PostgresDatabaseConnection["sql"];
+  /** The gate transaction's XID — the ONLY lock-wait identity we accept. */
+  xid: string;
   release: () => Promise<void>;
   dispose: () => Promise<void>;
 }
@@ -442,15 +473,21 @@ async function holdEnrollmentGate(
   );
   const held = createDeferred<void>("w4a-gate-held");
   const releaseSignal = createDeferred<void>("w4a-release-gate");
+  const gateXid = createDeferred<string>("w4a-gate-xid");
   const tx = gate.sql.begin(async (inner) => {
     await inner.unsafe(
       `SELECT 1 FROM "exam_enrollments" WHERE "id" = $1 FOR UPDATE`,
       [enrollmentId],
     );
+    const xidRows = (await inner.unsafe(
+      `SELECT txid_current()::text AS xid`,
+    )) as Array<{ xid: string }>;
+    gateXid.resolve(xidRows[0]!.xid);
     held.resolve();
     await releaseSignal.promise;
   });
   await held.promise;
+  const xid = await gateXid.promise;
   let released = false;
   const release = async () => {
     if (released) return;
@@ -460,6 +497,7 @@ async function holdEnrollmentGate(
   };
   return {
     sql: observer.sql,
+    xid,
     release,
     dispose: async () => {
       await release().catch(() => undefined);
@@ -665,7 +703,7 @@ describe("D8 matrix — same operationId on a second connection", () => {
       });
       // Both transactions already read "no receipt" and are now blocked on the
       // enrollment row: the replay below is a genuine two-connection race.
-      const waiters = await waitForEnrollmentLockWaiters(gate.sql, 2);
+      const waiters = await waitForEnrollmentLockWaiters(gate, 2);
       expect(waiters.length).toBeGreaterThanOrEqual(2);
       await gate.release();
       const [a, b] = await Promise.all([first, second]);
@@ -841,7 +879,7 @@ async function runThreeWayRace(spec: ThreeWayCase): Promise<void> {
       launched += 1;
       // Each contender is proven to be parked on the gate BEFORE the next one
       // is launched, so the lock queue order is exactly `enqueueOrder`.
-      await waitForEnrollmentLockWaiters(gate.sql, launched);
+      await waitForEnrollmentLockWaiters(gate, launched);
     }
 
     await gate.release();

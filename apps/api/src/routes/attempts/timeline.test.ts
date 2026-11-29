@@ -14,18 +14,40 @@ import {
 } from "./__tests__/attempts.testHelpers.js";
 
 const TIMELINE_TEST_PREFIX = "timeline-test-";
+const TIMELINE_SHARED_PREFIX = "timeline-shared-";
 
 describe("attempt routes", () => {
   let ctx: Awaited<ReturnType<typeof buildTestApp>>;
+  // #858 pattern: the argon2 provisioning cost of
+  // `createIsolatedAttemptOrg` (password hash + 8 inserts) must be paid ONCE
+  // per file, not inside every test budget — under the 4-worker coverage
+  // lane the per-test cost approached the default 5s testTimeout and made
+  // these deterministic assertions flaky. Two shared orgs cover every case:
+  // the main scope and the foreign org used by the boundary test.
+  let shared: IsolatedAttemptOrg;
+  let foreign: IsolatedAttemptOrg;
 
   beforeAll(async () => {
     ctx = await buildTestApp(async (fastify) => {
       await fastify.register(examRoutes, { prefix: "" });
       await fastify.register(attemptRoutes, { prefix: "" });
     });
-  });
+    shared = await createIsolatedAttemptOrg(ctx, {
+      slugPrefix: TIMELINE_SHARED_PREFIX,
+      label: "Timeline",
+    });
+    foreign = await createIsolatedAttemptOrg(ctx, {
+      slugPrefix: TIMELINE_SHARED_PREFIX,
+      label: "Timeline Foreign",
+    });
+  }, 60_000);
 
   afterAll(async () => {
+    // Shared-file orgs are cleaned here (their slugs use the shared prefix,
+    // so the per-test stale sweep below never touches them).
+    for (const org of [shared, foreign]) {
+      if (org) await cleanupOrganizationTestData(ctx.db, org.orgId);
+    }
     await ctx.cleanup();
   });
 
@@ -108,10 +130,7 @@ describe("attempt routes", () => {
     });
 
     it("rejects Candidate role with 403", async () => {
-      const t = await createIsolatedAttemptOrg(ctx, {
-        slugPrefix: TIMELINE_TEST_PREFIX,
-        label: "Timeline",
-      });
+      const t = shared;
       const response = await ctx.app.inject({
         method: "GET",
         url: `/api/admin/attempts/${crypto.randomUUID()}/timeline`,
@@ -121,10 +140,7 @@ describe("attempt routes", () => {
     });
 
     it("returns 404 NOT_FOUND for a nonexistent attempt UUID", async () => {
-      const t = await createIsolatedAttemptOrg(ctx, {
-        slugPrefix: TIMELINE_TEST_PREFIX,
-        label: "Timeline",
-      });
+      const t = shared;
       const response = await ctx.app.inject({
         method: "GET",
         url: `/api/admin/attempts/${crypto.randomUUID()}/timeline`,
@@ -135,10 +151,7 @@ describe("attempt routes", () => {
     });
 
     it("returns events for an attempt ordered chronologically", async () => {
-      const t = await createIsolatedAttemptOrg(ctx, {
-        slugPrefix: TIMELINE_TEST_PREFIX,
-        label: "Timeline",
-      });
+      const t = shared;
       const { attemptId } = await createStartedAttempt(
         t,
         "Timeline Ordered Exam",
@@ -218,20 +231,14 @@ describe("attempt routes", () => {
     });
 
     it("does not leak another organization's audit rows (org boundary)", async () => {
-      const t = await createIsolatedAttemptOrg(ctx, {
-        slugPrefix: TIMELINE_TEST_PREFIX,
-        label: "Timeline",
-      });
+      const t = shared;
       const { attemptId } = await createStartedAttempt(
         t,
         "Timeline Boundary Exam",
       );
 
       // A second isolated org seeds an audit row for the SAME targetId.
-      const other = await createIsolatedAttemptOrg(ctx, {
-        slugPrefix: TIMELINE_TEST_PREFIX,
-        label: "Timeline",
-      });
+      const other = foreign;
       const otherCtx: RequestContext = {
         kind: "user" as const,
         actorId: other.adminUserId,
