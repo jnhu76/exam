@@ -8,7 +8,6 @@ import {
   publishExamViaApi,
   submitExamAsCandidate,
   exportResultsCsvAsAdmin,
-  publishResultsViaApi,
 } from "./testHelpers.js";
 import courseRoutes from "./course.js";
 import questionRoutes from "./question.js";
@@ -100,8 +99,6 @@ describe("reporting reflects live candidate identity (EXSEM-015)", () => {
       cookies: { "auth-token": ctx.adminToken },
     });
     expect(closeRes.statusCode).toBe(200);
-    // ADR-030 D6 delivery gate: the staff export requires published results.
-    await publishResultsViaApi(ctx.app, ctx.adminToken, examId);
   });
 
   afterAll(async () => {

@@ -10,7 +10,7 @@ import {
   getResolvedProductConfiguration,
   resetResolvedProductConfigurationForTest,
 } from "../product/compositionRoot.js";
-import { buildTestApp } from "./testHelpers.js";
+import { buildTestApp, publishResultsViaApi } from "./testHelpers.js";
 import type { TestContext } from "./testHelpers.js";
 import courseRoutes from "./course.js";
 import questionRoutes from "./question.js";
@@ -27,21 +27,26 @@ import {
 } from "./attempts/__tests__/attempts.testHelpers.js";
 
 /**
- * ADR-030 D6 + ADR-005 amendment (2026-11-29 Owner addendum) — the staff
- * score-DELIVERY export is publication-gated.
+ * Publication gate for the staff score-DELIVERY export — scoped to ROSTER
+ * exams (Owner ruling 2026-11-29 rework order; ADR-030 D6 + the corrected
+ * ADR-005 2026-11-29 amendment).
  *
  *   a) a mixed account+roster exam with every ADR-005 export condition
  *      satisfied but `resultsPublishedAt IS NULL` → 409
- *      `EXAM_RESULTS_NOT_PUBLISHED`, JSON (not CSV), NO export audit row;
- *   b) after `publish-results`, the same Admin export → 200 CSV with BOTH
- *      candidate classes (account name row, unbound roster placeholder row),
- *      the right scores/row count and exactly one `export_scores` audit row;
- *   c) a second app instance rebuilt on the SAME database with the trial
- *      append list REMOVED still exports the already-published exam (a
- *      withdrawn deployment config does not block delivery);
- *   d) an ordinary account-only exam obeys the SAME gate: pre-publication
- *      rejection, post-publication 200; ADR-005's not-ended condition keeps
- *      its precedence (existing export.test.ts owns unresolved/canceled).
+ *      `EXAM_RESULTS_NOT_PUBLISHED`, JSON (not CSV), no `export_scores`
+ *      audit row; the shared ADR-005 verdict (canceled > unresolved >
+ *      not-ended) keeps its precedence over the publication gate;
+ *   b) while STILL unpublished, the trial capability append is withdrawn and
+ *      a second app is rebuilt on the same database: the gate is judged by
+ *      the frozen exam-row `controlFlags.requireRosterAdmission`, not the
+ *      deployment capability switch, so the same Admin gets the same 409;
+ *   c) after `publish-results`, the same Admin exports BOTH candidate
+ *      classes — account candidate real name + score, roster candidate
+ *      formula-escaped `"-"` placeholder + score — in one CSV with exactly
+ *      one `export_scores` audit row;
+ *   d) an ordinary account-only exam (roster NOT enabled) keeps the
+ *      ADR-005 export conditions alone: ended + graded + unpublished → 200
+ *      (the export.test.ts baseline).
  *
  * Real PostgreSQL (isolated schema). The publication check is in the export
  * ROUTE, not in the shared `resolveAdminResultsAccess`: the admin score list
@@ -59,8 +64,6 @@ let questionId: string;
 let candidateProfileId: string;
 
 let mixedExamId: string;
-let rosterProfileId: string;
-let mixedExportAudits = 0;
 
 const routePlugin: FastifyPluginAsync = async (fastify) => {
   await fastify.register(courseRoutes);
@@ -122,7 +125,7 @@ async function createPublishedExam(
       courseId,
       questionIds: [questionId],
       totalScore: 100,
-      passingScore: 0,
+      passingScore: 60,
       controlFlags,
     }),
     ...adminCookies(app),
@@ -288,8 +291,8 @@ afterAll(async () => {
   resetResolvedProductConfigurationForTest();
 }, 30_000);
 
-describe("staff score-delivery export publication gate", () => {
-  it("mixed account+roster exam: rejects before publication, then exports both classes with one audit", async () => {
+describe("staff score-delivery export publication gate (roster exams)", () => {
+  it("a) mixed roster exam: shared-verdict precedence, then 409 pre-publication with zero export audits", async () => {
     mixedExamId = await createPublishedExam(
       appA,
       `Mixed Delivery ${randomUUID().slice(0, 6)}`,
@@ -333,7 +336,6 @@ describe("staff score-delivery export publication gate", () => {
       ...adminCookies(appA),
     });
     expect(register.statusCode, register.body).toBe(201);
-    rosterProfileId = register.json().candidateProfileId as string;
     const issue = await appA.app.inject({
       method: "POST",
       url: `/api/exams/${mixedExamId}/admission-credentials`,
@@ -355,7 +357,7 @@ describe("staff score-delivery export publication gate", () => {
     const enrollRoster = await appA.app.inject({
       method: "POST",
       url: `/api/exams/${mixedExamId}/enrollments`,
-      payload: { candidateIds: [rosterProfileId] },
+      payload: { candidateIds: [register.json().candidateProfileId] },
       ...adminCookies(appA),
     });
     expect(enrollRoster.statusCode, enrollRoster.body).toBe(200);
@@ -379,6 +381,17 @@ describe("staff score-delivery export publication gate", () => {
       roster.leaseToken,
     );
 
+    // Shared-verdict precedence: graded-but-open is rejected as NOT-ENDED by
+    // resolveAdminResultsAccess, not as unpublished by the publication gate.
+    const notEnded = await appA.app.inject({
+      method: "GET",
+      url: `/api/exams/${mixedExamId}/export/scores`,
+      ...adminCookies(appA),
+    });
+    expect(notEnded.statusCode).toBe(409);
+    expect(notEnded.json().error.code).toBe("RESOURCE_CONFLICT");
+    expect(notEnded.json().error.details?.reason).toBe("EXAM_NOT_FINISHED");
+
     // ADR-005 conditions are ALL satisfied (ended, no unresolved attempts,
     // graded data) except publication.
     await closeExam(appA, mixedExamId);
@@ -393,53 +406,13 @@ describe("staff score-delivery export publication gate", () => {
     expect(rejected.headers["content-type"]).toContain("application/json");
     expect(rejected.json().error.code).toBe("EXAM_RESULTS_NOT_PUBLISHED");
     expect(rejected.body).not.toContain("考生姓名");
+    // The rejection path must not write the successful-export audit fact.
     expect(await exportAudits(appA, mixedExamId)).toHaveLength(0);
-
-    const publish = await appA.app.inject({
-      method: "POST",
-      url: `/api/exams/${mixedExamId}/publish-results`,
-      payload: {},
-      ...adminCookies(appA),
-    });
-    expect(publish.statusCode, publish.body).toBe(200);
-
-    const exported = await appA.app.inject({
-      method: "GET",
-      url: `/api/exams/${mixedExamId}/export/scores`,
-      ...adminCookies(appA),
-    });
-    expect(exported.statusCode, exported.body).toBe(200);
-    const lines: string[] = String(exported.body)
-      .replace(/^\uFEFF/, "")
-      .split(/\r?\n/)
-      .filter((line: string) => line.length > 0);
-    const header = lines[0]!.split(",");
-    const nameIndex = header.indexOf("考生姓名");
-    const scoreIndex = header.indexOf("成绩");
-    expect(nameIndex).toBeGreaterThanOrEqual(0);
-    expect(scoreIndex).toBeGreaterThanOrEqual(0);
-    const rows = lines.slice(1).map((line: string) => line.split(","));
-    expect(rows).toHaveLength(2);
-    const accountRow = rows.find(
-      (row) => row[nameIndex] === appA.candidate.name,
-    );
-    const rosterRow = rows.find((row) => row[nameIndex] === "'-");
-    expect(accountRow?.[scoreIndex]).toBe("100");
-    expect(rosterRow?.[scoreIndex]).toBe("0");
-
-    const audits = await exportAudits(appA, mixedExamId);
-    expect(audits).toHaveLength(1);
-    expect(audits[0]!.actorId).toBe(appA.admin.id);
-    expect(audits[0]!.targetType).toBe("exam");
-    expect(audits[0]!.metadata).toMatchObject({ format: "csv", rowCount: 2 });
-    // No signing/receipt vocabulary in the fact ("exported", not "delivered").
-    expect(JSON.stringify(audits[0]!.metadata)).not.toMatch(
-      /signed|received|delivered/i,
-    );
-    mixedExportAudits = audits.length;
   }, 60_000);
 
-  it("withdrawn trial append list: a rebuilt app on the same DB still exports the published exam", async () => {
+  it("b) withdrawn trial append: a rebuilt app on the same DB still rejects the unpublished roster exam", async () => {
+    // Still unpublished. Withdraw the deployment trial config and rebuild the
+    // app on the SAME database (W4-b same-DB rebuild paradigm).
     delete process.env.PRODUCT_CAPABILITIES_APPEND;
     resetRuntimeConfigForTest();
     resetResolvedProductConfigurationForTest();
@@ -454,44 +427,79 @@ describe("staff score-delivery export publication gate", () => {
       getResolvedProductConfiguration().allows("attempt.single_device"),
     ).toBe(false);
 
-    const exported = await appB.app.inject({
+    // The idempotent seed upserts by username, so the rebuilt app mints its
+    // token for the SAME admin identity that was rejected in (a).
+    expect(appB.admin.id).toBe(appA.admin.id);
+
+    const rejected = await appB.app.inject({
       method: "GET",
       url: `/api/exams/${mixedExamId}/export/scores`,
       ...adminCookies(appB),
     });
-    expect(exported.statusCode, exported.body).toBe(200);
-    const dataRows: string[] = exported.body
-      .replace(/^\uFEFF/, "")
-      .split(/\r?\n/)
-      .filter((line: string) => line.length > 0)
-      .slice(1);
-    expect(dataRows).toHaveLength(2);
-
-    // The second successful delivery appends its own factual audit row; the
-    // withdrawal itself neither deletes nor rewrites the first.
-    const audits = await exportAudits(appB, mixedExamId);
-    expect(audits).toHaveLength(mixedExportAudits + 1);
-    expect(audits.every((row) => row.action === "export_scores")).toBe(true);
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.headers["content-type"]).toContain("application/json");
+    expect(rejected.json().error.code).toBe("EXAM_RESULTS_NOT_PUBLISHED");
+    expect(rejected.body).not.toContain("考生姓名");
+    expect(await exportAudits(appB, mixedExamId)).toHaveLength(0);
   }, 60_000);
 
-  it("ordinary account-only exam: the same gate applies; ADR-005 not-ended precedence is unchanged", async () => {
+  it("c) after publish-results: the same Admin exports both candidate classes with one audit", async () => {
+    const app = appB!;
+    await publishResultsViaApi(app.app, app.adminToken, mixedExamId);
+
+    const exported = await app.app.inject({
+      method: "GET",
+      url: `/api/exams/${mixedExamId}/export/scores`,
+      ...adminCookies(app),
+    });
+    expect(exported.statusCode, exported.body).toBe(200);
+    expect(exported.headers["content-type"]).toContain("text/csv");
+    const lines: string[] = String(exported.body)
+      .replace(/^\uFEFF/, "")
+      .split(/\r?\n/)
+      .filter((line: string) => line.length > 0);
+    const header = lines[0]!.split(",");
+    const nameIndex = header.indexOf("考生姓名");
+    const scoreIndex = header.indexOf("成绩");
+    const passedIndex = header.indexOf("及格状态");
+    expect(nameIndex).toBeGreaterThanOrEqual(0);
+    expect(scoreIndex).toBeGreaterThanOrEqual(0);
+    const rows = lines.slice(1).map((line: string) => line.split(","));
+    expect(rows).toHaveLength(2);
+
+    // Account candidate: bound real name + full score + pass.
+    const accountRow = rows.find(
+      (row) => row[nameIndex] === appA.candidate.name,
+    );
+    expect(accountRow, `account row for ${appA.candidate.name}`).toBeDefined();
+    expect(accountRow?.[scoreIndex]).toBe("100");
+    expect(accountRow?.[passedIndex]).toBe("及格");
+
+    // Roster candidate: the "-" placeholder is formula-escaped to "'-"
+    // (escapeCSVValue DANGEROUS_PREFIXES), zero score + fail.
+    const rosterRow = rows.find((row) => row[nameIndex] === "'-");
+    expect(rosterRow).toBeDefined();
+    expect(rosterRow?.[scoreIndex]).toBe("0");
+    expect(rosterRow?.[passedIndex]).toBe("不及格");
+
+    const audits = await exportAudits(app, mixedExamId);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.actorId).toBe(appA.admin.id);
+    expect(audits[0]!.targetType).toBe("exam");
+    expect(audits[0]!.metadata).toMatchObject({ format: "csv", rowCount: 2 });
+    // No signing/receipt vocabulary in the fact ("exported", not "delivered").
+    expect(JSON.stringify(audits[0]!.metadata)).not.toMatch(
+      /signed|received|delivered/i,
+    );
+  }, 60_000);
+
+  it("d) ordinary account exam (roster not enabled): ended + graded + unpublished → 200", async () => {
     const app = appB!;
     const ordinaryExamId = await createPublishedExam(
       app,
       `Ordinary Delivery ${randomUUID().slice(0, 6)}`,
       { ...DEFAULT_CONTROL_FLAGS, requireSingleActiveDevice: false },
     );
-
-    // Not ended: the existing ADR-005 verdict keeps precedence over the new
-    // publication gate.
-    const notEnded = await app.app.inject({
-      method: "GET",
-      url: `/api/exams/${ordinaryExamId}/export/scores`,
-      ...adminCookies(app),
-    });
-    expect(notEnded.statusCode).toBe(409);
-    expect(notEnded.json().error.code).toBe("RESOURCE_CONFLICT");
-    expect(notEnded.json().error.details?.reason).toBe("EXAM_NOT_FINISHED");
 
     await enrollCandidateForExam(app, candidateProfileId, ordinaryExamId);
     const accountSession = {
@@ -514,24 +522,8 @@ describe("staff score-delivery export publication gate", () => {
     );
     await closeExam(app, ordinaryExamId);
 
-    const rejected = await app.app.inject({
-      method: "GET",
-      url: `/api/exams/${ordinaryExamId}/export/scores`,
-      ...adminCookies(app),
-    });
-    expect(rejected.statusCode).toBe(409);
-    expect(rejected.json().error.code).toBe("EXAM_RESULTS_NOT_PUBLISHED");
-    expect(rejected.body).not.toContain("考生姓名");
-    expect(await exportAudits(app, ordinaryExamId)).toHaveLength(0);
-
-    const publish = await app.app.inject({
-      method: "POST",
-      url: `/api/exams/${ordinaryExamId}/publish-results`,
-      payload: {},
-      ...adminCookies(app),
-    });
-    expect(publish.statusCode, publish.body).toBe(200);
-
+    // Unpublished results do NOT block an ordinary exam's export: ADR-005's
+    // conditions alone decide (the restored export.test.ts baseline).
     const exported = await app.app.inject({
       method: "GET",
       url: `/api/exams/${ordinaryExamId}/export/scores`,
@@ -544,6 +536,7 @@ describe("staff score-delivery export publication gate", () => {
       .filter((line: string) => line.length > 0)
       .slice(1);
     expect(dataRows).toHaveLength(1);
+    expect(exported.body).toContain(appA.candidate.name);
     expect(await exportAudits(app, ordinaryExamId)).toHaveLength(1);
   }, 60_000);
 });

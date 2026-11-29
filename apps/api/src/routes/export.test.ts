@@ -8,7 +8,6 @@ import {
   publishExamViaApi,
   submitExamAsCandidate,
   exportResultsCsvAsAdmin,
-  publishResultsViaApi,
   uniquePrefix,
 } from "./testHelpers.js";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
@@ -77,11 +76,9 @@ describe("CSV export integration", () => {
     });
     await publishExamViaApi(ctx.app, ctx.adminToken, examId);
     // The shared fixture exam feeds the headers-only / disposition / BOM
-    // tests; under the ADR-005 export gate it must be ended, and under the
-    // ADR-030 D6 delivery gate its results must be published (zero graded →
+    // tests; under the ADR-005 export gate it must be ended (zero graded →
     // headers-only 200) instead of a live published exam.
     await markExamEnded(examId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, examId);
   });
 
   afterAll(async () => {
@@ -208,17 +205,12 @@ describe("CSV export integration", () => {
     expect(body.error.details?.activeAttemptCount).toBeGreaterThanOrEqual(1);
   });
 
-  it("rejects an ended, graded-before-publication exam; publishes then exports headers-only", async () => {
-    // OWNER-APPROVED CONTRACT CHANGE (2026-11-29, ADR-030 D6 / ADR-005
-    // amendment): an ended exam with ADR-005 conditions satisfied but
-    // `resultsPublishedAt IS NULL` is now a 409 delivery-gate rejection. This
-    // case previously pinned the opposite ("ended but unpublished → 200") and
-    // is intentionally flipped.
+  it("returns 200 headers-only CSV for an ended exam (DB closeAt) with zero graded attempts", async () => {
     const endedExamId = await createExamViaApi(ctx.app, ctx.adminToken, {
       examTitle: "Ended Empty Export Exam",
       courseCode: "EGATE101",
       courseName: "Ended Gate Course",
-      questionContent: "Is an ended exam exportable before publication?",
+      questionContent: "Is an ended exam exportable?",
       questionAnswer: true,
       questionScore: 100,
       durationMinutes: 60,
@@ -228,25 +220,6 @@ describe("CSV export integration", () => {
     await publishExamViaApi(ctx.app, ctx.adminToken, endedExamId);
     await markExamEnded(endedExamId);
 
-    const rejected = await ctx.app.inject({
-      method: "GET",
-      url: `/api/exams/${endedExamId}/export/scores`,
-      cookies: { "auth-token": ctx.adminToken },
-    });
-    expect(rejected.statusCode).toBe(409);
-    expect(rejected.headers["content-type"]).toContain("application/json");
-    expect(rejected.json().error.code).toBe("EXAM_RESULTS_NOT_PUBLISHED");
-    expect(rejected.body).not.toContain("考生姓名");
-    // The rejection path must not write the successful-export audit fact.
-    const rejectedAudits = await createAuditLogRepo(
-      ctx.db,
-    ).listPaginatedFiltered(adminRequestContext(), 1, 50, {
-      action: "export_scores",
-      targetId: endedExamId,
-    });
-    expect(rejectedAudits.total).toBe(0);
-
-    await publishResultsViaApi(ctx.app, ctx.adminToken, endedExamId);
     const res = await ctx.app.inject({
       method: "GET",
       url: `/api/exams/${endedExamId}/export/scores`,
@@ -289,28 +262,15 @@ describe("CSV export integration", () => {
       expect(before.json().error.details?.reason).toBe("EXAM_NOT_FINISHED");
 
       // At the boundary (now === closeAt) the shared >= predicate ends the
-      // exam, so ADR-005 passes; the D6 delivery gate then rejects because
-      // results are not published yet.
+      // exam, so the export proceeds (zero graded → headers-only 200).
       ctx.setNow(closeAt);
       const at = await ctx.app.inject({
         method: "GET",
         url: `/api/exams/${boundaryExamId}/export/scores`,
         cookies: { "auth-token": ctx.adminToken },
       });
-      expect(at.statusCode).toBe(409);
-      expect(at.json().error.code).toBe("EXAM_RESULTS_NOT_PUBLISHED");
-
-      await publishResultsViaApi(ctx.app, ctx.adminToken, boundaryExamId);
-      const published = await ctx.app.inject({
-        method: "GET",
-        url: `/api/exams/${boundaryExamId}/export/scores`,
-        cookies: { "auth-token": ctx.adminToken },
-      });
-      expect(published.statusCode).toBe(200);
-      const body =
-        typeof published.body === "string"
-          ? published.body
-          : published.body.toString();
+      expect(at.statusCode).toBe(200);
+      const body = typeof at.body === "string" ? at.body : at.body.toString();
       const lines = body.split("\n").filter((l: string) => l.length > 0);
       expect(lines.length).toBe(1);
     } finally {
@@ -400,7 +360,6 @@ describe("CSV export integration", () => {
     // ADR-005: the export gate requires an ended exam; age the window only
     // after the candidate flow (which needs the open window) is complete.
     await markExamEnded(gradedExamId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, gradedExamId);
     const { body } = await exportResultsCsvAsAdmin(
       ctx.app,
       ctx.adminToken,
@@ -435,10 +394,8 @@ describe("CSV export integration", () => {
       auditedExamId,
       auditedUsername,
     );
-    // ADR-005 export gate + D6 delivery gate: age the window and publish
-    // results after the candidate flow completes.
+    // ADR-005 export gate: age the window after the candidate flow completes.
     await markExamEnded(auditedExamId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, auditedExamId);
 
     const { body } = await exportResultsCsvAsAdmin(
       ctx.app,
@@ -560,10 +517,8 @@ describe("CSV export integration", () => {
     });
     expect(submitRes.statusCode).toBe(200);
 
-    // ADR-005 export gate + D6 delivery gate: age the window and publish
-    // results after the candidate flow completes.
+    // ADR-005 export gate: age the window after the candidate flow completes.
     await markExamEnded(escapeExamId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, escapeExamId);
 
     const { body } = await exportResultsCsvAsAdmin(
       ctx.app,
@@ -653,10 +608,8 @@ describe("CSV export integration", () => {
     });
     expect(submitRes.statusCode).toBe(200);
 
-    // ADR-005 export gate + D6 delivery gate: age the window and publish
-    // results after the candidate flow completes.
+    // ADR-005 export gate: age the window after the candidate flow completes.
     await markExamEnded(injExamId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, injExamId);
 
     const { body } = await exportResultsCsvAsAdmin(
       ctx.app,
@@ -771,10 +724,8 @@ describe("CSV export integration", () => {
       cookies: { "auth-token": candidateToken },
     });
 
-    // ADR-005 export gate + D6 delivery gate: age the window and publish
-    // results after the candidate flow completes.
+    // ADR-005 export gate: age the window after the candidate flow completes.
     await markExamEnded(labelExamId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, labelExamId);
 
     const { body } = await exportResultsCsvAsAdmin(
       ctx.app,
@@ -884,10 +835,8 @@ describe("CSV export integration", () => {
       cookies: { "auth-token": candidateToken },
     });
 
-    // ADR-005 export gate + D6 delivery gate: age the window and publish
-    // results after the candidate flow completes.
+    // ADR-005 export gate: age the window after the candidate flow completes.
     await markExamEnded(fallbackExamId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, fallbackExamId);
 
     const { body } = await exportResultsCsvAsAdmin(
       ctx.app,
@@ -943,12 +892,9 @@ describe("CSV export integration", () => {
       examAId,
       filterUsername,
     );
-    // ADR-005 export gate + D6 delivery gate: both windows must have ended
-    // and both results must be published before export.
+    // ADR-005 export gate: both windows must have ended before export.
     await markExamEnded(examAId);
     await markExamEnded(examBId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, examAId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, examBId);
 
     const exportB = await exportResultsCsvAsAdmin(
       ctx.app,
@@ -1080,10 +1026,8 @@ describe("CSV export integration", () => {
 
     await ctx.db.insert(schema.examAttempts).values(attemptRows);
 
-    // ADR-005 export gate + D6 delivery gate: age the window and publish
-    // results for the bulk graded fixture.
+    // ADR-005 export gate: age the window for the bulk graded fixture.
     await markExamEnded(largeExamId);
-    await publishResultsViaApi(ctx.app, ctx.adminToken, largeExamId);
 
     const start = Date.now();
     const { body } = await exportResultsCsvAsAdmin(
