@@ -5,7 +5,11 @@ import { and, eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
 import type { QuestionSnapshot } from "@exam/domain";
 import type { TestContext } from "../testHelpers.js";
-import { buildTestApp, exportResultsCsvAsAdmin } from "../testHelpers.js";
+import {
+  buildTestApp,
+  exportResultsCsvAsAdmin,
+  publishResultsViaApi,
+} from "../testHelpers.js";
 import examRoutes from "../exam.js";
 import attemptRoutes from "../attempts.js";
 import scoreRoutes from "../scores.js";
@@ -384,6 +388,8 @@ describe("S2 read surfaces accept unbound candidates", () => {
     expect(sorted.statusCode).toBe(200);
     expect(sorted.json().items).toHaveLength(2);
 
+    // ADR-030 D6 delivery gate: the staff export requires published results.
+    await publishResultsViaApi(ctx.app, ctx.adminToken, examId);
     const { body: exportedCsv } = await exportResultsCsvAsAdmin(
       ctx.app,
       ctx.adminToken,
@@ -443,6 +449,8 @@ describe("S2 read surfaces accept unbound candidates", () => {
       score: 70,
     });
 
+    // ADR-030 D6 delivery gate: the staff export requires published results.
+    await publishResultsViaApi(ctx.app, ctx.adminToken, examId);
     const { body: exportedCsv } = await exportResultsCsvAsAdmin(
       ctx.app,
       ctx.adminToken,

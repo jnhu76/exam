@@ -716,6 +716,31 @@ export async function publishExamViaApi(
 }
 
 /**
+ * Publishes exam results through the production command. The staff score
+ * DELIVERY export is publication-gated (ADR-030 D6 / ADR-005 amendment), so
+ * every test that expects a successful CSV export of an ended exam must first
+ * publish results; the admin score list and grading surfaces stay available
+ * before publication.
+ */
+export async function publishResultsViaApi(
+  app: FastifyInstance,
+  adminToken: string,
+  examId: string,
+) {
+  const res = await app.inject({
+    method: "POST",
+    url: `/api/exams/${examId}/publish-results`,
+    cookies: { "auth-token": adminToken },
+  });
+  if (res.statusCode !== 200) {
+    throw new Error(
+      `publishResultsViaApi failed: ${res.statusCode} ${res.body}`,
+    );
+  }
+  return res.json();
+}
+
+/**
  * End-to-end helper that creates a candidate, enrolls them in an exam,
  * starts an attempt, saves an answer, and submits. Returns the submitted
  * attempt response. Useful for integration/E2E tests requiring a completed

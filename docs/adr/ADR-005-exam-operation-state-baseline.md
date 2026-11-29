@@ -442,6 +442,21 @@ type SubmitSource = "candidate" | "deadline_scanner" | "proctor" | "system";
   semantics are implemented (Phase 3). The only ended-with-results path for
   now is `closed` (with `resultsPublishedAt`).
 
+> **Amendment — 2026-11-29 (staff delivery publication gate).** Per ADR-030 D6
+> (`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:641-668`,
+> "发布前交付不设例外") and the Owner addendum
+> (`task-645/Owner-追加验收指令-2026-11-29.md`, point 1), the staff
+> **score-delivery** export `GET /exams/:id/export/scores` additionally
+> requires `resultsPublishedAt != null`; otherwise it returns **409
+> `EXAM_RESULTS_NOT_PUBLISHED`** and writes no export audit. The gate is
+> exam-level and applies to every exam (a mixed account+roster CSV cannot be
+> gated per candidate type). The conditions above are unchanged and keep
+> their precedence (`canceled` → unresolved → not ended); the admin score
+> list and pre-publication management surfaces (grading queue/details,
+> scores list) are **not** gated. A successful export keeps its existing
+> `export_scores` audit action with `{format, rowCount}` — a factual
+> "exported" record; no signing/delivery-receipt semantics are expressed.
+
 ## Error contract (new codes, existing format)
 
 | Code | HTTP | Where |

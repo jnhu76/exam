@@ -105,6 +105,20 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
             );
         }
       }
+      // ADR-030 D6 + ADR-005 amendment (2026-11-29 Owner addendum): the
+      // staff DELIVERY export is publication-gated. This check sits AFTER the
+      // shared ADR-005 access verdict (canceled > unresolved > not-ended keep
+      // their existing precedence and wire shapes) and applies to EVERY exam —
+      // a mixed account+roster CSV cannot be gated per candidate type, and D6
+      // allows no pre-publication delivery exception. It is deliberately NOT
+      // in resolveAdminResultsAccess: the admin score list, grading queue and
+      // other pre-publication management surfaces remain ungated.
+      if (exam.resultsPublishedAt === null) {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "EXAM_RESULTS_NOT_PUBLISHED"));
+      }
+
       const results = await attemptRepo.listGradedByExam(ctx, examId);
 
       const candidateFieldRepo = createCandidateFieldRepo(fastify.db);

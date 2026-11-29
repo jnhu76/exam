@@ -59,6 +59,7 @@ const ERROR_CODE_KEYS: Record<ErrorCode, keyof typeof zhCN.errors.codes> = {
   EXAM_CANCEL_NOT_ALLOWED: "examCancelNotAllowed",
   EXAM_PUBLISH_RESULTS_NOT_ALLOWED: "examPublishResultsNotAllowed",
   EXAM_CANCELED_RESULTS_UNAVAILABLE: "examCanceledResultsUnavailable",
+  EXAM_RESULTS_NOT_PUBLISHED: "examResultsNotPublished",
   ATTEMPT_SUBMIT_TOO_EARLY: "attemptSubmitTooEarly",
   ATTEMPT_LATE_ENTRY_CLOSED: "attemptLateEntryClosed",
   ATTEMPT_START_SUBMIT_INFEASIBLE: "attemptStartSubmitInfeasible",

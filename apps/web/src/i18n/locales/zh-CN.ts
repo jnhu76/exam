@@ -247,6 +247,7 @@ const zhCN = {
       examCancelNotAllowed: "考试当前状态不能取消",
       examPublishResultsNotAllowed: "考试当前状态不能公布成绩",
       examCanceledResultsUnavailable: "已取消的考试不提供成绩",
+      examResultsNotPublished: "成绩尚未发布，暂不能导出交付",
       attemptSubmitTooEarly: "考试开始时间过短，暂时无法交卷",
       attemptLateEntryClosed: "已超过最晚进入考试时间",
       attemptStartSubmitInfeasible:
