@@ -838,8 +838,12 @@ jobs:
           fi
           echo "pilot capabilities verified: admission.roster + attempt.single_device"
 
+      # Named list matches the host roster pilot lane for this PR
+      # (scripts/e2e/run.sh with E2E_PILOT_LANE=1 and these four specs):
+      # dropping any one makes the remote lane narrower than local despite
+      # both being "the pilot lane".
       - name: Run roster pilot E2E (named specs; any skip fails)
-        run: pnpm --filter @exam/e2e exec playwright test roster-admission-queue roster-account-dual-journey roster-device-takeover
+        run: pnpm --filter @exam/e2e exec playwright test roster-admission-queue roster-account-dual-journey roster-device-takeover roster-pilot-config
 
       - name: Stop server
         if: always()
