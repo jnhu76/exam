@@ -339,23 +339,6 @@ export function createAttemptLeaseRepo(db: Database) {
     return rows[0]!;
   }
 
-  /** Cross-command idempotency lookup by (org, operationId). */
-  async function findHandoffByOperationId(
-    ctx: TenantContext | RequestContext,
-    operationId: string,
-  ): Promise<AttemptLeaseHandoffRow | null> {
-    const rows = await db
-      .select()
-      .from(attemptLeaseHandoffs)
-      .where(
-        and(
-          eq(attemptLeaseHandoffs.organizationId, resolveOrganizationId(ctx)),
-          eq(attemptLeaseHandoffs.operationId, operationId),
-        ),
-      );
-    return (rows[0] as AttemptLeaseHandoffRow | undefined) ?? null;
-  }
-
   /**
    * One-time claim CAS. Matches the handoff by attempt + request id + the
    * CLAIMING session and the CURRENT attempt generation, requires it
@@ -404,7 +387,6 @@ export function createAttemptLeaseRepo(db: Database) {
     createTakeoverRequest,
     findTakeoverRequest,
     createHandoff,
-    findHandoffByOperationId,
     consumeHandoff,
   };
 }

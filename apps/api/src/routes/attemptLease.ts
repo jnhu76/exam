@@ -269,10 +269,14 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
           );
         }
 
-        // Defensive: a handoff generation has no active lease by
-        // construction; supersede is a no-op unless a concurrent path
-        // left one.
-        await leaseRepo.supersedeActive(ctx, attemptId, now);
+        // INVARIANT (ADR-030 D8, no defensive re-clear): a handoff generation
+        // has no active lease — the takeover transaction superseded the old
+        // lease under the SAME Enrollment→Attempt lock order this claim
+        // re-acquires, positive generations never mint, and the handoff CAS
+        // above is one-time. The partial unique active index is the DB
+        // backstop: if an active lease somehow still existed, insertLease
+        // fails and this WHOLE transaction rolls back, including the handoff
+        // consumption (a consumed handoff without its lease cannot survive).
         const holderKind =
           "kind" in ctx && ctx.kind === "candidate_session"
             ? ("admission_session" as const)

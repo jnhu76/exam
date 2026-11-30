@@ -11,10 +11,7 @@ import {
   type ResolvedProductConfiguration,
   ValidationError,
 } from "@exam/domain";
-import {
-  assertRosterEnablementOnFrozenSnapshot,
-  findRosterAttachmentViolations,
-} from "./rosterEnablement.js";
+import { findRosterAttachmentViolations } from "./rosterEnablement.js";
 import { publishExam, type ExamRepository } from "./examCommands.js";
 
 /**
@@ -25,8 +22,9 @@ import { publishExam, type ExamRepository } from "./examCommands.js";
  *      attachments, and derives the roster pair
  *      (admission.roster + attempt.single_device) against the deployment
  *      ceiling exactly like requireQueue⇒admission.queue;
- *   2. "enable roster on a published paper": the enablement command judges
- *      the ALREADY-FROZEN snapshot (assertRosterEnablementOnFrozenSnapshot).
+ *   2. "enable roster on a published paper": the staff enablement route
+ *      judges the ALREADY-FROZEN snapshot through the same finder
+ *      (`findRosterAttachmentViolations`, named in its 409 details).
  * Ordinary account exams (requireRosterAdmission=false) keep the current
  * attachment rules in every scenario.
  */
@@ -299,35 +297,5 @@ describe("roster enablement on a PUBLISHED paper — reverse order (Q4-d)", () =
     expect(findRosterAttachmentViolations([makeSnapshot("q1", [])])).toEqual(
       [],
     );
-  });
-
-  it("assertRosterEnablementOnFrozenSnapshot rejects naming the frozen questions with attachments", () => {
-    const exam = makeExam({
-      status: "published",
-      questionSnapshot: [
-        makeSnapshot("q1", []),
-        makeSnapshot("q2", [
-          { url: "https://e.com/a.pdf", type: "file" as const, name: "a.pdf" },
-        ]),
-      ],
-    });
-    expect(() => assertRosterEnablementOnFrozenSnapshot(exam)).toThrow(
-      ValidationError,
-    );
-    expect(() => assertRosterEnablementOnFrozenSnapshot(exam)).toThrow(
-      /frozen snapshot questions with attachments: q2/,
-    );
-  });
-
-  it("passes for an attachment-free frozen snapshot (the publish path guarantees this shape for roster drafts)", () => {
-    const exam = makeExam({
-      status: "published",
-      controlFlags: {
-        ...makeExam().controlFlags,
-        requireRosterAdmission: true,
-      },
-      questionSnapshot: [makeSnapshot("q1", [])],
-    });
-    expect(() => assertRosterEnablementOnFrozenSnapshot(exam)).not.toThrow();
   });
 });

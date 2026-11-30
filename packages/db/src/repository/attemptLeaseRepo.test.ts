@@ -319,9 +319,7 @@ describe("attemptLeaseRepo — one-time handoff claim CAS", () => {
       now,
       expiresAt: new Date(now.getTime() + 300_000),
     });
-    expect(await repo.findHandoffByOperationId(ctx, operationId)).toEqual(
-      expect.objectContaining({ id: handoff.id, consumedAt: null }),
-    );
+    expect(handoff.operationId).toBe(operationId);
 
     // Wrong session: refused WITHOUT consuming.
     expect(

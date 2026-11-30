@@ -23,7 +23,6 @@ import {
   validateRosterSnapshot,
 } from "@exam/domain";
 import {
-  assertRosterEnablementOnFrozenSnapshot,
   cancelActiveAdmission,
   findRosterAttachmentViolations,
 } from "@exam/exam-engine";

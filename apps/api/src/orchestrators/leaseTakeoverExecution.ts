@@ -319,16 +319,15 @@ export async function takeoverAttemptLease(
           {
             compensation: "none",
             expectedGeneration: input.expectedGeneration,
-            readCurrentGeneration: async () => {
-              const value = await leaseRepo.readGeneration(
-                ctx,
-                input.attemptId,
-              );
-              if (value === null) {
-                throw new NotFoundError("Attempt not found");
-              }
-              return value;
-            },
+            // ADR-030 D8 generation guard, WITHOUT a second DB read: the
+            // engine validates the expected generation after its own Attempt
+            // lock and before any state change — and `currentGeneration` was
+            // read in THIS transaction AFTER the same Enrollment→Attempt lock
+            // (and checked against `expectedGeneration` above), so a fresh
+            // read cannot observe a different value; any concurrent advance
+            // is blocked on the lock we hold, and the advanceGeneration CAS
+            // below remains the DB backstop either way.
+            readCurrentGeneration: async () => currentGeneration,
           },
         );
         if (isTerminalAttemptStatus(restored.attempt.status)) {
