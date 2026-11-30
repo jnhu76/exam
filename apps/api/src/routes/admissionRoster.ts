@@ -46,15 +46,16 @@ import { assertRosterAdmissionCapability } from "../product/admissionCapabilityG
 /**
  * Staff-side roster admission commands (ADR-030 D3 / D7 step 4-5, #645).
  *
- * First slice scope: roster register / key correction / revocation,
- * admission-credential issue / revocation, and admission-session revocation
- * — the operator command surface. The CANDIDATE-facing redemption flow
- * (CAS-consume + session creation + HttpOnly cookie delivery) and per-exam
- * enablement (the frozen roster flag) are the S4-c slice; profile
- * materialization does not exist here, so roster rows keep
- * candidate_profile_id NULL and credentials can be issued but not yet
- * redeemed. EXSEM-19: this slice does not claim roster admission "supported"
- * end-to-end.
+ * Operator command surface: roster register / key correction / revocation,
+ * admission-credential issue / revocation, admission-session revocation, and
+ * the staff approval leg of session reissue (recovery-request approval — the
+ * candidate-side request/claim delivery lives in admissionRecovery.ts).
+ * Registration materializes the account-less candidate profile and
+ * backfills `candidate_profile_id` on the roster row; credentials issued
+ * here are redeemed by candidates through the redemption route
+ * (admissionRedemption.ts). Whether a DEPLOYMENT exposes roster admission
+ * is decided by the product ceiling (R2), not by this module — the module
+ * registers the capability (EXSEM-19) and the append pair gates new entry.
  *
  * Authorization: exam-scoped capabilities (Admin-only first round), resolved
  * through the exam resolver under the org anchor. New-commitment commands
@@ -62,10 +63,6 @@ import { assertRosterAdmissionCapability } from "../product/admissionCapabilityG
  * product ceiling (assertRosterAdmissionCapability); corrections and
  * revocations stay available when the ceiling has roster admission disabled
  * (R2 keeps the shutdown path open).
- *
- * Session REISSUE (admission.session.reissue, the W3 recovery-request/claim
- * flow) is intentionally absent: its audit action is registered and reserved;
- * no route or emitter exists for it in this slice.
  */
 
 const examIdParamsSchema = z.object({ examId: z.string().uuid() });

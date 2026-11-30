@@ -6,6 +6,7 @@ import { executeInTransaction } from "@exam/db/types";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import type { Exam, RequestContext } from "@exam/domain";
 import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
@@ -176,7 +177,19 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
             rosterEntryId: consumed.rosterEntryId,
             now,
           });
-          // 3. Create the pre-attempt session (token digest only).
+          // 3. Converge the eligibility authority (ADR-030 D3, #645): the
+          // roster subject joins the ONE enrollment system here — same
+          // transaction as the CAS consumption — with an idempotent
+          // conflict-targeted write. This is the ONLY enrollment write on
+          // the candidate path: the queue join and the details read never
+          // create or mutate it, and an existing staff enrollment keeps its
+          // lifecycle untouched (DO NOTHING).
+          await createEnrollmentRepo(tx).ensureAssigned(anchorCtx, {
+            examId: consumed.examId,
+            candidateId: candidateProfileId,
+            now,
+          });
+          // 4. Create the pre-attempt session (token digest only).
           const rawSessionToken = generateToken();
           await createAdmissionSessionRepo(tx).create(anchorCtx, {
             examId: consumed.examId,

@@ -49,6 +49,7 @@ import {
 } from "@exam/exam-engine";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
 import { hashToken } from "@exam/auth/tokens";
@@ -703,28 +704,11 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw new NotFoundError("Exam not found");
       }
       // ADR-030 D3 (#645): the roster candidate's eligibility fact is the
-      // admission session (verified by the eligibility gate); joining the
-      // queue CONVERGES into the existing admission + enrollment authorities
-      // — an idempotent enrollment row (assigned) so the durable queue and
-      // the attempt-start lock seam see the same shape as account
-      // candidates. No second admission system exists.
-      const isRosterSession = "kind" in ctx && ctx.kind === "candidate_session";
-      if (isRosterSession && exam.controlFlags.requireQueue) {
-        const enrollmentRepo = createEnrollmentRepo(fastify.db);
-        const existingEnrollment = await enrollmentRepo.findByExamAndCandidate(
-          ctx,
-          exam.id,
-          candidateProfile.id,
-        );
-        if (!existingEnrollment) {
-          await enrollmentRepo.create(ctx, {
-            examId: exam.id,
-            candidateId: candidateProfile.id,
-            status: "assigned",
-            attemptCount: 0,
-          });
-        }
-      }
+      // admission session (verified by the eligibility gate); the
+      // enrollment row was converged by the REDEMPTION transaction (the
+      // single idempotent write, conflict-targeted) — joining the queue
+      // only READS it. No second admission system exists, and no
+      // read-then-insert races a concurrent first join here.
       const enrollment = await createEnrollmentRepo(
         fastify.db,
       ).findByExamAndCandidate(ctx, exam.id, candidateProfile.id);
@@ -736,9 +720,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // #292: an in-progress candidate is already in — re-joining must not
       // insert a fresh membership (the legacy gate re-queued the candidate
       // at the tail and locked them out of their own attempt). Roster
-      // candidates have no enrollment; an active attempt is irrelevant on
-      // the queue surface for them until one exists (their attempt creation
-      // goes through the same start gate below).
+      // candidates reach this same seam through the redemption-converged
+      // enrollment; their attempt creation goes through the same start gate
+      // below.
       const activeAttempt = await createAttemptRepo(
         fastify.db,
       ).findActiveByEnrollment(ctx, enrollment.id);
@@ -905,6 +889,19 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             // already ran assertHolder; issueIfAbsent is a no-op there.
             if (!isTerminalAttemptStatus(result.attempt.status)) {
               await lease.issueIfAbsent(result.attempt.id);
+            }
+            // ADR-030 D8 (session ↔ attempt binding): a credential session
+            // binds to the attempt this start actually returned, in the SAME
+            // transaction as the create + lease mint. First-binding CAS
+            // (`bound_attempt_id IS NULL`): a resumed/retaken start never
+            // silently re-binds the session (see admissionSessionRepo).
+            if (ctx.kind === "candidate_session") {
+              await createAdmissionSessionRepo(tx).bindAttemptIfAbsent(
+                ctx,
+                ctx.sessionId,
+                result.attempt.id,
+                now,
+              );
             }
             return { ...result, leaseToken: lease.takeToken() };
           },

@@ -5,6 +5,7 @@ import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { getWorkerScopedTestDb } from "../testDb.js";
 import { schema } from "../schema/pg.js";
 import { createAttemptLeaseRepo } from "./attemptLeaseRepo.js";
+import { createAttemptRepo } from "./attemptRepo.js";
 import { createAttemptCommandReceiptRepo } from "./attemptCommandReceiptRepo.js";
 import type { Database } from "../types.js";
 
@@ -446,6 +447,72 @@ describe("attemptLeaseRepo — one-time handoff claim CAS", () => {
         e.constraint === "attempt_lease_handoffs_org_operation_unique"
       );
     });
+  });
+});
+
+describe("heartbeat holder-refresh expiry boundary (ADR-030 D8)", () => {
+  it("refreshLastActivityIfInProgressAndHolder updates a live lease and refuses the same holder once expired", async () => {
+    const leaseRepo = createAttemptLeaseRepo(db);
+    const attemptRepo = createAttemptRepo(db);
+    const now = new Date();
+
+    // Clear whatever active lease earlier tests left on the shared attempt,
+    // then advance TWO generations: every lease row is unique per
+    // (attempt, generation) regardless of liveness, and the earlier suites
+    // already occupy generations 1 and 2 on this shared attempt. The
+    // controlled live lease installs at the CURRENT generation, which is
+    // what the heartbeat predicate matches.
+    await leaseRepo.revokeActive(ctx, attemptId, now);
+    const previousGeneration =
+      (await leaseRepo.readGeneration(ctx, attemptId)) ?? 0;
+    const stepped =
+      (await leaseRepo.advanceGeneration(
+        ctx,
+        attemptId,
+        previousGeneration,
+        now,
+      )) ?? previousGeneration;
+    const generation =
+      (await leaseRepo.advanceGeneration(ctx, attemptId, stepped, now)) ??
+      stepped;
+    const digest = hashToken("token-heartbeat-boundary");
+    await leaseRepo.insertLease(ctx, {
+      attemptId,
+      generation,
+      holderKind: "account_session",
+      holderSessionId: "session-heartbeat-boundary",
+      tokenDigest: digest,
+      now,
+      expiresAt: new Date(now.getTime() + 60_000),
+    });
+
+    // Live lease: the holder's heartbeat refreshes the activity clock.
+    const t1 = new Date(now.getTime() + 10_000);
+    const updated = await attemptRepo.refreshLastActivityIfInProgressAndHolder(
+      ctx,
+      attemptId,
+      t1,
+      digest,
+    );
+    expect(updated).not.toBeNull();
+    expect(updated!.status).toBe("in_progress");
+
+    // Same holder, heartbeat AFTER the lease's own expires_at: zero rows
+    // (the holder decision's liveness rule `expiresAt > now` now lives in
+    // the same conditional UPDATE) and the activity clock is untouched.
+    const t2 = new Date(now.getTime() + 120_000);
+    const afterExpiry =
+      await attemptRepo.refreshLastActivityIfInProgressAndHolder(
+        ctx,
+        attemptId,
+        t2,
+        digest,
+      );
+    expect(afterExpiry).toBeNull();
+    const row = await attemptRepo.findById(ctx, attemptId);
+    expect(row?.lastActivityAt?.getTime()).toBe(
+      updated?.lastActivityAt?.getTime(),
+    );
   });
 });
 

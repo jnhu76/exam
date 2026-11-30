@@ -212,6 +212,33 @@ export function createAdmissionSessionRepo(db: Database) {
         .returning();
       return updated[0] ? toRow(updated[0]) : null;
     },
+
+    /**
+     * First-binding CAS (ADR-030 D3/D8, #645): binds the session to the
+     * attempt a successful start actually returned, in the SAME transaction
+     * as the attempt create and the lease mint. The `bound_attempt_id IS
+     * NULL` predicate makes this write-once — an already-bound session is
+     * never silently re-bound (a legal retake returns a different paper;
+     * that branch is recorded as an open contract question, not a hidden
+     * overwrite). Zero updated rows simply means the binding already holds.
+     */
+    async bindAttemptIfAbsent(
+      ctx: TenantContext | RequestContext,
+      sessionId: string,
+      attemptId: string,
+      now: Date,
+    ): Promise<void> {
+      await db
+        .update(admissionSessions)
+        .set({ boundAttemptId: attemptId, updatedAt: now })
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.id, sessionId),
+            isNull(admissionSessions.boundAttemptId),
+          ),
+        );
+    },
   };
 }
 

@@ -944,6 +944,13 @@ export function TakeExamPage() {
     deadlineDeferredAtMonotonicRef.current = null;
     heartbeatFailureRef.current = 0;
     heartbeatFailureReportedRef.current = false;
+    // The lease-revoked lock is attempt-scoped: a takeover of attempt A must
+    // not lock attempt B's page (the same component instance reused for the
+    // new route param). The save/heartbeat/take paths already scope-guard
+    // their own async settle (a late A response can not re-mark B), so only
+    // the retained state needs the reset here.
+    setLeaseRevoked(false);
+    leaseRevokedRef.current = false;
     // Drop any in-flight reconciliation from the PREVIOUS attempt.
     // The generation guard already makes its late apply a no-op; clearing the
     // ref here ensures the NEW attempt's terminal signals start a fresh

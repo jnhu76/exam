@@ -528,10 +528,14 @@ export function createAttemptRepo(db: Database) {
      * Heartbeat under the CURRENT answer-lease holder proof (ADR-030 D8).
      * ONE conditional UPDATE: the generation predicate lives in the SAME
      * statement as org/id/status, and the active lease row must carry the
-     * presented token digest AND the attempt's current generation. Zero rows
-     * means terminal status, a stale/superseded token, or a generation move —
-     * the caller classifies those from an already-passed ownership premise;
-     * it never issues a read-then-write pair to decide the heartbeat.
+     * presented token digest, the attempt's current generation AND be
+     * unexpired at this operation's `now` — the same liveness definition the
+     * lease guard's holder decision uses (`expiresAt > now`), so an expired
+     * lease cannot keep the activity clock running past its own boundary.
+     * Zero rows means terminal status, a stale/superseded/expired token, or
+     * a generation move — the caller classifies those from an already-passed
+     * ownership premise; it never issues a read-then-write pair to decide
+     * the heartbeat.
      */
     async refreshLastActivityIfInProgressAndHolder(
       ctx: TenantContext | RequestContext,
@@ -551,6 +555,7 @@ export function createAttemptRepo(db: Database) {
             AND l."superseded_at" IS NULL
             AND l."token_digest" = ${tokenDigest}
             AND l."generation" = ${examAttempts.leaseGeneration}
+            AND l."expires_at" > ${now.toISOString()}::timestamptz
         )`,
       );
     },

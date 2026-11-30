@@ -8,6 +8,7 @@ import { setBuffer } from "@/lib/logger";
 import { __resetExamTelemetryForTest } from "@/lib/examTelemetry";
 import {
   NOW,
+  NavigateProbe,
   buildTakeSnapshot,
   fillBlankQuestion,
   takeExamProviders,
@@ -21,6 +22,10 @@ import {
  *   - heartbeat 409 LEASE_REVOKED enters the same stopped state;
  *   - take 409 LEASE_REVOKED renders the prompt in the load-error surface with
  *     no retry action (retrying cannot repair a superseded lease);
+ *   - the lock is ATTEMPT-SCOPED: a route switch to another attempt on the
+ *     retained page instance unlocks the view, and the old attempt's
+ *     in-flight revocation signal cannot re-mark the new attempt (the async
+ *     scope guards own the late-settle case);
  *   - the no-lease UX is unchanged (existing suites own that regression).
  */
 
@@ -240,5 +245,151 @@ describe("TakeExamPage — lease revoked stop state", () => {
     );
     expect(alert).toHaveTextContent("本次作答已在另一设备继续");
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  });
+
+  it("a route switch to another attempt unlocks the retained page instance: B keeps saving and heartbeating, and A's late revocation cannot re-lock it", async () => {
+    // Attempt A (att-1): the takeover already happened — its saves reject
+    // with LEASE_REVOKED. Attempt B (att-2): a healthy paper.
+    const snapshotA = buildSnapshot();
+    const snapshotB = buildTakeSnapshot({
+      timingMode: "untimed",
+      attemptId: "att-2",
+      questions: [fillBlankQuestion("q1")],
+    });
+    apiGet.mockImplementation(async (path: string) => {
+      if (
+        typeof path === "string" &&
+        path.includes("/candidate/attempts/att-1/")
+      ) {
+        return snapshotA;
+      }
+      if (
+        typeof path === "string" &&
+        path.includes("/candidate/attempts/att-2/")
+      ) {
+        return snapshotB;
+      }
+      throw new Error(`unexpected GET ${path}`);
+    });
+
+    // A's save and first heartbeat both stay in flight; the test settles the
+    // save with the revocation signal first (locking A) and rejects the
+    // in-flight heartbeat only AFTER B is active — that late settle is the
+    // cross-attempt pollution probe.
+    let resolveSaveA: ((value: unknown) => void) | null = null;
+    const pendingSaveA = new Promise((resolve) => {
+      resolveSaveA = resolve;
+    });
+    let rejectHbA: ((error: unknown) => void) | null = null;
+    const pendingHbA = new Promise<never>((_resolve, reject) => {
+      rejectHbA = reject;
+    });
+    apiPost.mockImplementation(async (path: string) => {
+      if (typeof path === "string" && path.includes("/att-1/answers/")) {
+        return pendingSaveA;
+      }
+      if (typeof path === "string" && path.includes("/att-1/heartbeat")) {
+        return pendingHbA;
+      }
+      if (typeof path === "string" && path.includes("/att-2/")) {
+        return { ok: true, serverNow: NOW };
+      }
+      throw new Error(`unexpected POST ${path}`);
+    });
+
+    const navRef: { navigate: ((to: string) => void) | null } = {
+      navigate: null,
+    };
+    vi.useFakeTimers();
+    render(
+      takeExamProviders({
+        initialPath: "/exam/exam-1/take/att-1",
+        children: (
+          <>
+            <Routes>
+              <Route
+                path="/exam/:examId/take/:attemptId"
+                element={<TakeExamPage />}
+              />
+            </Routes>
+            <NavigateProbe
+              register={(nav) => {
+                navRef.navigate = nav;
+              }}
+            />
+          </>
+        ),
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // A's save fires (2s flush) and its first heartbeat fires (30s) — both
+    // remain in flight.
+    await editCurrentBlank("a");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(
+      apiPost.mock.calls.some(([path]) =>
+        String(path).includes("/attempts/att-1/heartbeat"),
+      ),
+    ).toBe(true);
+
+    // The takeover lands: A's save settles with LEASE_REVOKED and locks the
+    // old page (the heartbeat is STILL in flight).
+    await act(async () => {
+      resolveSaveA!(rejection("LEASE_REVOKED"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId("lease-revoked-alert")).toBeInTheDocument();
+
+    // SAME component instance, new route param: the retained page must not
+    // stay locked for B.
+    await act(async () => {
+      navRef.navigate!("/exam/exam-1/take/att-2");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.queryByTestId("lease-revoked-alert")).toBeNull();
+    // B's snapshot is live: the fill-blank editor rendered for the new
+    // attempt (the alert surface above stayed empty).
+    expect(screen.getByLabelText("第1空答案")).toBeInTheDocument();
+
+    // B saves normally through the ordinary orchestration.
+    await editCurrentBlank("b");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(
+      apiPost.mock.calls.some(
+        ([path]) =>
+          String(path).includes("/attempts/att-2/answers/") ||
+          String(path).includes("/att-2/answers/"),
+      ),
+    ).toBe(true);
+    expect(screen.queryByTestId("lease-revoked-alert")).toBeNull();
+
+    // A's in-flight heartbeat now settles with the revocation: the scope
+    // guard must keep it from re-marking (or re-locking) B.
+    await act(async () => {
+      rejectHbA!(new ApiError(409, "lease revoked", "LEASE_REVOKED"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.queryByTestId("lease-revoked-alert")).toBeNull();
+
+    // B's own heartbeat keeps running and being acknowledged.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(
+      apiPost.mock.calls.some(([path]) =>
+        String(path).includes("/attempts/att-2/heartbeat"),
+      ),
+    ).toBe(true);
+    expect(screen.queryByTestId("lease-revoked-alert")).toBeNull();
   });
 });
