@@ -821,6 +821,15 @@ jobs:
           done
           curl -sf http://localhost:3000/api/health || (echo "API failed to start" && cat server.log && exit 1)
 
+      # Node unit tests for the pilot lane's own infrastructure: the roster
+      # pilot capability probe (fail-closed classifier + HTTP probe over a
+      # local node:http server) moved down from a Playwright spec to Vitest
+      # (audit W3). Runs in the pilot job because it is pilot-lane machinery;
+      # the server-side resolver tests do not substitute for this caller-side
+      # error handling.
+      - name: Roster pilot config probe unit tests
+        run: pnpm --filter @exam/e2e test
+
       # Startup verification, same public-config projection the browser layer
       # consumes: both appended capabilities must be LIVE before a single spec
       # runs, so a silent fallback fails here instead of skipping green.
@@ -839,11 +848,13 @@ jobs:
           echo "pilot capabilities verified: admission.roster + attempt.single_device"
 
       # Named list matches the host roster pilot lane for this PR
-      # (scripts/e2e/run.sh with E2E_PILOT_LANE=1 and these four specs):
-      # dropping any one makes the remote lane narrower than local despite
-      # both being "the pilot lane".
+      # (scripts/e2e/run.sh with E2E_PILOT_LANE=1 and these specs): dropping
+      # any one makes the remote lane narrower than local despite both being
+      # "the pilot lane". The pilot-config probe spec moved to the Vitest step
+      # above; the queue journey's browser behaviors live in the dual-journey
+      # spec (audit W3).
       - name: Run roster pilot E2E (named specs; any skip fails)
-        run: pnpm --filter @exam/e2e exec playwright test roster-admission-queue roster-account-dual-journey roster-device-takeover roster-pilot-config
+        run: pnpm --filter @exam/e2e exec playwright test roster-account-dual-journey roster-device-takeover
 
       - name: Stop server
         if: always()

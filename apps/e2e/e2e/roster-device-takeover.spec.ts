@@ -21,36 +21,44 @@ import {
   redeemRosterInContext,
   registerRosterEntry,
 } from "../lib/roster";
-import { withE2eDb } from "../lib/e2eDb";
 
 /**
  * #645 W5-c / E-02 — an ACCOUNT-LESS roster candidate actually takes over on a
  * second browser device (browser-level identity credential + page behavior).
  *
- * Decision A (Owner-appointed, 2026-11-29): the takeover leg uses a SECOND
- * staff-issued credential for the same claimed roster entry. This keeps the
- * old admission session alive, so the old end genuinely reaches the answer
- * lease guard and observes the 200 `LEASE_REVOKED` stop state. The
- * recovery-request/approve/claim delivery is verified as its own independent
- * leg (approve revokes ALL active admission sessions — that is C2/D3 — so it
- * cannot be chained before the old-end save).
+ * Deployment shape: `scripts/e2e/run.sh` is the E2E env authority; the PILOT
+ * lane passes PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device.
+ * On the default/CI Standard lane (no append) the spec SKIPS after checking
+ * the deployed public-config (fail-closed probe; the pilot lane skips
+ * nothing).
  *
- * Takeover leg: pacer anchors batch 1; the roster candidate waits in the queue
- * on the old device, takes the paper and saves a unique marker answer. The new
- * device (fresh context, no cookies) redeems the second credential, requests a
- * takeover, the scoped Admin executes it, the new device claims and takes the
- * SAME attempt — marker answer and original deadline intact. The old end's
- * next save is rejected on the 200 reason channel, the persistent
- * "continued on another device" prompt appears with no retry action, a
- * delayed ACCEPTED response from before the takeover is ignored, and no
- * further saves are emitted. The new end submits; the roster result is the
- * Q8-a no-self-service confirmation. Terminal facts are asserted from the
- * persisted database state (four categories + audit).
+ * Takeover leg (Decision A, Owner-appointed 2026-11-29): the takeover uses a
+ * SECOND staff-issued credential for the same claimed roster entry, keeping
+ * the old admission session alive so the old end genuinely reaches the answer
+ * lease guard. Pacer anchors batch 1; the roster candidate waits in the queue
+ * on the old device, takes the paper and saves a unique marker answer. The
+ * new device (fresh context, no cookies) redeems the second credential,
+ * requests a takeover, the scoped Admin executes it, the new device claims and
+ * takes the SAME attempt — marker answer and original deadline intact. The
+ * old end's next save is rejected on the 200 reason channel, the persistent
+ * "continued on another device" prompt appears with no retry action, a delayed
+ * ACCEPTED response from before the takeover is ignored, and no further saves
+ * are emitted. The new end submits; the roster result is the Q8-a
+ * no-self-service confirmation.
  *
- * Recovery leg: a fresh context uses recovery-request (same-shape response for
- * a real and an unknown selector, HttpOnly recovery-device cookie), Admin
- * approve (old session 401), recovery-claim (new admission-session cookie,
- * recovery cookie cleared, `admission.session.reissue` audit rows).
+ * Audit W3 scope — what this BROWSER spec keeps vs the real PG/API suites:
+ * only behavior a real browser context can prove (two isolated cookie jars,
+ * on-page lockout UX, route-held late response, save-stop absence). The
+ * persisted terminal facts (attempt/save-receipt/grading/command-receipt/
+ * lease/handoff/audit shapes) moved down: the API takeover suite
+ * (attempts/lease-takeover.test.ts) and the db lease/receipt repos own them.
+ *
+ * Recovery leg: ONLY the cookie-jar delivery facts survive the audit W3 cut —
+ * the recovery-device cookie the request lands in the jar (HttpOnly,
+ * path-scoped), and the claim replacing it with a fresh admission-session
+ * cookie while clearing the recovery cookie from the jar. Same-shape
+ * responses, approve-revokes-old-session, claim body/audit and the persisted
+ * session/request rows are owned by roster/reissue.test.ts (L2).
  */
 
 const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
@@ -137,7 +145,6 @@ async function holdNextAcceptedSave(page: Page) {
 interface TakeoverFixture {
   examId: string;
   registrationKey: string;
-  rosterProfileId: string;
   questionIds: string[];
   oldCredential: string;
   newCredential: string;
@@ -206,13 +213,9 @@ async function seedTakeoverFixture(
     roster.id,
   );
 
-  const enroll = await adminPost(
-    request,
-    adminToken,
-    `/api/exams/${seeded.examId}/enrollments`,
-    { candidateIds: [pacer.candidateProfileId, roster.candidateProfileId] },
-  );
-  expect(enroll.status(), await enroll.text()).toBe(200);
+  // No staff enrollment call: redemption converges the enrollment row inside
+  // its own transaction (audit finding 1) — the fixture must NOT stand in for
+  // it (the normal entry is the acceptance carrier).
 
   // Pacer anchors batch 1 over the API; the roster candidate joins batch 2.
   const pacerRedeem = await request.post(
@@ -226,7 +229,6 @@ async function seedTakeoverFixture(
   return {
     examId: seeded.examId,
     registrationKey,
-    rosterProfileId: roster.candidateProfileId!,
     questionIds: seeded.textResponseQuestionIds,
     oldCredential,
     newCredential,
@@ -374,114 +376,20 @@ test.describe("roster candidate browser-level device takeover (#645 W5-c)", () =
       await expect(old.page.getByTestId("lease-revoked-alert")).toBeVisible();
 
       // ── 4. New end submits; the roster result is the Q8-a confirmation.
+      // The persisted terminal facts (attempt/save receipts/grading/lease/
+      // handoff/audit shapes) are owned by the L2 API + db suites.
       await submitExam(newPage);
       await expect(newPage.getByTestId("result-no-self-service")).toBeVisible({
         timeout: 15_000,
       });
       expect(takeAttemptId(newPage.url())).toBe(old.attemptId);
-
-      // ── 5. Persisted terminal facts (four categories + audit).
-      await withE2eDb(async (sql) => {
-        const attempts = await sql`
-          select status, submission_reason, submitted_at, submitted_answers,
-                 deadline_at, lease_generation
-            from exam_attempts where id = ${old.attemptId}
-        `;
-        expect(attempts).toHaveLength(1);
-        const attempt = attempts[0]!;
-        expect(attempt.status).toBe("submitted");
-        expect(attempt.submission_reason).toBe("manual");
-        expect(attempt.submitted_at).not.toBeNull();
-        expect(new Date(attempt.deadline_at).toISOString()).toBe(
-          originalDeadline,
-        );
-        expect(attempt.lease_generation).toBe(1);
-        expect(JSON.stringify(attempt.submitted_answers)).toContain(markerB);
-        expect(JSON.stringify(attempt.submitted_answers)).not.toContain(
-          markerC,
-        );
-
-        const saveReceipts = await sql`
-          select question_id, client_seq, accepted_version
-            from exam_answer_save_receipts
-           where attempt_id = ${old.attemptId}
-           order by client_seq
-        `;
-        expect(saveReceipts.map((row) => row.client_seq)).toEqual([1, 2]);
-        expect(
-          saveReceipts.every((row) => row.question_id === questionOne),
-        ).toBe(true);
-
-        const grading = await sql`
-          select question_id, status, candidate_answer
-            from attempt_grading_entries
-           where attempt_id = ${old.attemptId}
-           order by question_id
-        `;
-        expect(grading).toHaveLength(2);
-        const firstEntry = grading.find(
-          (row) => row.question_id === questionOne,
-        );
-        const secondEntry = grading.find(
-          (row) => row.question_id === questionTwo,
-        );
-        expect(firstEntry?.status).toBe("pending_manual");
-        expect(JSON.stringify(firstEntry?.candidate_answer)).toContain(markerB);
-        expect(secondEntry?.status).toBe("pending_manual");
-        expect(secondEntry?.candidate_answer).toBeNull();
-
-        const commandReceipts = await sql`
-          select outcome, result_payload
-            from attempt_command_receipts
-           where attempt_id = ${old.attemptId}
-             and command_type = 'lease_takeover'
-        `;
-        expect(commandReceipts).toHaveLength(1);
-        expect(commandReceipts[0]!.outcome).toBe("applied");
-        expect(commandReceipts[0]!.result_payload.previousGeneration).toBe(0);
-        expect(commandReceipts[0]!.result_payload.generation).toBe(1);
-        expect(commandReceipts[0]!.result_payload.handoffId).toBeTruthy();
-
-        const leases = await sql`
-          select generation, revoked_at, superseded_at
-            from attempt_leases
-           where attempt_id = ${old.attemptId}
-           order by generation
-        `;
-        expect(leases).toHaveLength(2);
-        expect(leases[0]!.generation).toBe(0);
-        expect(leases[0]!.superseded_at).not.toBeNull();
-        expect(leases[1]!.generation).toBe(1);
-        expect(leases[1]!.revoked_at).toBeNull();
-        expect(leases[1]!.superseded_at).toBeNull();
-
-        const handoffs = await sql`
-          select id, generation, operation_id, consumed_at
-            from attempt_lease_handoffs
-           where attempt_id = ${old.attemptId}
-        `;
-        expect(handoffs).toHaveLength(1);
-        expect(handoffs[0]!.generation).toBe(1);
-        expect(handoffs[0]!.consumed_at).not.toBeNull();
-
-        const audits = await sql`
-          select action, target_id, metadata
-            from audit_logs
-           where target_id = ${old.attemptId}
-             and action = 'attempt.lease.takeover'
-        `;
-        expect(audits).toHaveLength(1);
-        expect(audits[0]!.metadata.previousGeneration).toBe(0);
-        expect(audits[0]!.metadata.generation).toBe(1);
-        expect(audits[0]!.metadata.handoffId).toBe(handoffs[0]!.id);
-      });
     } finally {
       await oldContext.close();
       await newContext.close();
     }
   });
 
-  test("recovery delivery: same-shape request, HttpOnly device cookie, approve revokes old session, claim reissues and audits", async ({
+  test("recovery delivery: the device cookie lands in the jar and the claim swaps it for the session cookie", async ({
     request,
     browser,
   }) => {
@@ -521,36 +429,27 @@ test.describe("roster candidate browser-level device takeover (#645 W5-c)", () =
       seeded.examId,
       roster.id,
     );
-    // The candidate exam list is enrollment-driven (F-05: staff enrollment is
-    // the non-queue roster entry path; no attempt is needed for this leg).
-    const enroll = await adminPost(
-      request,
-      adminToken,
-      `/api/exams/${seeded.examId}/enrollments`,
-      { candidateIds: [roster.candidateProfileId] },
-    );
-    expect(enroll.status(), await enroll.text()).toBe(200);
 
     const oldContext = await browser.newContext();
     const newContext = await browser.newContext();
-    const unknownContext = await browser.newContext();
     try {
+      // The recovery request anchors to the candidate's latest session.
       await redeemRosterInContext(oldContext, credential);
 
-      // ── Same-shape recovery-request for a real and an unknown selector.
-      const realRequest = await newContext.request.post(
+      // ── New device requests recovery: the HttpOnly recovery-device cookie
+      // must actually LAND IN THE CONTEXT'S JAR. The cookie is path-scoped to
+      // /api/admission-sessions, so read the whole jar — a path-filtered read
+      // could not distinguish "stored" from "filtered out". Set-Cookie shape,
+      // same-shape unknown-selector responses and the persisted request row
+      // are owned by roster/reissue.test.ts (L2).
+      const recoveryRequest = await newContext.request.post(
         `${BASE_URL}/api/admission-sessions/recovery-request`,
         { data: { examId: seeded.examId, registrationKey } },
       );
-      expect(realRequest.status(), await realRequest.text()).toBe(200);
-      const realBody = (await realRequest.json()) as {
-        requestId: string;
-        expiresAt: string;
-      };
-      expect(realBody.requestId).toBeTruthy();
-      expect(cookieFrom(realRequest, "recovery-device")).toBeTruthy();
-      // The recovery-device cookie is path-scoped to /api/admission-sessions;
-      // read the whole jar so path filtering cannot hide it.
+      expect(recoveryRequest.status(), await recoveryRequest.text()).toBe(200);
+      const requestId = (
+        (await recoveryRequest.json()) as { requestId: string }
+      ).requestId;
       const cookiesAfterRequest = await newContext.cookies();
       expect(
         cookiesAfterRequest.some(
@@ -559,63 +458,24 @@ test.describe("roster candidate browser-level device takeover (#645 W5-c)", () =
         ),
       ).toBe(true);
 
-      const unknownRequest = await unknownContext.request.post(
-        `${BASE_URL}/api/admission-sessions/recovery-request`,
-        {
-          data: {
-            examId: seeded.examId,
-            registrationKey: `${unique}-unknown-selector`,
-          },
-        },
-      );
-      expect(unknownRequest.status(), await unknownRequest.text()).toBe(200);
-      const unknownBody = (await unknownRequest.json()) as {
-        requestId: string;
-        expiresAt: string;
-      };
-      expect(Object.keys(unknownBody).sort()).toEqual(
-        Object.keys(realBody).sort(),
-      );
-      expect(unknownBody.requestId).not.toBe(realBody.requestId);
-
-      const requestRows = await withE2eDb(
-        async (sql) =>
-          await sql`
-            select id, approved_at, consumed_at, new_session_id
-              from admission_session_recovery_requests
-             where exam_id = ${seeded.examId}
-          `,
-      );
-      expect(requestRows).toHaveLength(1);
-      expect(requestRows[0]!.id).toBe(realBody.requestId);
-
-      // ── Admin approves: the old session is revoked in the same transaction.
+      // ── Staff approval (flow step; the approve/claim protocol semantics —
+      // same-shape responses, old-session revocation, claim CAS, audit rows —
+      // are asserted in roster/reissue.test.ts).
       const approve = await adminPost(
         request,
         adminToken,
-        `/api/exams/${seeded.examId}/admission-sessions/recovery-requests/${realBody.requestId}/approve`,
+        `/api/exams/${seeded.examId}/admission-sessions/recovery-requests/${requestId}/approve`,
       );
       expect(approve.status(), await approve.text()).toBe(200);
-      const oldAfter = await oldContext.request.get(
-        `${BASE_URL}/api/candidate/exams`,
-      );
-      expect(oldAfter.status()).toBe(401);
 
-      // ── New device claims: admission-session cookie issued, recovery cookie
-      // cleared, no token in the response.
+      // ── Claim: the fresh admission-session cookie lands in the jar AND the
+      // recovery-device cookie is actually CLEARED from it — the only facts a
+      // real browser context can prove that a Set-Cookie header read cannot.
       const claim = await newContext.request.post(
         `${BASE_URL}/api/admission-sessions/recovery-claim`,
-        { data: { requestId: realBody.requestId } },
+        { data: { requestId } },
       );
       expect(claim.status(), await claim.text()).toBe(200);
-      const claimBody = (await claim.json()) as {
-        reissued: boolean;
-        examId: string;
-      };
-      expect(claimBody).toMatchObject({
-        reissued: true,
-        examId: seeded.examId,
-      });
       const cookiesAfterClaim = await newContext.cookies();
       expect(
         cookiesAfterClaim.some(
@@ -626,58 +486,9 @@ test.describe("roster candidate browser-level device takeover (#645 W5-c)", () =
       expect(
         cookiesAfterClaim.some((cookie) => cookie.name === "recovery-device"),
       ).toBe(false);
-      const list = await newContext.request.get(
-        `${BASE_URL}/api/candidate/exams`,
-      );
-      expect(list.status(), await list.text()).toBe(200);
-      expect((await list.json()) as Array<{ examId: string }>).toContainEqual(
-        expect.objectContaining({ examId: seeded.examId }),
-      );
-
-      // ── Persisted credential/audit facts.
-      await withE2eDb(async (sql) => {
-        const sessions = await sql`
-          select id, revoked_at
-            from admission_sessions
-           where exam_id = ${seeded.examId}
-           order by created_at
-        `;
-        expect(sessions).toHaveLength(2);
-        expect(sessions[0]!.revoked_at).not.toBeNull();
-        expect(sessions[1]!.revoked_at).toBeNull();
-
-        const requestRow = (
-          await sql`
-            select approved_at, consumed_at, new_session_id
-              from admission_session_recovery_requests
-             where id = ${realBody.requestId}
-          `
-        )[0]!;
-        expect(requestRow.approved_at).not.toBeNull();
-        expect(requestRow.consumed_at).not.toBeNull();
-        expect(requestRow.new_session_id).toBe(sessions[1]!.id);
-
-        const audits = await sql`
-          select action, target_id, metadata
-            from audit_logs
-           where action = 'admission.session.reissue'
-             and metadata->>'examId' = ${seeded.examId}
-        `;
-        expect(audits).toHaveLength(2);
-        expect(audits.some((row) => row.target_id === sessions[0]!.id)).toBe(
-          true,
-        );
-        expect(audits.some((row) => row.target_id === sessions[1]!.id)).toBe(
-          true,
-        );
-        for (const row of audits) {
-          expect(JSON.stringify(row.metadata)).not.toMatch(/token|digest/i);
-        }
-      });
     } finally {
       await oldContext.close();
       await newContext.close();
-      await unknownContext.close();
     }
   });
 });

@@ -774,7 +774,7 @@ if [[ "$E2E_PILOT_LANE" == "1" ]]; then
     exit 2
   fi
   if [[ ${#SPEC_KEYS[@]} -eq 0 ]]; then
-    err "E2E_PILOT_LANE=1 必须点名运行试点 spec（例如 roster-admission-queue roster-account-dual-journey）"
+    err "E2E_PILOT_LANE=1 必须点名运行试点 spec（例如 roster-account-dual-journey roster-device-takeover）"
     exit 2
   fi
   if ! pilot_append_configured; then

@@ -1,22 +1,25 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { test, expect } from "@playwright/test";
-import { classifyRosterPilotDeployment, rosterPilotEnabled } from "../lib/flow";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { APIRequestContext } from "@playwright/test";
+import { classifyRosterPilotDeployment, rosterPilotEnabled } from "./flow";
 
 /**
- * W5-b (Owner addendum 2026-11-29, point 2) — the roster pilot capability
- * probe is FAIL-CLOSED.
+ * The roster pilot capability probe is FAIL-CLOSED (W5-b, audit W3):
  *
  * The default Standard lane may skip the pilot specs ONLY after a successful
  * 200 public-config response that matches the contract and explicitly shows
  * BOTH pilot capabilities disabled. A failed request, non-2xx, invalid JSON,
  * out-of-contract projection or a half-enabled pair must THROW (the spec then
  * fails instead of skipping). The pilot lane runs with the append pair, so
- * this probe returns true there and the guard reporter forbids skips.
+ * the probe returns true there and the guard reporter forbids skips.
  *
- * These are lowest-sufficient-level checks (no browser, no product DB): a
- * local HTTP server supplies the malformed responses and the RequestContext
- * fixture drives the real probe function.
+ * These are lowest-sufficient-level Node unit tests over the EXACT functions
+ * the specs call (`classifyRosterPilotDeployment` + `rosterPilotEnabled` from
+ * lib/flow). The server-side resolver tests do not substitute for this
+ * caller-side error handling. The Playwright spec that used to carry these
+ * cases is gone; the transport here is a fetch adapter over a local
+ * `node:http` server — the probe logic itself is the code under test.
  */
 
 interface ConfigServer {
@@ -94,8 +97,34 @@ async function startConfigServer(mode: ConfigMode): Promise<ConfigServer> {
   };
 }
 
-test.describe("roster pilot capability probe is fail-closed", () => {
-  test("classifier accepts only the full on/off pair and rejects every invalid projection", () => {
+/**
+ * Test-boundary narrowing of Playwright's `APIRequestContext` to the slice
+ * the probe actually consumes (`get` → an `{ok, status, text, json}`
+ * response). The probe logic in lib/flow is the code under test; only the
+ * transport is adapted.
+ */
+function fetchRequestContext(): APIRequestContext {
+  return {
+    async get(url: string) {
+      const response = await fetch(url);
+      return {
+        ok: () => response.ok,
+        status: () => response.status,
+        text: () => response.text(),
+        json: () => response.json(),
+      };
+    },
+  } as unknown as APIRequestContext;
+}
+
+const servers: ConfigServer[] = [];
+
+afterAll(async () => {
+  await Promise.all(servers.map((server) => server.close()));
+});
+
+describe("roster pilot capability probe is fail-closed", () => {
+  it("classifier accepts only the full on/off pair and rejects every invalid projection", () => {
     expect(
       classifyRosterPilotDeployment({
         product: {
@@ -142,44 +171,35 @@ test.describe("roster pilot capability probe is fail-closed", () => {
     ).toThrow(/string array/);
   });
 
-  test("probe throws on probe failure/non-2xx/invalid JSON/contract violations, and returns false only for a verified disabled pair", async ({
-    request,
-  }) => {
+  it("probe throws on probe failure/non-2xx/invalid JSON/contract violations, and returns false only for a verified disabled pair", async () => {
+    const request = fetchRequestContext();
     const enabled = await startConfigServer("enabled");
     const disabled = await startConfigServer("disabled");
     const halfPair = await startConfigServer("half-pair");
     const notJson = await startConfigServer("not-json");
     const failing = await startConfigServer("error");
-    try {
-      await expect(rosterPilotEnabled(request, enabled.baseUrl)).resolves.toBe(
-        true,
-      );
-      await expect(rosterPilotEnabled(request, disabled.baseUrl)).resolves.toBe(
-        false,
-      );
+    servers.push(enabled, disabled, halfPair, notJson, failing);
 
-      await expect(
-        rosterPilotEnabled(request, failing.baseUrl),
-      ).rejects.toThrow(/expected 200, got 503/);
-      await expect(
-        rosterPilotEnabled(request, notJson.baseUrl),
-      ).rejects.toThrow(/invalid JSON/);
-      await expect(
-        rosterPilotEnabled(request, halfPair.baseUrl),
-      ).rejects.toThrow(/enabled together/);
+    await expect(rosterPilotEnabled(request, enabled.baseUrl)).resolves.toBe(
+      true,
+    );
+    await expect(rosterPilotEnabled(request, disabled.baseUrl)).resolves.toBe(
+      false,
+    );
 
-      // Network failure: an unreachable loopback port must throw, not skip.
-      await expect(
-        rosterPilotEnabled(request, "http://127.0.0.1:1"),
-      ).rejects.toThrow(/probe failed/);
-    } finally {
-      await Promise.all([
-        enabled.close(),
-        disabled.close(),
-        halfPair.close(),
-        notJson.close(),
-        failing.close(),
-      ]);
-    }
+    await expect(rosterPilotEnabled(request, failing.baseUrl)).rejects.toThrow(
+      /expected 200, got 503/,
+    );
+    await expect(rosterPilotEnabled(request, notJson.baseUrl)).rejects.toThrow(
+      /invalid JSON/,
+    );
+    await expect(rosterPilotEnabled(request, halfPair.baseUrl)).rejects.toThrow(
+      /enabled together/,
+    );
+
+    // Network failure: an unreachable loopback port must throw, not skip.
+    await expect(
+      rosterPilotEnabled(request, "http://127.0.0.1:1"),
+    ).rejects.toThrow(/probe failed/);
   });
 });
