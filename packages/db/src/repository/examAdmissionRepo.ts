@@ -51,6 +51,33 @@ function toTerminatedRecord(
   };
 }
 
+/** Raw shape of the single-statement operator listing (UTC ISO text instants). */
+interface ListedAdmissionRow {
+  id: string;
+  organizationId: string;
+  examId: string;
+  candidateId: string;
+  joinedAt: string;
+  admittedAt: string | null;
+  consumedAt: string | null;
+  consumedAttemptId: string | null;
+  canceledAt: string | null;
+}
+
+function toListedRecord(row: ListedAdmissionRow): AdmissionRow {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    examId: row.examId,
+    candidateId: row.candidateId,
+    joinedAt: new Date(row.joinedAt),
+    admittedAt: row.admittedAt === null ? null : new Date(row.admittedAt),
+    consumedAt: row.consumedAt === null ? null : new Date(row.consumedAt),
+    consumedAttemptId: row.consumedAttemptId,
+    canceledAt: row.canceledAt === null ? null : new Date(row.canceledAt),
+  };
+}
+
 /**
  * PostgreSQL implementation of the engine's ExamAdmissionRepository.
  *
@@ -351,6 +378,20 @@ export function createExamAdmissionRepo(db: Database) {
      * Operator listing over the durable queue: live memberships plus
      * terminated history (archived by cancelActiveForCandidateExam), ordered
      * by (joined_at, id) so the derivation's position math sees one stream.
+     *
+     * WHY one statement (UNION ALL): a cancel moves the row between the two
+     * tables inside one transaction. Two independent reads can land on
+     * opposite sides of that commit — under READ COMMITTED every statement
+     * takes its own snapshot — so the same admission id would be listed twice
+     * (live + archived) or briefly disappear. One statement is one snapshot:
+     * every id is returned exactly once, in either its live or canceled state.
+     *
+     * Timestamps are projected as UTC ISO text because the raw driver returns
+     * timestamptz as text; `AT TIME ZONE 'UTC'` pins the rendering regardless
+     * of session TimeZone and `.US` keeps the stored microseconds (same
+     * convention as clientEventRepo/recoveryRepo). `joined_at` is emitted a
+     * second time as the raw timestamp because a set operation's ORDER BY can
+     * only name output columns.
      */
     async listByExam(
       ctx: TenantContext | RequestContext,
@@ -358,34 +399,41 @@ export function createExamAdmissionRepo(db: Database) {
       examId: string,
     ): Promise<AdmissionRow[]> {
       void resolveOptionalOrganizationId(ctx);
-      const [liveRows, terminatedRows] = await Promise.all([
-        db
-          .select()
-          .from(examAdmissions)
-          .where(
-            and(
-              eq(examAdmissions.organizationId, organizationId),
-              eq(examAdmissions.examId, examId),
-            ),
-          ),
-        db
-          .select()
-          .from(examAdmissionTerminations)
-          .where(
-            and(
-              eq(examAdmissionTerminations.organizationId, organizationId),
-              eq(examAdmissionTerminations.examId, examId),
-            ),
-          ),
-      ]);
-      return [
-        ...liveRows.map(toRecord),
-        ...terminatedRows.map(toTerminatedRecord),
-      ].sort((a, b) => {
-        const byJoinedAt = a.joinedAt.getTime() - b.joinedAt.getTime();
-        if (byJoinedAt !== 0) return byJoinedAt;
-        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-      });
+      const joinedAtText = sql`to_char("joined_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+      const admittedAtText = sql`to_char("admitted_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+      const rows = (await db.execute(sql`
+        SELECT
+          "id",
+          "organization_id" AS "organizationId",
+          "exam_id" AS "examId",
+          "candidate_id" AS "candidateId",
+          ${joinedAtText} AS "joinedAt",
+          "joined_at" AS "joinedAtSort",
+          ${admittedAtText} AS "admittedAt",
+          to_char("consumed_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "consumedAt",
+          "consumed_attempt_id" AS "consumedAttemptId",
+          NULL::text AS "canceledAt"
+        FROM "exam_admissions"
+        WHERE "organization_id" = ${organizationId}
+          AND "exam_id" = ${examId}
+        UNION ALL
+        SELECT
+          "id",
+          "organization_id" AS "organizationId",
+          "exam_id" AS "examId",
+          "candidate_id" AS "candidateId",
+          ${joinedAtText} AS "joinedAt",
+          "joined_at" AS "joinedAtSort",
+          ${admittedAtText} AS "admittedAt",
+          NULL::text AS "consumedAt",
+          NULL::text AS "consumedAttemptId",
+          to_char("canceled_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "canceledAt"
+        FROM "exam_admission_terminations"
+        WHERE "organization_id" = ${organizationId}
+          AND "exam_id" = ${examId}
+        ORDER BY "joinedAtSort", "id"
+      `)) as unknown as ListedAdmissionRow[];
+      return rows.map(toListedRecord);
     },
   };
 }

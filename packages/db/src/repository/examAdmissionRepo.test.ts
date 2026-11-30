@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { RequestContext } from "@exam/domain";
 import { beforeAll, describe, expect, it, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import type postgres from "postgres";
 import { getWorkerScopedTestDb } from "../testDb.js";
 import { schema } from "../schema/pg.js";
+import { createPostgresDatabase } from "../postgres.js";
 import { createExamAdmissionRepo } from "./examAdmissionRepo.js";
 import type { Database } from "../types.js";
 
@@ -30,6 +33,8 @@ let db: Database;
 let ctx: RequestContext;
 let orgId: string;
 let examId: string;
+let databaseUrl: string;
+let schemaName: string | undefined;
 let cleanup: (() => Promise<void>) | undefined;
 
 /** Seeds enrollment + attempt rows so consumeActive can pair a REAL attempt id. */
@@ -68,12 +73,15 @@ async function seedAttempt(candidateId: string): Promise<string> {
 }
 
 // candidate_profiles requires an owning user; helper keeps that wiring in one place.
-async function seedCandidateProfile(candidateId: string): Promise<void> {
+async function seedCandidateProfile(
+  candidateId: string,
+  organizationId: string = orgId,
+): Promise<void> {
   const now = new Date();
   const userId = randomUUID();
   await db.insert(schema.users).values({
     id: userId,
-    organizationId: orgId,
+    organizationId,
     username: `adm-${candidateId.slice(0, 8)}`,
     passwordHash: "x",
     name: "Admission Repo Test",
@@ -84,7 +92,7 @@ async function seedCandidateProfile(candidateId: string): Promise<void> {
   });
   await db.insert(schema.candidateProfiles).values({
     id: candidateId,
-    organizationId: orgId,
+    organizationId,
     userId,
     fields: {},
     createdAt: now,
@@ -93,12 +101,14 @@ async function seedCandidateProfile(candidateId: string): Promise<void> {
 }
 
 /** Creates a fresh exam for tests that depend on exact schedule counts. */
-async function createFreshExam(): Promise<string> {
+async function createFreshExam(
+  organizationId: string = orgId,
+): Promise<string> {
   const now = new Date();
   const courseId = randomUUID();
   await db.insert(schema.courses).values({
     id: courseId,
-    organizationId: orgId,
+    organizationId,
     name: `Admission Course ${courseId.slice(0, 4)}`,
     code: `AC-${courseId.slice(0, 4)}`,
     description: "",
@@ -108,7 +118,7 @@ async function createFreshExam(): Promise<string> {
   const id = randomUUID();
   await db.insert(schema.exams).values({
     id,
-    organizationId: orgId,
+    organizationId,
     title: `Admission Exam ${id.slice(0, 4)}`,
     description: "",
     courseId,
@@ -159,6 +169,8 @@ async function seedCandidate(candidateId: string): Promise<void> {
 beforeAll(async () => {
   const isolated = await getWorkerScopedTestDb();
   db = isolated.db;
+  databaseUrl = isolated.databaseUrl;
+  schemaName = isolated.schemaName;
   cleanup = isolated.cleanup;
   orgId = randomUUID();
   const now = new Date();
@@ -802,5 +814,307 @@ describe("cancelActiveForCandidateExam (ADR-030 D3 主动撤销 S2 terminal stat
     expect(
       await repo.countActiveAhead(ctx, orgId, localExamId, b.joinedAt, b.id),
     ).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Operator listing (#645 P2): the live table + the archive are ONE statement
+// ---------------------------------------------------------------------------
+
+interface ParkedReadGate {
+  parked: Promise<void>;
+  release: Promise<void>;
+  signalParked: () => void;
+  signalRelease: () => void;
+}
+
+function createParkedReadGate(): ParkedReadGate {
+  let signalParked!: () => void;
+  let signalRelease!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    signalParked = resolve;
+  });
+  const release = new Promise<void>((resolve) => {
+    signalRelease = resolve;
+  });
+  return { parked, release, signalParked, signalRelease };
+}
+
+function isArchiveOnlyRead(query: string): boolean {
+  return (
+    query.includes('"exam_admission_terminations"') &&
+    !query.includes('"exam_admissions"')
+  );
+}
+
+interface ListProbe {
+  db: Database;
+  statements: string[];
+  /** Resolves once the first non-parked statement has settled. */
+  firstStatementSettled: () => Promise<void>;
+  close: () => Promise<void>;
+}
+
+/**
+ * Independent single-session connection to the same database with the drizzle
+ * query log captured. When `gate` is supplied, a statement that reads ONLY the
+ * archive table is parked at the driver boundary until the test releases it.
+ * That schedules the exact cancel/read interleaving the two-read shape is
+ * vulnerable to, without sleeps or retries: the parked statement is the old
+ * implementation's archive read, while the fixed single-statement query reads
+ * both tables and never matches the park predicate.
+ */
+async function openListProbe(gate?: ParkedReadGate): Promise<ListProbe> {
+  const conn = await createPostgresDatabase(databaseUrl, schemaName);
+  const statements: string[] = [];
+  let firstSeen = false;
+  let signalFirstSettled!: () => void;
+  const firstSettled = new Promise<void>((resolve) => {
+    signalFirstSettled = resolve;
+  });
+
+  let client = conn.sql;
+  if (gate) {
+    const base = conn.sql;
+    client = new Proxy(base, {
+      get(target, property, receiver) {
+        if (property !== "unsafe") {
+          const value = Reflect.get(target, property, receiver) as unknown;
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return (query: string, params?: unknown) => {
+          if (isArchiveOnlyRead(query)) {
+            gate.signalParked();
+            // Defer the statement itself; the returned thenable keeps the
+            // driver's `.values()` shape drizzle uses for field selections.
+            const pending = gate.release.then(() =>
+              target.unsafe(query as never, params as never),
+            );
+            return Object.assign(pending, {
+              values: () =>
+                gate.release.then(() =>
+                  target.unsafe(query as never, params as never).values(),
+                ),
+            });
+          }
+          const result = target.unsafe(query as never, params as never);
+          if (!firstSeen) {
+            firstSeen = true;
+            void Promise.resolve(result).then(
+              () => signalFirstSettled(),
+              () => signalFirstSettled(),
+            );
+          }
+          return result;
+        };
+      },
+    }) as postgres.Sql;
+  }
+
+  return {
+    db: drizzle(client, {
+      schema,
+      logger: { logQuery: (query) => statements.push(query) },
+    }) as Database,
+    statements,
+    firstStatementSettled: () => firstSettled,
+    close: async () => {
+      await conn.sql.end();
+    },
+  };
+}
+
+describe("listByExam (operator listing snapshot semantics)", () => {
+  it("reads live and archived memberships in ONE statement", async () => {
+    const localExamId = await createFreshExam();
+    const candidateId = randomUUID();
+    await seedCandidateProfile(candidateId);
+    const joined = await createExamAdmissionRepo(db).joinActive(ctx, {
+      organizationId: orgId,
+      examId: localExamId,
+      candidateId,
+      joinedAt: new Date(),
+    });
+
+    const probe = await openListProbe();
+    try {
+      const rows = await createExamAdmissionRepo(probe.db).listByExam(
+        ctx,
+        orgId,
+        localExamId,
+      );
+      expect(rows.map((row) => row.id)).toEqual([joined.id]);
+      // One statement == one READ COMMITTED snapshot. A second statement would
+      // be free to observe the cancel commit between the two reads.
+      expect(probe.statements).toHaveLength(1);
+      expect(probe.statements[0]).toMatch(/union all/i);
+      expect(probe.statements[0]).toContain('"exam_admissions"');
+      expect(probe.statements[0]).toContain('"exam_admission_terminations"');
+    } finally {
+      await probe.close();
+    }
+  });
+
+  it("returns the admission id exactly once across a cancel/read interleaving", async () => {
+    const localExamId = await createFreshExam();
+    const candidateId = randomUUID();
+    await seedCandidateProfile(candidateId);
+    const t0 = new Date("2025-04-01T09:00:00.000Z");
+    const repo = createExamAdmissionRepo(db);
+    const joined = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId: localExamId,
+      candidateId,
+      joinedAt: t0,
+    });
+
+    const gate = createParkedReadGate();
+    const probe = await openListProbe(gate);
+    const cancelConn = await createPostgresDatabase(databaseUrl, schemaName);
+    try {
+      const cancelRepo = createExamAdmissionRepo(cancelConn.db);
+      const listRepo = createExamAdmissionRepo(probe.db);
+      const listPromise = listRepo.listByExam(ctx, orgId, localExamId);
+
+      // Fixed shape: the single statement settles on the pre-cancel snapshot.
+      // Two-read shape: the live read settles, the archive read parks.
+      const first = await Promise.race([
+        listPromise.then((rows) => ({ kind: "settled" as const, rows })),
+        gate.parked.then(() => ({ kind: "parked" as const })),
+      ]);
+
+      if (first.kind === "parked") {
+        // The live read is the first non-parked statement; prove it settled
+        // BEFORE the cancel commits, so the archive read must see the row
+        // move and the two reads disagree.
+        await probe.firstStatementSettled();
+        await cancelRepo.cancelActiveForCandidateExam(
+          ctx,
+          orgId,
+          localExamId,
+          candidateId,
+          new Date(),
+        );
+        gate.signalRelease();
+      } else {
+        await cancelRepo.cancelActiveForCandidateExam(
+          ctx,
+          orgId,
+          localExamId,
+          candidateId,
+          new Date(),
+        );
+      }
+
+      const rows = first.kind === "settled" ? first.rows : await listPromise;
+      // The cancel may land before or after the read, but the id appears
+      // exactly once and in one state.
+      expect(rows).toHaveLength(1);
+      expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
+      expect(rows[0]!.id).toBe(joined.id);
+      expect(rows[0]!.canceledAt).toBeNull();
+
+      const afterCancel = await listRepo.listByExam(ctx, orgId, localExamId);
+      expect(afterCancel).toHaveLength(1);
+      expect(afterCancel[0]!.id).toBe(joined.id);
+      expect(afterCancel[0]!.canceledAt).not.toBeNull();
+      expect(afterCancel[0]!.consumedAt).toBeNull();
+
+      // Re-queue: the terminated id stays as history, the fresh id is the
+      // current queue row; both are listed exactly once, in join order.
+      const fresh = await repo.joinActive(ctx, {
+        organizationId: orgId,
+        examId: localExamId,
+        candidateId,
+        joinedAt: new Date(t0.getTime() + 1000),
+      });
+      const afterRejoin = await listRepo.listByExam(ctx, orgId, localExamId);
+      expect(afterRejoin.map((row) => row.id)).toEqual([joined.id, fresh.id]);
+      expect(afterRejoin[0]!.canceledAt).not.toBeNull();
+      expect(afterRejoin[0]!.consumedAt).toBeNull();
+      expect(afterRejoin[1]!.canceledAt).toBeNull();
+      expect(afterRejoin[1]!.consumedAt).toBeNull();
+    } finally {
+      gate.signalRelease();
+      await cancelConn.sql.end();
+      await probe.close();
+    }
+  });
+
+  it("scopes live and archived rows to the requested organization and exam", async () => {
+    const localExamId = await createFreshExam();
+    const siblingExamId = await createFreshExam();
+    const foreignOrgId = randomUUID();
+    const now = new Date();
+    await db.insert(schema.organizations).values({
+      id: foreignOrgId,
+      name: "Foreign Admission Org",
+      displayName: "Foreign Admission Org",
+      slug: `foreign-${foreignOrgId.slice(0, 8)}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const foreignExamId = await createFreshExam(foreignOrgId);
+
+    const repo = createExamAdmissionRepo(db);
+    const localCanceled = randomUUID();
+    const localLive = randomUUID();
+    const siblingCandidate = randomUUID();
+    const foreignCandidate = randomUUID();
+    await seedCandidateProfile(localCanceled);
+    await seedCandidateProfile(localLive);
+    await seedCandidateProfile(siblingCandidate);
+    await seedCandidateProfile(foreignCandidate, foreignOrgId);
+
+    const t0 = new Date("2025-05-01T09:00:00.000Z");
+    const canceled = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId: localExamId,
+      candidateId: localCanceled,
+      joinedAt: t0,
+    });
+    const live = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId: localExamId,
+      candidateId: localLive,
+      joinedAt: new Date(t0.getTime() + 1000),
+    });
+    const sibling = await repo.joinActive(ctx, {
+      organizationId: orgId,
+      examId: siblingExamId,
+      candidateId: siblingCandidate,
+      joinedAt: t0,
+    });
+    const foreign = await repo.joinActive(ctx, {
+      organizationId: foreignOrgId,
+      examId: foreignExamId,
+      candidateId: foreignCandidate,
+      joinedAt: t0,
+    });
+    await repo.cancelActiveForCandidateExam(
+      ctx,
+      orgId,
+      localExamId,
+      localCanceled,
+      new Date(),
+    );
+    await repo.cancelActiveForCandidateExam(
+      ctx,
+      foreignOrgId,
+      foreignExamId,
+      foreignCandidate,
+      new Date(),
+    );
+
+    const localRows = await repo.listByExam(ctx, orgId, localExamId);
+    expect(localRows.map((row) => row.id)).toEqual([canceled.id, live.id]);
+    expect(localRows[0]!.canceledAt).not.toBeNull();
+    expect(localRows[1]!.canceledAt).toBeNull();
+    expect(localRows.some((row) => row.id === sibling.id)).toBe(false);
+    expect(localRows.some((row) => row.id === foreign.id)).toBe(false);
+
+    const foreignRows = await repo.listByExam(ctx, foreignOrgId, foreignExamId);
+    expect(foreignRows.map((row) => row.id)).toEqual([foreign.id]);
+    expect(foreignRows[0]!.canceledAt).not.toBeNull();
   });
 });
