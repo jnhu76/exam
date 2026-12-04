@@ -808,6 +808,13 @@ interface ThreeWayCase {
   submitPhase: "before" | "after";
   takeoverPhase: "before" | "after";
   scanPhase: "before" | "after";
+  /**
+   * The deadline scan can commit the graded terminal before the submit
+   * transaction reads the attempt; the submit then returns the documented
+   * idempotent graded replay (200) instead of LEASE_REVOKED. When true,
+   * accept either status and pin the 200 body to the final terminal row.
+   */
+  allowTerminalReplay?: boolean;
   expected: {
     submissionReason: "manual" | "deadline";
     generation: 0 | 1;
@@ -978,9 +985,20 @@ async function runThreeWayRace(spec: ThreeWayCase): Promise<void> {
       expect(audits).toHaveLength(1);
     }
 
-    expect(submitRes.statusCode).toBe(spec.expected.submitStatus);
-    if (spec.expected.submitStatus === 409) {
+    const allowedSubmitStatuses: number[] = spec.allowTerminalReplay
+      ? [200, 409]
+      : [spec.expected.submitStatus];
+    expect(allowedSubmitStatuses).toContain(submitRes.statusCode);
+    if (submitRes.statusCode === 409) {
       expect(submitRes.json().error.code).toBe("LEASE_REVOKED");
+    } else if (spec.allowTerminalReplay) {
+      // The graded early return skips the lease proof by design (A-07b/A-07c).
+      // A 200 is valid only as the terminal snapshot of the final graded row.
+      expect(row.status).toBe("graded");
+      expect(submitRes.json().status).toBe(row.status);
+      expect(new Date(submitRes.json().submittedAt).getTime()).toBe(
+        row.submittedAt?.getTime(),
+      );
     }
     expect(scanResult.discoveredCount).toBeGreaterThanOrEqual(1);
     expect(scanResult.submittedCount).toBe(spec.expected.scanSubmitted);
@@ -1017,6 +1035,9 @@ describe("D8 matrix — manual submit × deadline scan × takeover", () => {
       submitPhase: "before",
       takeoverPhase: "before",
       scanPhase: "after",
+      // The scan may terminalize before submit reads the row; both the
+      // terminal replay (200) and LEASE_REVOKED (409) are valid here.
+      allowTerminalReplay: true,
       expected: {
         submissionReason: "deadline",
         generation: 1,
