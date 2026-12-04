@@ -13,12 +13,11 @@ permissions:
   contents: read
 
 # Turborepo remote cache — TURBO_TOKEN from secrets, TURBO_TEAM from vars.
-# GitHub-native .turbo caching below is an independent fallback and also lets
-# later jobs in this run replay task outputs produced earlier (same run,
-# same sha primary key). CI uploads ZERO GitHub Actions artifacts: every
-# dist-consuming job builds in its own execution context (the private-repo
-# artifact storage quota had blocked the whole pipeline), so a cache miss
-# only costs a rebuild — it can never serve another run's or sha's outputs.
+# CI uploads ZERO GitHub Actions artifacts: every dist-consuming job builds
+# in its own execution context (the private-repo artifact storage quota had
+# blocked the whole pipeline), so a cache miss only costs a rebuild — it can
+# never serve another run's or sha's outputs. The shared .turbo cache policy
+# lives with the setup-workspace action.
 env:
   TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
@@ -46,42 +45,18 @@ jobs:
 
       - name: Fetch pinned documentation commits
         # A shallow checkout silently drops a pin as master advances, which
-        # fails docs:build for changes unrelated to the pins. Fetch both pins
-        # by SHA so the check never depends on the shallow boundary. The pins
-        # are read from their single authority (docs-site/shared/version.mjs),
-        # not duplicated here. `persist-credentials: false` stays in force for
-        # the checkout; this one fetch authenticates with the job-scoped token
-        # (masked by the runner) instead of persisting it in the git config.
-        run: |
-          product_sha="$(sed -n 's/^export const PRODUCT_SHA = "\([0-9a-f]*\)";/\1/p' docs-site/shared/version.mjs)"
-          docs_sha="$(sed -n 's/^export const DOCS_SHA = "\([0-9a-f]*\)";/\1/p' docs-site/shared/version.mjs)"
-          test -n "$product_sha"
-          test -n "$docs_sha"
-          git fetch --no-tags --depth=1 \
-            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" \
-            "$product_sha" "$docs_sha"
+        # fails docs:build for changes unrelated to the pins. Both pins are
+        # fetched by SHA from their single authority
+        # (docs-site/shared/version.mjs), not duplicated here.
+        # `persist-credentials: false` stays in force for the checkout; this
+        # one fetch authenticates with the job-scoped token (masked by the
+        # runner) instead of persisting it in the git config.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/fetch-pinned-docs.mjs
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Restore Turbo cache
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Static checks
         run: pnpm verify:static
@@ -98,7 +73,7 @@ jobs:
     needs: static
     outputs:
       # The same prebuilt browser image is consumed by normal and production E2E.
-      playwright_image: ${{ steps.playwright_runtime.outputs.image }}
+      playwright_image: ${{ steps.workspace.outputs.playwright_image }}
 
     steps:
       - name: Checkout
@@ -106,35 +81,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Setup workspace
+        id: workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Resolve shared Playwright image
-        id: playwright_runtime
-        # apps/e2e/package.json is the sole version authority.
-        run: node scripts/ci/playwright-runtime.mjs github-output
-
-      - name: Restore Turbo cache
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build once
-        run: pnpm build
+          build: "true"
+          resolve-playwright-image: "true"
 
       - name: Production resolution oracle (#794)
         # Plain-Node polarity check: every declared workspace entry loads from
@@ -156,34 +108,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Restore Turbo cache
-        # Same-run, same-sha primary key as the Build gate's save; a miss
-        # (or a prefix fallback to an older sha) only changes speed — Turbo
-        # replays cached task outputs solely when the current inputs hash
-        # to the same task, so this job always tests what it checked out.
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace outputs
-        run: pnpm build
+          build: "true"
 
       - name: Test
         run: pnpm --filter @exam/web test
@@ -234,34 +162,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Restore Turbo cache
-        # Same-run, same-sha primary key as the Build gate's save; a miss
-        # (or a prefix fallback to an older sha) only changes speed — Turbo
-        # replays cached task outputs solely when the current inputs hash
-        # to the same task, so this job always tests what it checked out.
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace outputs
-        run: pnpm build
+          build: "true"
 
       - name: Test
         run: TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4 pnpm --filter @exam/api test
@@ -301,34 +205,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Restore Turbo cache
-        # Same-run, same-sha primary key as the Build gate's save; a miss
-        # (or a prefix fallback to an older sha) only changes speed — Turbo
-        # replays cached task outputs solely when the current inputs hash
-        # to the same task, so this job always tests what it checked out.
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace outputs
-        run: pnpm build
+          build: "true"
 
       - name: Coverage
         run: pnpm --filter "./packages/*" coverage
@@ -390,40 +270,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Restore Turbo cache
-        # Same-run, same-sha primary key as the Build gate's save; a miss
-        # (or a prefix fallback to an older sha) only changes speed — Turbo
-        # replays cached task outputs solely when the current inputs hash
-        # to the same task, so this shard always tests what it checked out.
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
       # The E2E stack runs the REAL production entrypoint (node dist/server.js
       # serving the built SPA) plus plain-Node tooling (tsx migrate/seed,
       # Playwright specs importing @exam/contracts) — all of which resolve
       # @exam/* through the production default branch. The shard therefore
       # builds the whole workspace from this checkout; there is no cross-job
       # build artifact to consume.
-      - name: Build workspace outputs
-        run: pnpm build
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
+        with:
+          build: "true"
 
       - name: Verify preinstalled Playwright browser
         # The same fail-closed verifier also runs in the production browser job.
@@ -565,30 +421,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Restore Turbo cache
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace outputs
-        run: pnpm build
+          build: "true"
 
       - name: Verify preinstalled Playwright browser
         run: node scripts/ci/playwright-runtime.mjs verify
@@ -766,30 +602,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Restore Turbo cache
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
-            turbo-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace outputs
-        run: pnpm build
+          build: "true"
 
       - name: Verify preinstalled Playwright browser
         run: node scripts/ci/playwright-runtime.mjs verify
@@ -915,18 +731,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      # This job does not consume the .turbo cache (its build happens inside
+      # the Docker images below), so keep the cache off and the job's original
+      # cache policy unchanged.
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          node-version-file: ".nvmrc"
-          cache: "pnpm"
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          cache: "false"
 
       # Browser preparation is delegated to the same pinned Playwright image
       # as the normal sharded E2E jobs. The host must remain Docker-capable to

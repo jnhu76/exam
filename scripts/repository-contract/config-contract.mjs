@@ -321,12 +321,13 @@ console.log("3b. Checking CI zero-artifact build contract...");
 
   // A job that reads compiled workspace output (an apps/*/dist or
   // packages/*/dist path, or a `node dist/…` entrypoint) must produce it in
-  // its own execution context via the standard Turbo build — with no
-  // artifact to download, a dist-reading job without a build tests nothing
-  // (or stale leftovers), on first runs and partial reruns alike. Bounded
-  // job-block scan; comment lines are excluded because a dist reference in
-  // a comment is not a dependency. This anchors the ACTUAL consumption
-  // seams, not job names or step order.
+  // its own execution context via the standard Turbo build — directly or
+  // through the shared setup action's build input. With no artifact to
+  // download, a dist-reading job without a build tests nothing (or stale
+  // leftovers), on first runs and partial reruns alike. Bounded job-block
+  // scan; comment lines are excluded because a dist reference in a comment
+  // is not a dependency. This anchors the ACTUAL consumption seams, not job
+  // names or step order.
   for (const [jobId, body] of ciJobBodies(ciContent)) {
     const codeLines = body
       .split(/\r?\n/)
@@ -335,10 +336,11 @@ console.log("3b. Checking CI zero-artifact build contract...");
     const readsWorkspaceDist =
       /(?:apps|packages)\/[\w.*-]+\/dist\b/.test(codeLines) ||
       /\bnode\s+dist\//.test(codeLines);
-    if (readsWorkspaceDist && !/(?:pnpm|turbo)\s+build\b/.test(codeLines)) {
+    if (readsWorkspaceDist && !jobRunsBuild(codeLines)) {
       fail(
         `ci.yml job '${jobId}' reads workspace dist output but runs no ` +
-          "build (pnpm/turbo build) in its own execution context — with no " +
+          "build in its own execution context (pnpm/turbo build, or the " +
+          "shared setup-workspace action with build: true) — with no " +
           "artifact to download, dist must be produced by the job itself",
       );
     }
@@ -589,6 +591,19 @@ function ciJobBodies(ciContent) {
     if (jobs.length > 0) jobs[jobs.length - 1][1].push(lines[i]);
   }
   return jobs.map(([id, bodyLines]) => [id, bodyLines.join("\n")]);
+}
+
+/**
+ * A job produces its own dist when it runs the standard build directly or
+ * delegates to the shared setup action with build: "true". The action runs
+ * `pnpm build` inside the calling job's execution context; the contract is
+ * about where the build happens, not which file spells the command.
+ */
+function jobRunsBuild(code) {
+  if (/(?:pnpm|turbo)\s+build\b/.test(code)) return true;
+  return /^\s*uses:\s*\.\/\.github\/actions\/setup-workspace\s*$[\s\S]*?^\s*build:\s*["']?true["']?\s*$/m.test(
+    code,
+  );
 }
 
 /** Recursive walk with dir pruning; calls `file` on every regular file. */
