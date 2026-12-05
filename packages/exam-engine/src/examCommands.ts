@@ -343,6 +343,54 @@ export async function publishExam(
   if (exam.controlFlags.requireQueue) {
     requiredCapabilities.add("admission.queue");
   }
+  // ADR-030 D7/D8 (#645, requireQueue⇒admission.queue paradigm): freezing
+  // `requireRosterAdmission` commits the deployment to roster admission AND
+  // single-device answering for this exam's whole lifecycle — the two are
+  // the roster-exam pair and must be admitted together (the bootstrap
+  // append channel enforces the same pairing at configuration time).
+  if (exam.controlFlags.requireRosterAdmission) {
+    requiredCapabilities.add("admission.roster");
+    requiredCapabilities.add("attempt.single_device");
+    // Q4-d ruling: first-round roster exams are limited to attachment-free
+    // papers, judged on the ACTUAL material being frozen (the rows re-read
+    // inside this transaction). "Enable roster first, then publish" lands
+    // HERE; the reverse order lands in the enable command, which re-checks
+    // the already-frozen snapshot. Ordinary account exams keep the current
+    // attachment rules untouched.
+    const withAttachments = questions.filter(
+      (question) => question.attachments.length > 0,
+    );
+    if (withAttachments.length > 0) {
+      throw new ValidationError(
+        `roster admission requires an attachment-free paper; questions with attachments: ${withAttachments
+          .map((question) => question.id)
+          .join(", ")}`,
+      );
+    }
+  }
+  // ADR-030 D8 (#645): `requireSingleActiveDevice` is the explicit
+  // single-device policy carrier. Freezing it commits the deployment to the
+  // `attempt.single_device` capability for this exam's whole lifecycle, and
+  // Q4-d limits the first round to attachment-free papers — judged on the
+  // ACTUAL material being frozen (the rows re-read inside this transaction),
+  // naming every offending question. Ordinary account exams that leave the
+  // flag false keep the current attachment rules untouched.
+  if (exam.controlFlags.requireSingleActiveDevice) {
+    requiredCapabilities.add("attempt.single_device");
+    const withAttachments = questions.filter(
+      (question) => question.attachments.length > 0,
+    );
+    if (withAttachments.length > 0) {
+      const offendingQuestionIds = withAttachments.map(
+        (question) => question.id,
+      );
+      // Q4-d: the rejection names every offending question on the wire.
+      throw new ValidationError(
+        `single-device answering requires an attachment-free paper; questions with attachments: ${offendingQuestionIds.join(", ")}`,
+        { questions: offendingQuestionIds },
+      );
+    }
+  }
   const unadmitted = SUPPORTED_PRODUCT_CAPABILITIES.filter(
     (capability) =>
       requiredCapabilities.has(capability) && !deployment.allows(capability),

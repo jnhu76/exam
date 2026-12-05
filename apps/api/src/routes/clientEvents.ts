@@ -10,6 +10,7 @@ import {
 } from "@exam/contracts";
 import { createClientEventRepo } from "@exam/db/repository/clientEventRepo";
 import { normalizeClientEventReferences } from "../lib/clientEventReferenceNormalizer.js";
+import { PermissionDeniedError } from "@exam/domain";
 import { getRequestContext } from "./helpers.js";
 
 /** OpenAPI security scheme requiring cookie-based authentication. */
@@ -77,6 +78,15 @@ const clientEventRoutes: FastifyPluginAsync = async (fastify) => {
     },
     async (request): Promise<ClientEventBatchResponse> => {
       const ctx = getRequestContext(request);
+      if ("kind" in ctx && ctx.kind === "candidate_session") {
+        // ADR-030 Q11-c (#645): the roster/credential principal has no
+        // account-anchored reference proof, so the account-only advisory
+        // telemetry entry is NOT open to it. One generic 403; the account
+        // candidate path is unchanged.
+        throw new PermissionDeniedError(
+          "client-events is not available to admission-session principals",
+        );
+      }
       // Re-parse defensively so handler logic gets a typed value regardless
       // of the provider's runtime inference; matches the course/exam route
       // convention. The provider already rejected invalid bodies with 400.

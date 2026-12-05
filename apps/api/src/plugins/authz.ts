@@ -34,6 +34,7 @@ import {
   createCourseResolver,
   createQuestionResolver,
 } from "../authz/resolvers/courseResolver.js";
+import { createCandidateResolver } from "../authz/resolvers/candidateResolver.js";
 import { createIncidentResolver } from "../authz/resolvers/incidentResolver.js";
 import { createProctorAssignmentRepo } from "@exam/db/repository/proctorAssignmentRepo";
 import { createTeacherCourseAssignmentRepo } from "@exam/db/repository/teacherCourseAssignmentRepo";
@@ -69,6 +70,11 @@ const authzScopedPlugin: FastifyPluginAsync = async (fastify) => {
     course: createCourseResolver(fastify.db, fastify.log),
     question: createQuestionResolver(fastify.db, fastify.log),
     incident: createIncidentResolver(fastify.db, fastify.log),
+    // ADR-030 D3 (#645): the candidate profile is the scope resource of the
+    // binding commands (bind/claim/unbind/rebind). Until this registration
+    // the `candidate` ResolverKey was declared but unresolvable, so
+    // Scope.Candidate routes were not executable.
+    candidate: createCandidateResolver(fastify.db, fastify.log),
     // NOTE: the `score` family is NOT a generic ScopeResolver — its resolution
     // carries ownership facts the generic interface cannot express, so the
     // score route uses the dedicated `requireScoreCapability` decorator below

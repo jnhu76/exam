@@ -98,12 +98,14 @@ export type CandidateExamSummary = z.infer<typeof CandidateExamSummarySchema>;
 // ── Candidate ─────────────────────────────────────────────────────
 
 /**
- * Schema for a candidate entity, linking a user account to candidate-specific identity fields.
+ * Schema for a candidate entity, linking an OPTIONAL user account to
+ * candidate-specific identity fields (ADR-030 D2 / Q5-a: a roster-source
+ * profile may exist before any account is bound).
  */
 export const CandidateSchema = z.object({
   id: z.string().uuid(),
   organizationId: z.string().uuid(),
-  userId: z.string().uuid(),
+  userId: z.string().uuid().nullable(),
   fields: z.record(z.unknown()),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

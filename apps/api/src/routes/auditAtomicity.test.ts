@@ -15,6 +15,7 @@ import authRoutes from "./auth.js";
 
 function adminContext(ctx: TestContext) {
   return {
+    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     targetOrganizationId: ctx.org.id,
@@ -139,6 +140,8 @@ async function createExam(ctx: TestContext, status: ExamStatus) {
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

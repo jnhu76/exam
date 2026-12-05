@@ -12,7 +12,11 @@ import type {
   TransactionDatabase,
 } from "@exam/db/types";
 import { createAuditLogWriter } from "@exam/db/repository/auditLogRepo";
-import { assertAuditAction, type AuditActionKey } from "@exam/authz";
+import {
+  assertAuditAction,
+  createCandidateActorId,
+  type AuditActionKey,
+} from "@exam/authz";
 import {
   AUDIT_IP_ADDRESS_MAX_LENGTH,
   AUDIT_METADATA_MAX_BYTES,
@@ -72,6 +76,25 @@ function validatedTarget<Action extends AuditActionKey>(
   return { ...target, metadata };
 }
 
+/**
+ * Single audit-actor projection (ADR-030 D4).
+ *
+ * Every audit row and audit-related log line must derive its actor id here,
+ * never by reading `ctx.actorId` directly:
+ *   - `user`             → the account id (including synthetic system ids);
+ *   - `candidate_session` → `candidate:<candidateId>`; `ctx.actorId` is
+ *                           deliberately empty and must not leak into audit.
+ *
+ * `TenantContext` is accepted for system audit call sites that carry no
+ * principal discriminant; it can only describe an account/system actor.
+ */
+export function resolveAuditActor(ctx: RequestContext | TenantContext): string {
+  if ("kind" in ctx && ctx.kind === "candidate_session") {
+    return createCandidateActorId(ctx.candidateId);
+  }
+  return ctx.actorId;
+}
+
 function requestEvent<Action extends AuditActionKey>(
   request: FastifyRequest,
   ctx: RequestContext,
@@ -94,7 +117,7 @@ function requestEvent<Action extends AuditActionKey>(
   validateMetadataSize(metadata);
   const rawUserAgent = request.headers["user-agent"];
   return {
-    actorId: truncate(ctx.actorId, AUDIT_TARGET_ID_MAX_LENGTH),
+    actorId: truncate(resolveAuditActor(ctx), AUDIT_TARGET_ID_MAX_LENGTH),
     action: checked.action,
     targetType: checked.targetType,
     targetId: checked.targetId,
@@ -134,7 +157,10 @@ function systemEvent<Action extends AuditActionKey>(
   }
   validateMetadataSize(metadata);
   return {
-    actorId: truncate(context.tenant.actorId, AUDIT_TARGET_ID_MAX_LENGTH),
+    actorId: truncate(
+      resolveAuditActor(context.tenant),
+      AUDIT_TARGET_ID_MAX_LENGTH,
+    ),
     action: checked.action,
     targetType: checked.targetType,
     targetId: checked.targetId,
@@ -191,7 +217,7 @@ function logBestEffortFailure(
   logger.error(
     {
       err: error,
-      actorId: ctx.actorId,
+      actorId: resolveAuditActor(ctx),
       action: target.action,
       targetType: target.targetType,
       targetId: truncate(target.targetId, AUDIT_TARGET_ID_MAX_LENGTH),

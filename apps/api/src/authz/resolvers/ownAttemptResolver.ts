@@ -35,10 +35,18 @@ export interface OwnAttemptOwnership {
   candidateId: string | null;
   /**
    * The user id that owns the candidate profile (`candidateProfiles.userId`).
-   * This is the identity compared against `ctx.actorId`. Null when the
-   * candidate profile or its user link is missing.
+   * This is the identity compared against `ctx.actorId` for ACCOUNT
+   * principals. Null when the candidate profile or its user link is missing
+   * (a roster profile is unbound until claimed/bound).
    */
   ownerUserId: string | null;
+  /**
+   * The attempt's exam id — the credential-session principal's scope anchor
+   * (ADR-030 D2/D3: session ownership requires BOTH
+   * `attempt.candidateId === principal.candidateId` and
+   * `attempt.examId === principal.examId`).
+   */
+  examId: string;
 }
 
 /**
@@ -77,6 +85,7 @@ function repoCtx(ctx: ResolverContext): TenantContext {
 interface LoadedOwnAttemptChain {
   resourceId: string;
   resourceOrganizationId: string;
+  examId: string;
   candidateId: string | null;
   ownerUserId: string | null;
   candidateProfileOrganizationId: string | null;
@@ -132,6 +141,9 @@ export async function resolveOwnAttemptScope(
     const loaded: LoadedOwnAttemptChain = {
       resourceId: row.attemptId,
       resourceOrganizationId: row.attemptOrganizationId,
+      // The attempt's own exam FK (NOT NULL); the chain-consistency check
+      // below pins it against the joined exam row (linkedId === examId).
+      examId: row.linkedExamId,
       candidateId: row.candidateId,
       ownerUserId: row.ownerUserId,
       candidateProfileOrganizationId: row.candidateProfileOrganizationId,
@@ -212,6 +224,7 @@ export async function resolveOwnAttemptScope(
       ownership: {
         candidateId: loaded.candidateId,
         ownerUserId: loaded.ownerUserId,
+        examId: loaded.examId,
       },
     };
   } catch (err) {

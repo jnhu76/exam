@@ -51,6 +51,7 @@ describe("candidate profile invariant", () => {
     const userRepo = createUserRepo(ctx.db);
     const user = await userRepo.findById(
       {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -66,6 +67,7 @@ describe("candidate profile invariant", () => {
     const candidateRepo = createCandidateRepo(ctx.db);
     const profile = await candidateRepo.findById(
       {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,

@@ -37,9 +37,9 @@ import { resolveTestScope } from "@exam/db/testScope";
  * (exam_test_s<N>_w<id>) naming shapes both hold.
  *
  * Run-lease interaction (round-5): the children run under the dedicated
- * ./vitest.child.config.ts, which has NO globalSetup — the outer run already
- * holds the cluster-scoped run lease for this whole proof, and the children
- * are its fixtures, not independent invocations. The fixture-only boundary
+ * ./vitest.child.config.ts, which has NO globalSetup — the children are the
+ * outer run's fixtures, not independent invocations, and never acquire the
+ * cluster-scoped run lease (in worker-database mode the outer run holds it). The fixture-only boundary
  * is machine-enforced in that config (load-time SLOT_REUSE_STAGE=A|B +
  * SLOT_REUSE_HANDOFF guard; test.include pinned to the one stage fixture —
  * regressions in child-config.contract.test.ts). There is deliberately no

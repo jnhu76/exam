@@ -18,7 +18,7 @@ import type {
   RequestContext,
 } from "@exam/domain";
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 type AttemptGradingEntrySelect = (typeof attemptGradingEntries)["$inferSelect"];
 
@@ -32,6 +32,13 @@ type AttemptGradingEntrySelect = (typeof attemptGradingEntries)["$inferSelect"];
  * so org-scoping the driving table alone can neither stop a foreign-org
  * attempt row from being projected nor keep the pagination total in sync
  * with rows the list's identity joins drop.
+ *
+ * The User link is OPTIONAL (candidate_profiles.user_id nullable, ADR-030
+ * D2), so the same-org User predicate lives in the LEFT JOIN ON (a NULL
+ * `users.organization_id` would otherwise drop unbound rows). The
+ * null-tolerant arm below keeps an unbound profile visible while still
+ * dropping a BOUND profile whose same-org User does not resolve — the
+ * pre-existing cross-org projection contract.
  */
 function pendingManualQueueEligibility(orgId: string) {
   return [
@@ -41,7 +48,7 @@ function pendingManualQueueEligibility(orgId: string) {
     eq(examAttempts.organizationId, orgId),
     eq(exams.organizationId, orgId),
     eq(candidateProfiles.organizationId, orgId),
-    eq(users.organizationId, orgId),
+    or(isNull(candidateProfiles.userId), isNotNull(users.id)),
   ];
 }
 
@@ -320,7 +327,13 @@ export function createAttemptGradingEntryRepo(db: Database) {
           candidateProfiles,
           eq(examAttempts.candidateId, candidateProfiles.id),
         )
-        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .leftJoin(
+          users,
+          and(
+            eq(candidateProfiles.userId, users.id),
+            eq(users.organizationId, orgId),
+          ),
+        )
         .where(and(...conditions))
         .groupBy(examAttempts.id, exams.id, candidateProfiles.id, users.id)
         .orderBy(examAttempts.submittedAt);
@@ -332,7 +345,7 @@ export function createAttemptGradingEntryRepo(db: Database) {
         attempt: (typeof examAttempts)["$inferSelect"];
         exam: (typeof exams)["$inferSelect"];
         candidateProfile: (typeof candidateProfiles)["$inferSelect"];
-        candidateUser: (typeof users)["$inferSelect"];
+        candidateUser: (typeof users)["$inferSelect"] | null;
         pendingCount: number;
       }>;
     },
@@ -370,13 +383,20 @@ export function createAttemptGradingEntryRepo(db: Database) {
         )
         // Identity joins exist solely so the shared eligibility
         // predicates address the same rows the list projects; the FKs
-        // guarantee these rows exist.
+        // guarantee these rows exist. The User link is the one optional
+        // edge (nullable user_id) and carries its same-org predicate in ON.
         .innerJoin(exams, eq(examAttempts.examId, exams.id))
         .innerJoin(
           candidateProfiles,
           eq(examAttempts.candidateId, candidateProfiles.id),
         )
-        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .leftJoin(
+          users,
+          and(
+            eq(candidateProfiles.userId, users.id),
+            eq(users.organizationId, orgId),
+          ),
+        )
         .where(and(...conditions));
       return Number((rows[0] as { count: number }).count);
     },

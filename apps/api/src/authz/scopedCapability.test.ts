@@ -44,6 +44,7 @@ function makeReq(
 ): FastifyRequest {
   return {
     ctx: {
+      kind: "user" as const,
       actorId: "actor-1",
       organizationId: "org-1",
       role,
@@ -277,6 +278,7 @@ describe("scoped capability preHandler — Proctor assignment gate (J4-I1B)", ()
   function makeRuntimeReq(roles: readonly string[]): FastifyRequest {
     return {
       ctx: {
+        kind: "user" as const,
         actorId: "actor-1",
         organizationId: "org-1",
         role: "Proctor",
@@ -401,6 +403,7 @@ describe("scoped capability preHandler — Teacher assignment gate (issue #286)"
   function makeRuntimeReq(roles: readonly string[]): FastifyRequest {
     return {
       ctx: {
+        kind: "user" as const,
         actorId: "actor-1",
         organizationId: "org-1",
         role: "Teacher",
@@ -577,6 +580,7 @@ describe("scoped capability preHandler — Grader assignment gate (issue #296)",
   function makeRuntimeReq(roles: readonly string[]): FastifyRequest {
     return {
       ctx: {
+        kind: "user" as const,
         actorId: "actor-1",
         organizationId: "org-1",
         role: "Grader",

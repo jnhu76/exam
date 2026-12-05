@@ -34,11 +34,17 @@ export function createGradingQueueRepo(db: Database) {
 
     /**
      * Finds a candidate profile with joined user data, scoped to the tenant.
+     *
+     * The User link is optional (candidate_profiles.user_id nullable,
+     * ADR-030 D2): an unbound profile returns `{ profile, user: null }` and
+     * callers render the established placeholder. A BOUND profile whose
+     * same-org User does not resolve remains `null` (anti-enumeration /
+     * cross-org contract), never a fabricated empty identity.
      */
     async findCandidateWithUser(
       ctx: TenantContext | RequestContext,
       candidateId: string,
-    ): Promise<{ profile: CandidateSelect; user: UserSelect } | null> {
+    ): Promise<{ profile: CandidateSelect; user: UserSelect | null } | null> {
       const orgId = resolveOrganizationId(ctx);
       const rows = await db
         .select({
@@ -46,23 +52,29 @@ export function createGradingQueueRepo(db: Database) {
           user: users,
         })
         .from(candidateProfiles)
-        .innerJoin(users, eq(candidateProfiles.userId, users.id))
-        .where(
+        .leftJoin(
+          users,
           and(
-            eq(candidateProfiles.organizationId, orgId),
-            eq(candidateProfiles.id, candidateId),
+            eq(candidateProfiles.userId, users.id),
             // Same-org predicate on the User join: candidate_profiles.user_id
             // is a global FK, so a caller-org profile can reference another
             // org's User. Without it the join projects the foreign user's
             // name and password hash into the caller's process.
             eq(users.organizationId, orgId),
           ),
+        )
+        .where(
+          and(
+            eq(candidateProfiles.organizationId, orgId),
+            eq(candidateProfiles.id, candidateId),
+          ),
         );
-      return (
-        (rows[0] as
-          | { profile: CandidateSelect; user: UserSelect }
-          | undefined) ?? null
-      );
+      const row = rows[0] as
+        | { profile: CandidateSelect; user: UserSelect | null }
+        | undefined;
+      if (!row) return null;
+      if (row.profile.userId !== null && row.user === null) return null;
+      return row;
     },
   };
 }

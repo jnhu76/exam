@@ -224,3 +224,4 @@ step; it runs no deployment simulation.
 | --- | --- |
 | [`mvp-deployment-runbook.md`](mvp-deployment-runbook.md) | Complete operator runbook: env, install, bootstrap, email, Redis, scanners, health, backup/restore, upgrade |
 | [`upgrade-and-uninstall.md`](upgrade-and-uninstall.md) | Version upgrade, rollback, uninstall |
+| [`r1-rollback-runbook.md`](r1-rollback-runbook.md) | R1 (pre-first-unbound-row) rollback for the candidate-identity read expansion: image pin only, no DB restore, verification queries |

@@ -263,6 +263,13 @@ export async function seedExam(
      */
     requireQueue?: { batchSize: number; batchInterval: number };
     /**
+     * Freezes `requireSingleActiveDevice` into the published exam (ADR-030 D8,
+     * #645). Roster admission independently entails single-device answering;
+     * this option exists so a dual account+roster spec can pin the explicit
+     * per-exam flag at publish time.
+     */
+    requireSingleActiveDevice?: boolean;
+    /**
      * Selects an exam policy profile row (POST /api/exam-profiles). The
      * profile-owned policy fields are OMITTED from the create payload so
      * the profile's copy-on-apply values materialize into the exam
@@ -405,6 +412,7 @@ export async function seedExam(
             disableCopyPaste: false,
             ...(opts.requireQueue ?? {}),
             requireQueue: opts.requireQueue !== undefined,
+            requireSingleActiveDevice: opts.requireSingleActiveDevice ?? false,
           },
         }
       : {
@@ -427,6 +435,7 @@ export async function seedExam(
             disableCopyPaste: false,
             ...(opts.requireQueue ?? {}),
             requireQueue: opts.requireQueue !== undefined,
+            requireSingleActiveDevice: opts.requireSingleActiveDevice ?? false,
             showResultImmediately: true,
           },
           retakePolicy: "unlimited",

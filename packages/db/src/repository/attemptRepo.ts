@@ -17,7 +17,17 @@ import {
 import { resolveOrganizationId } from "./baseRepo.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, eq, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 type AttemptSelect = typeof examAttempts.$inferSelect;
 type CandidateSelect = typeof candidateProfiles.$inferSelect;
@@ -108,6 +118,40 @@ export function createAttemptRepo(db: Database) {
         ),
       );
     return rows as (typeof examAttempts.$inferSelect)[];
+  }
+
+  /**
+   * Shared monotone heartbeat write: `last_activity_at = greatest(old, now)`
+   * iff the row is `in_progress` AND every extra caller predicate holds.
+   * `updated_at` uses the DB clock (storage stamp); the business instant is
+   * the caller's `now`. One implementation for every heartbeat variant so the
+   * monotone/status semantics cannot drift.
+   */
+  async function refreshLastActivityWhere(
+    ctx: TenantContext | RequestContext,
+    attemptId: string,
+    now: Date,
+    ...extra: SQL[]
+  ): Promise<AttemptSelect | null> {
+    const orgId = resolveOrganizationId(ctx);
+    const rows = await db
+      .update(examAttempts)
+      .set({
+        // Raw-SQL parameters bypass Drizzle's column Date mapping, so bind
+        // the instant as an explicit timestamptz text cast.
+        lastActivityAt: sql`greatest(${examAttempts.lastActivityAt}, ${now.toISOString()}::timestamptz)`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(examAttempts.organizationId, orgId),
+          eq(examAttempts.id, attemptId),
+          eq(examAttempts.status, "in_progress"),
+          ...extra,
+        ),
+      )
+      .returning();
+    return (rows[0] as AttemptSelect | undefined) ?? null;
   }
 
   return {
@@ -478,24 +522,62 @@ export function createAttemptRepo(db: Database) {
       attemptId: string,
       now: Date,
     ): Promise<AttemptSelect | null> {
-      const orgId = resolveOrganizationId(ctx);
-      const rows = await db
-        .update(examAttempts)
-        .set({
-          // Raw-SQL parameters bypass Drizzle's column Date mapping, so bind
-          // the instant as an explicit timestamptz text cast.
-          lastActivityAt: sql`greatest(${examAttempts.lastActivityAt}, ${now.toISOString()}::timestamptz)`,
-          updatedAt: sql`now()`,
-        })
-        .where(
-          and(
-            eq(examAttempts.organizationId, orgId),
-            eq(examAttempts.id, attemptId),
-            eq(examAttempts.status, "in_progress"),
-          ),
-        )
-        .returning();
-      return (rows[0] as AttemptSelect | undefined) ?? null;
+      return refreshLastActivityWhere(ctx, attemptId, now);
+    },
+    /**
+     * Heartbeat under the CURRENT answer-lease holder proof (ADR-030 D8).
+     * ONE conditional UPDATE: the generation predicate lives in the SAME
+     * statement as org/id/status, and the active lease row must carry the
+     * presented token digest, the attempt's current generation AND be
+     * unexpired at this operation's `now` — the same liveness definition the
+     * lease guard's holder decision uses (`expiresAt > now`), so an expired
+     * lease cannot keep the activity clock running past its own boundary.
+     * Zero rows means terminal status, a stale/superseded/expired token, or
+     * a generation move — the caller classifies those from an already-passed
+     * ownership premise; it never issues a read-then-write pair to decide
+     * the heartbeat.
+     */
+    async refreshLastActivityIfInProgressAndHolder(
+      ctx: TenantContext | RequestContext,
+      attemptId: string,
+      now: Date,
+      tokenDigest: string,
+    ): Promise<AttemptSelect | null> {
+      return refreshLastActivityWhere(
+        ctx,
+        attemptId,
+        now,
+        sql`EXISTS (
+          SELECT 1 FROM "attempt_leases" l
+          WHERE l."organization_id" = ${examAttempts.organizationId}
+            AND l."attempt_id" = ${examAttempts.id}
+            AND l."revoked_at" IS NULL
+            AND l."superseded_at" IS NULL
+            AND l."token_digest" = ${tokenDigest}
+            AND l."generation" = ${examAttempts.leaseGeneration}
+            AND l."expires_at" > ${now.toISOString()}::timestamptz
+        )`,
+      );
+    },
+    /**
+     * Heartbeat at an explicit generation with no token predicate. Reserved
+     * for the generation-0 same-session bootstrap and the pre-lease
+     * first-request mint path, both of which have ALREADY proven the holder
+     * under the Attempt row lock; the conditional UPDATE still carries the
+     * generation so a concurrent advance cannot be acknowledged as current.
+     */
+    async refreshLastActivityIfInProgressAtGeneration(
+      ctx: TenantContext | RequestContext,
+      attemptId: string,
+      now: Date,
+      generation: number,
+    ): Promise<AttemptSelect | null> {
+      return refreshLastActivityWhere(
+        ctx,
+        attemptId,
+        now,
+        eq(examAttempts.leaseGeneration, generation),
+      );
     },
     /**
      * Finds the most recent active attempt (in_progress or disrupted) for a
@@ -684,6 +766,12 @@ export function createAttemptRepo(db: Database) {
      * users to include candidate name. Unlike listGradedByExam, this returns
      * attempts in ANY status (not just graded). Used by the proctor dashboard
      * status aggregation (P2C-J5).
+     *
+     * The User link is OPTIONAL: candidate_profiles.user_id is nullable
+     * (ADR-030 D2), so an unbound profile projects with
+     * `candidateUser: null` (callers render the established placeholder).
+     * A BOUND profile whose same-org User does not resolve stays dropped —
+     * that is the pre-existing cross-org/corruption contract, not absence.
      */
     async listByExam(ctx: TenantContext | RequestContext, examId: string) {
       const orgId = resolveOptionalOrganizationId(ctx);
@@ -698,18 +786,26 @@ export function createAttemptRepo(db: Database) {
           candidateProfiles,
           eq(examAttempts.candidateId, candidateProfiles.id),
         )
-        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .leftJoin(
+          users,
+          and(
+            eq(candidateProfiles.userId, users.id),
+            eq(users.organizationId, orgId),
+          ),
+        )
         .where(
           and(
             eq(examAttempts.organizationId, orgId),
             eq(examAttempts.examId, examId),
             eq(candidateProfiles.organizationId, orgId),
-            eq(users.organizationId, orgId),
+            // Unbound (user_id NULL) is expected and included; a bound row
+            // whose same-org User did not join remains excluded.
+            or(isNull(candidateProfiles.userId), isNotNull(users.id)),
           ),
         )) as {
         attempt: AttemptSelect;
         candidateProfile: CandidateSelect;
-        candidateUser: UserSelect;
+        candidateUser: UserSelect | null;
       }[];
     },
 
@@ -735,12 +831,14 @@ export function createAttemptRepo(db: Database) {
         eq(examAttempts.examId, examId),
         eq(examAttempts.status, "graded"),
         isNotNull(examAttempts.score),
-        // Same-org predicates on the joined profile/User (same shape as
-        // listByExam): exam_attempts.candidate_id and
-        // candidate_profiles.user_id are global FKs, so a caller-org attempt
-        // could otherwise project a foreign-org candidate identity.
+        // Same-org predicate on the joined profile (same shape as
+        // listByExam): exam_attempts.candidate_id is a global FK, so a
+        // caller-org attempt could otherwise project a foreign-org candidate
+        // identity. The User predicate lives in the LEFT JOIN ON; the
+        // null-tolerant arm keeps unbound profiles visible while still
+        // dropping a bound row whose same-org User does not resolve.
         eq(candidateProfiles.organizationId, orgId),
-        eq(users.organizationId, orgId),
+        or(isNull(candidateProfiles.userId), isNotNull(users.id)),
       );
 
       if (options.passFilter === "passed") {
@@ -752,7 +850,7 @@ export function createAttemptRepo(db: Database) {
       type GradedRow = {
         attempt: AttemptSelect;
         candidateProfile: CandidateSelect;
-        candidateUser: UserSelect;
+        candidateUser: UserSelect | null;
       };
 
       const allResults = (await db
@@ -766,7 +864,13 @@ export function createAttemptRepo(db: Database) {
           candidateProfiles,
           eq(examAttempts.candidateId, candidateProfiles.id),
         )
-        .innerJoin(users, eq(candidateProfiles.userId, users.id))
+        .leftJoin(
+          users,
+          and(
+            eq(candidateProfiles.userId, users.id),
+            eq(users.organizationId, orgId),
+          ),
+        )
         .where(baseWhere)) as GradedRow[];
 
       return sortAndPaginateGraded(allResults, options);
@@ -916,7 +1020,7 @@ function sortAndPaginateGraded(
   allResults: Array<{
     attempt: AttemptSelect;
     candidateProfile: CandidateSelect;
-    candidateUser: UserSelect;
+    candidateUser: UserSelect | null;
   }>,
   options: {
     sortBy?: "score" | "submittedAt" | "candidateName";
@@ -932,7 +1036,13 @@ function sortAndPaginateGraded(
       return ((a.attempt.score ?? 0) - (b.attempt.score ?? 0)) * sortDir;
     }
     if (sortBy === "candidateName") {
-      return a.candidateUser.name.localeCompare(b.candidateUser.name) * sortDir;
+      // Unbound profiles have no account name; the established placeholder
+      // keeps the ordering deterministic and total.
+      return (
+        (a.candidateUser?.name ?? "-").localeCompare(
+          b.candidateUser?.name ?? "-",
+        ) * sortDir
+      );
     }
     const aTime = a.attempt.submittedAt?.getTime() ?? 0;
     const bTime = b.attempt.submittedAt?.getTime() ?? 0;

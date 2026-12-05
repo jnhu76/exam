@@ -938,6 +938,7 @@ export function createRecoveryRepo(db: Database) {
           const candRows = await tx
             .select({
               id: candidateProfiles.id,
+              userId: candidateProfiles.userId,
               displayName: users.name,
             })
             .from(candidateProfiles)
@@ -955,22 +956,20 @@ export function createRecoveryRepo(db: Database) {
               ),
             )
             .orderBy(asc(users.name), asc(candidateProfiles.id));
-          // candidate_profiles.user_id is NOT NULL, so a missing join row
-          // means the same-org User is gone or belongs to another org —
-          // tenant-graph corruption. The candidate identity projection must
-          // NOT disguise that as an empty display name (the UI would read
-          // "user never set a name" while the graph is actually broken).
-          // Validation + projection run in ONE iteration over candRows; after
-          // narrowing displayName to non-null there is no `as string` left.
+          // user_id is nullable (ADR-030 D2): NULL is an EXPECTED unbound
+          // roster profile and projects with the established placeholder. A
+          // BOUND profile whose same-org User is gone/foreign-org is
+          // tenant-graph corruption and still fails closed — the distinction
+          // is whether the profile claims a user at all.
           const resolved = new Set<string>();
           candidateSummaries = candRows.map((c) => {
-            if (c.displayName == null) {
+            if (c.userId !== null && c.displayName == null) {
               throw new AuthzUnavailableError(
                 `RECOVERY_AGG_CANDIDATE_USER_BROKEN: incident ${incident.id} candidate ${c.id}`,
               );
             }
             resolved.add(c.id);
-            return { id: c.id, displayName: c.displayName };
+            return { id: c.id, displayName: c.displayName ?? "-" };
           });
           for (const cid of candidateIds) {
             if (!resolved.has(cid)) {
@@ -1453,13 +1452,15 @@ export function createRecoveryRepo(db: Database) {
           );
         }
 
-        // Candidate identity — same-org CandidateProfile joined to a same-org
-        // User. candidate_profiles.user_id is NOT NULL, so a missing join row
-        // means the same-org User is gone or belongs to another org —
-        // tenant-graph corruption, never an empty display name (fail-closed).
+        // Candidate identity — same-org CandidateProfile joined to an
+        // optional same-org User. A NULL user_id is an expected unbound
+        // roster profile (ADR-030 D2) and projects with the placeholder; a
+        // BOUND profile whose same-org User is gone/foreign-org is
+        // tenant-graph corruption and fails closed.
         const candRows = await tx
           .select({
             id: candidateProfiles.id,
+            userId: candidateProfiles.userId,
             displayName: users.name,
           })
           .from(candidateProfiles)
@@ -1483,7 +1484,7 @@ export function createRecoveryRepo(db: Database) {
             `RECOVERY_OP_CANDIDATE_BROKEN: attempt ${attemptId} candidate ${attempt.candidateId}`,
           );
         }
-        if (candRow.displayName == null) {
+        if (candRow.userId !== null && candRow.displayName == null) {
           throw new AuthzUnavailableError(
             `RECOVERY_OP_CANDIDATE_USER_BROKEN: attempt ${attemptId} candidate ${attempt.candidateId}`,
           );
@@ -1973,7 +1974,7 @@ export function createRecoveryRepo(db: Database) {
           },
           candidateSummary: {
             id: candRow.id,
-            displayName: candRow.displayName,
+            displayName: candRow.displayName ?? "-",
           },
           interruptionEpisodes,
           timeAdjustments,
@@ -2433,6 +2434,7 @@ async function enrichPage(
       ? await db
           .select({
             id: candidateProfiles.id,
+            userId: candidateProfiles.userId,
             displayName: users.name,
           })
           .from(candidateProfiles)
@@ -2454,19 +2456,19 @@ async function enrichPage(
             ),
           )
       : [];
-  // INVARIANT: users.name is NOT NULL and candidate_profiles.user_id is a FK,
-  // so a null displayName here means the profile's same-org User is
-  // unresolvable — the user row is gone or belongs to another org, i.e.
-  // tenant-graph corruption. Fail closed (same contract as the anchor checks
-  // below), never an empty-name stub.
+  // user_id is nullable (ADR-030 D2): NULL is an EXPECTED unbound roster
+  // profile and projects with the established placeholder. A BOUND profile
+  // whose same-org User is unresolvable is tenant-graph corruption and fails
+  // closed (same contract as the anchor checks below), never an empty-name
+  // stub.
   const candidateById = new Map(
     candRows.map((c) => {
-      if (c.displayName === null) {
+      if (c.userId !== null && c.displayName === null) {
         throw new AuthzUnavailableError(
           `RECOVERY_QUEUE_CANDIDATE_BROKEN: candidate ${c.id} user link unresolved`,
         );
       }
-      return [c.id, { displayName: c.displayName }];
+      return [c.id, { displayName: c.displayName ?? "-" }];
     }),
   );
 

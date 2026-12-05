@@ -2,6 +2,7 @@ import type {
   AnswerRecord,
   Attachment,
   AttemptGradingEntry,
+  AttemptLeaseHolderKind,
   AttemptStatus,
   ContentDocumentV1,
   ContentMode,
@@ -169,16 +170,30 @@ export const users = pgTable(
   ],
 );
 
-/** Candidate profiles table — stores candidate-specific field values per user. */
+/**
+ * Candidate profiles table — candidate field values with optional account
+ * binding (ADR-030 D2 / Q5-a).
+ *
+ * `user_id` is nullable: account-less (roster) candidates own a profile row
+ * without a users row. The unique index still enforces one profile per
+ * (organization, bound user); PostgreSQL treats NULLs as distinct, so
+ * multiple unbound profiles coexist and the roster registration key owns
+ * their de-duplication (later slice).
+ *
+ * `source` records provenance. New account writers rely on the 'account'
+ * default; the roster materialization path must pass 'roster' explicitly.
+ */
 export const candidateProfiles = pgTable(
   "candidate_profiles",
   {
     id: id(),
     organizationId: organizationId().references(() => organizations.id),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id),
+    userId: text("user_id").references(() => users.id),
     fields: jsonb("fields").$type<Record<string, unknown>>().notNull(),
+    source: text("source")
+      .$type<"account" | "roster">()
+      .notNull()
+      .default("account"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -186,6 +201,10 @@ export const candidateProfiles = pgTable(
     uniqueIndex("candidate_profiles_org_user_unique").on(
       table.organizationId,
       table.userId,
+    ),
+    check(
+      "candidate_profiles_source_check",
+      sql`${table.source} IN ('account', 'roster')`,
     ),
   ],
 );
@@ -637,6 +656,17 @@ export const examAttempts = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    /**
+     * Answer-lease generation authority (ADR-030 D8, #645). ONE integer per
+     * attempt; 0 means "created before the lease layer" (deploy-time
+     * in-flight attempts are generation 0 by construction). It must live on
+     * the attempt row — not only on `attempt_leases` — because `revoke`
+     * advances the generation WITHOUT creating a lease or handoff, and the
+     * takeover CAS must be a single conditional UPDATE on this row.
+     * `attempt_leases.generation` records the generation a lease row was
+     * minted at; this column remains the authoritative current value.
+     */
+    leaseGeneration: integer("lease_generation").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -684,6 +714,10 @@ export const examAttempts = pgTable(
         OR
         (${table.currentInterruptionId} IS NOT NULL AND ${table.interruptedAt} IS NOT NULL)
       `,
+    ),
+    check(
+      "exam_attempts_lease_generation_check",
+      sql`${table.leaseGeneration} >= 0`,
     ),
     check(
       "exam_attempts_status_pointer_check",
@@ -2179,7 +2213,7 @@ export const attemptCommandReceipts = pgTable(
     ),
     check(
       "attempt_command_receipts_command_type_check",
-      sql`${table.commandType} IN ('force_submit', 'misconduct_mark')`,
+      sql`${table.commandType} IN ('force_submit', 'misconduct_mark', 'lease_takeover')`,
     ),
     check(
       "attempt_command_receipts_outcome_check",
@@ -2211,6 +2245,230 @@ export const attemptCommandReceipts = pgTable(
       columns: [table.organizationId, table.actorId],
       foreignColumns: [users.organizationId, users.id],
       name: "attempt_command_receipts_actor_fk",
+    }),
+  ],
+);
+
+/**
+ * Answer leases (ADR-030 D8, #645) — the post-auth session-holding factor
+ * for single-device answering.
+ *
+ * OWNERSHIP/PROTOCOL:
+ *   - `exam_attempts.lease_generation` is the CURRENT generation authority
+ *     (it survives `revoke` with no active lease); a lease row records the
+ *     generation it was minted at.
+ *   - At most ONE active lease per attempt: the partial unique index on
+ *     (organization_id, attempt_id) WHERE revoked_at IS NULL AND
+ *     superseded_at IS NULL. Replacement supersedes the old row in the same
+ *     transaction — the index is the DB arbiter.
+ *   - `token_digest` is the hex SHA-256 of a 256-bit one-time token; the raw
+ *     token exists only in the holder's HttpOnly + SameSite=Strict cookie (or
+ *     an explicit kiosk header). It is never stored, logged, or returned in a
+ *     response body/URL.
+ *   - The active lease lives as long as the attempt; `expires_at` is a wide
+ *     storage-hygiene bound — never a short TTL that could kick an answering
+ *     candidate out. The short-TTL object is `attempt_lease_handoffs`.
+ *   - Composite (organization_id, attempt_id) FK pins the org anchor.
+ */
+export const attemptLeases = pgTable(
+  "attempt_leases",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    attemptId: text("attempt_id").notNull(),
+    generation: integer("generation").notNull(),
+    holderKind: text("holder_kind").$type<AttemptLeaseHolderKind>().notNull(),
+    holderSessionId: text("holder_session_id").notNull(),
+    tokenDigest: text("token_digest").notNull(),
+    issuedAt: timestamp("issued_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
+    supersededAt: timestamp("superseded_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    // The at-most-one-active-lease invariant (partial unique).
+    uniqueIndex("attempt_leases_org_attempt_active_unique")
+      .on(table.organizationId, table.attemptId)
+      .where(sql`${table.revokedAt} IS NULL AND ${table.supersededAt} IS NULL`),
+    // One lease row per (attempt, generation): a retried mint cannot produce
+    // two rows claiming the same generation.
+    uniqueIndex("attempt_leases_org_attempt_generation_unique").on(
+      table.organizationId,
+      table.attemptId,
+      table.generation,
+    ),
+    // Composite-FK target (claims/handoffs stay org-anchored).
+    uniqueIndex("attempt_leases_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    index("attempt_leases_org_attempt_idx").on(
+      table.organizationId,
+      table.attemptId,
+    ),
+    check(
+      "attempt_leases_token_digest_check",
+      sql`char_length(${table.tokenDigest}) = 64`,
+    ),
+    check("attempt_leases_generation_check", sql`${table.generation} >= 0`),
+    check(
+      "attempt_leases_expiry_check",
+      sql`${table.expiresAt} >= ${table.issuedAt}`,
+    ),
+    check(
+      "attempt_leases_holder_kind_check",
+      sql`${table.holderKind} IN ('account_session', 'admission_session')`,
+    ),
+    check(
+      "attempt_leases_terminal_pair_check",
+      sql`NOT (${table.revokedAt} IS NOT NULL AND ${table.supersededAt} IS NOT NULL)`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.attemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "attempt_leases_org_attempt_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "attempt_leases_org_fk",
+    }),
+  ],
+);
+
+/**
+ * Operator-facing takeover requests (ADR-030 D8 step 1, #645).
+ *
+ * The new device calls takeover-request with its OWN authenticated session;
+ * the server returns a short-lived request id binding (attempt, target
+ * session). The operator console can display/transcribe that id, but the id
+ * is NOT a bearer credential: it cannot redeem a handoff, cannot be used as a
+ * lease, and confers no permission. The takeover command re-validates
+ * capability + ownership independently; the handoff it mints is bound to the
+ * SAME target session and is claimable only by that session.
+ */
+export const attemptLeaseTakeoverRequests = pgTable(
+  "attempt_lease_takeover_requests",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    attemptId: text("attempt_id").notNull(),
+    targetSessionId: text("target_session_id").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("attempt_lease_takeover_requests_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    index("attempt_lease_takeover_requests_org_attempt_idx").on(
+      table.organizationId,
+      table.attemptId,
+      table.createdAt,
+      table.id,
+    ),
+    check(
+      "attempt_lease_takeover_requests_expiry_check",
+      sql`${table.expiresAt} >= ${table.createdAt}`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.attemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "attempt_lease_takeover_requests_org_attempt_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "attempt_lease_takeover_requests_org_fk",
+    }),
+  ],
+);
+
+/**
+ * One-time lease handoffs (ADR-030 D8 step 2/3, #645).
+ *
+ * Created by the staff takeover transaction in the same commit that advances
+ * `exam_attempts.lease_generation`; binds org + attempt + NEW generation +
+ * operationId + the takeover request's target session. Short TTL (default
+ * 300 s, server clock). The new device's claim CAS-consumes it once
+ * (`consumed_at IS NULL AND expires_at > now`); a replay or a different
+ * session is refused without consuming. The handoff is never returned to the
+ * operator and never carries a token — the new lease token is minted at claim.
+ *
+ * `(organization_id, operation_id)` is unique: the same operationId cannot
+ * mint a second handoff; `(organization_id, attempt_id, generation)` is
+ * unique: one handoff per generation (the generation CAS already enforces at
+ * most one advance; this is the DB backstop).
+ */
+export const attemptLeaseHandoffs = pgTable(
+  "attempt_lease_handoffs",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    attemptId: text("attempt_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    generation: integer("generation").notNull(),
+    operationId: uuid("operation_id").notNull(),
+    targetSessionId: text("target_session_id").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("attempt_lease_handoffs_org_operation_unique").on(
+      table.organizationId,
+      table.operationId,
+    ),
+    uniqueIndex("attempt_lease_handoffs_org_attempt_generation_unique").on(
+      table.organizationId,
+      table.attemptId,
+      table.generation,
+    ),
+    index("attempt_lease_handoffs_org_attempt_request_idx").on(
+      table.organizationId,
+      table.attemptId,
+      table.requestId,
+    ),
+    check(
+      "attempt_lease_handoffs_generation_check",
+      sql`${table.generation} >= 0`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.attemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "attempt_lease_handoffs_org_attempt_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.requestId],
+      foreignColumns: [
+        attemptLeaseTakeoverRequests.organizationId,
+        attemptLeaseTakeoverRequests.id,
+      ],
+      name: "attempt_lease_handoffs_request_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "attempt_lease_handoffs_org_fk",
     }),
   ],
 );
@@ -2294,6 +2552,10 @@ export const examAnswerSaveReceipts = pgTable(
  *   waiting   = admitted_at IS NULL (not released by the batch schedule)
  *   admitted  = admitted_at NOT NULL AND consumed_at IS NULL
  *   consumed  = consumed_at NOT NULL (attempt started; consumed_attempt_id set)
+ *   canceled  = terminal session.revoke outcome: the unconsumed membership is
+ *               MOVED to `exam_admission_terminations` (same id, same
+ *               organization/exam/candidate; ADR-030 D3 S2) and is never
+ *               admitted or consumed afterwards.
  *
  * admitted_at is the MATERIALIZED admission fact — written once by the CAS in
  * reconcileAdmission on the candidate's first authoritative interaction after
@@ -2301,10 +2563,15 @@ export const examAnswerSaveReceipts = pgTable(
  * disconnected candidates legitimately keep admitted_at NULL until they poll
  * or start; nothing may interpret it as an SLA/ordering/deadline authority.
  *
- * INVARIANT: at most one ACTIVE membership per (organization, exam,
+ * INVARIANT: at most one NON-CONSUMED membership per (organization, exam,
  * candidate) — the partial unique index carries it at the DB, not in
- * application code. Re-joining after consumption (retake flow) inserts a
- * fresh row.
+ * application code. The predicate is exactly `consumed_at IS NULL`: the
+ * previous release (v0.0.17) infers this arbiter with its own
+ * `ON CONFLICT ... WHERE consumed_at IS NULL`, so the R1 rollback window
+ * requires this index shape (0053; pinned by
+ * migrations/0053-r1-admission-write-compatibility.test.ts). Canceled rows
+ * live in the archive table, so a re-join (retake flow, or re-queuing after a
+ * revoked session) always inserts a fresh row.
  *
  * QUEUE ADMISSION IS NOT TIME AUTHORITY: joined_at is an ordering key and
  * the batch anchor; nothing in this table derives or alters exam/attempt
@@ -2332,8 +2599,10 @@ export const examAdmissions = pgTable(
     updatedAt: updatedAt(),
   },
   (table) => [
-    // Q3: one ACTIVE membership per candidate and exam. Consumed rows are
-    // history and do not block a retake re-join.
+    // One NON-CONSUMED membership per candidate and exam. The predicate is
+    // the v0.0.17-compatible arbiter (see the table doclet): do not add
+    // `canceled_at` here — canceled rows are archived, and a stronger
+    // predicate breaks the previous release's ON CONFLICT inference (42P10).
     uniqueIndex("exam_admissions_org_exam_candidate_active_unique")
       .on(table.organizationId, table.examId, table.candidateId)
       .where(sql`consumed_at IS NULL`),
@@ -2366,6 +2635,388 @@ export const examAdmissions = pgTable(
       columns: [table.organizationId, table.consumedAttemptId],
       foreignColumns: [examAttempts.organizationId, examAttempts.id],
       name: "exam_admissions_org_attempt_fk",
+    }),
+  ],
+);
+
+/**
+ * Terminal admission history (ADR-030 D3 "主动撤销" S2, #645).
+ *
+ * `session.revoke` moves the candidate's unconsumed `exam_admissions` row here
+ * in the SAME transaction (`exam_admission_terminations` keeps the admission
+ * id). A terminated membership is never admitted, never consumed, and never
+ * blocks a later re-join; it is still the row the revoke audit's
+ * `terminatedAdmissionId` points at, and the operator admission listing
+ * unions it back in as `status = canceled`.
+ *
+ * WHY a separate table: the live table's partial unique arbiter must stay
+ * exactly `WHERE consumed_at IS NULL` so the previous release's
+ * `ON CONFLICT` inference keeps working during the R1 rollback window, and a
+ * canceled row would otherwise occupy that one-active-membership slot. The
+ * archive preserves the row (id, queue facts, termination instant) without a
+ * second status column or a second uniqueness domain.
+ */
+export const examAdmissionTerminations = pgTable(
+  "exam_admission_terminations",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    candidateId: text("candidate_id")
+      .notNull()
+      .references(() => candidateProfiles.id),
+    joinedAt: timestamp("joined_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    admittedAt: timestamp("admitted_at", { withTimezone: true, mode: "date" }),
+    canceledAt: timestamp("canceled_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    index("exam_admission_terminations_org_exam_joined_idx").on(
+      table.organizationId,
+      table.examId,
+      table.joinedAt,
+      table.id,
+    ),
+  ],
+);
+
+/**
+ * One exam's roster entry (ADR-030 D3 / D7 step 5, #645).
+ *
+ * `(organization_id, exam_id, registration_key)` UNIQUE is the dedup
+ * authority for unbound profiles (D2): `candidate_profiles_org_user_unique`
+ * cannot dedup `(org, NULL)` rows, so the registration key owns it. The
+ * normalized key is a LOCATOR (admission selector), never a secret or proof.
+ * `snapshot` is the Q10-a frozen enrollment snapshot — the minimal fields
+ * explaining this admission, write-once at registration; no later command
+ * may rewrite it (key correction is the only update path).
+ *
+ * Status lifecycle: registered → claimed (S4-c materialization backfills
+ * `candidate_profileId` in the same transaction) → revoked (terminal). The
+ * CHECKs pin the pairs: revoked ⇔ revokedAt; registered forbids a profile id
+ * (a second materialization path would be the only way to produce one);
+ * claimed requires one.
+ */
+export const examRosterEntries = pgTable(
+  "exam_roster_entries",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    registrationKey: text("registration_key").notNull(),
+    snapshot: jsonb("snapshot").$type<Record<string, unknown>>().notNull(),
+    candidateProfileId: text("candidate_profile_id").references(
+      () => candidateProfiles.id,
+    ),
+    status: text("status")
+      .$type<"registered" | "claimed" | "revoked">()
+      .notNull()
+      .default("registered"),
+    revokedAt: timestamp("revoked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("exam_roster_entries_org_exam_key_unique").on(
+      table.organizationId,
+      table.examId,
+      table.registrationKey,
+    ),
+    index("exam_roster_entries_org_exam_created_idx").on(
+      table.organizationId,
+      table.examId,
+      table.createdAt,
+      table.id,
+    ),
+    check(
+      "exam_roster_entries_status_check",
+      sql`${table.status} IN ('registered', 'claimed', 'revoked')`,
+    ),
+    check(
+      "exam_roster_entries_revoked_pair_check",
+      sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
+    ),
+    check(
+      "exam_roster_entries_registered_no_profile_check",
+      sql`${table.status} <> 'registered' OR ${table.candidateProfileId} IS NULL`,
+    ),
+    check(
+      "exam_roster_entries_claimed_profile_check",
+      sql`${table.status} <> 'claimed' OR ${table.candidateProfileId} IS NOT NULL`,
+    ),
+  ],
+);
+
+/**
+ * Single-exam high-entropy admission credential (ADR-030 D3, Q2-a: SHA-256
+ * digest only — the plaintext token exists solely in its one-time delivery;
+ * never persisted, logged, or audited). Consumption is the single-statement
+ * CAS in `admissionCredentialRepo.consumeByTokenDigest`; revocation blocks
+ * NEW redemption only (C2 dichotomy: it never touches sessions/attempts).
+ *
+ * `(organization_id, operation_id)` UNIQUE makes issue idempotent by command
+ * identity: a retried operation returns the existing credential instead of
+ * minting a second token.
+ */
+export const admissionCredentials = pgTable(
+  "admission_credentials",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    rosterEntryId: text("roster_entry_id")
+      .notNull()
+      .references(() => examRosterEntries.id),
+    tokenDigest: text("token_digest").notNull(),
+    issuedAt: timestamp("issued_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    consumedAt: timestamp("consumed_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    revokedAt: timestamp("revoked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    issuedBy: text("issued_by")
+      .notNull()
+      .references(() => users.id),
+    operationId: text("operation_id").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("admission_credentials_org_operation_unique").on(
+      table.organizationId,
+      table.operationId,
+    ),
+    // Org-anchored composite-FK target (the users/exams/exam_attempts
+    // *_org_id_unique convention): admission_sessions references its
+    // issuing credential through (organization_id, id).
+    uniqueIndex("admission_credentials_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    index("admission_credentials_token_digest_idx").on(table.tokenDigest),
+    index("admission_credentials_org_exam_idx").on(
+      table.organizationId,
+      table.examId,
+      table.rosterEntryId,
+    ),
+    check(
+      "admission_credentials_token_digest_check",
+      sql`char_length(${table.tokenDigest}) = 64`,
+    ),
+    check(
+      "admission_credentials_expiry_check",
+      sql`${table.expiresAt} >= ${table.issuedAt}`,
+    ),
+  ],
+);
+
+/**
+ * Pre-attempt admission session (ADR-030 D3): created in the same
+ * transaction as the credential's CAS consumption at redemption — it is the
+ * ONLY record carrying authorization between "credential redeemed" and
+ * "attempt started" (bound_attempt_id is backfilled atomically by start).
+ *
+ * OWNERSHIP/PROTOCOL: the session token is delivered ONLY as HttpOnly +
+ * SameSite=Strict cookie (redemption route, later slice) — never URL, query,
+ * or body. `expiresAt` covers the exam window plus the late-admission
+ * buffer; natural expiry affects NEW redemption only and never removes an
+ * already-admitted candidate (D3, #645 acceptance 12/15). Revocation is a
+ * separate explicit command (admission.session.revoke).
+ */
+export const admissionSessions = pgTable(
+  "admission_sessions",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    rosterEntryId: text("roster_entry_id")
+      .notNull()
+      .references(() => examRosterEntries.id),
+    candidateProfileId: text("candidate_profile_id")
+      .notNull()
+      .references(() => candidateProfiles.id),
+    tokenDigest: text("token_digest").notNull(),
+    issuedAt: timestamp("issued_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    revokedAt: timestamp("revoked_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    boundAttemptId: text("bound_attempt_id"),
+    createdByCredentialId: text("created_by_credential_id").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    index("admission_sessions_token_digest_idx").on(table.tokenDigest),
+    // Composite-FK target for recovery requests (previous/new session ids
+    // pinned to the same organization).
+    uniqueIndex("admission_sessions_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    index("admission_sessions_org_exam_idx").on(
+      table.organizationId,
+      table.examId,
+      table.issuedAt,
+      table.id,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.createdByCredentialId],
+      foreignColumns: [
+        admissionCredentials.organizationId,
+        admissionCredentials.id,
+      ],
+      name: "admission_sessions_credential_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.boundAttemptId],
+      foreignColumns: [examAttempts.organizationId, examAttempts.id],
+      name: "admission_sessions_org_attempt_fk",
+    }),
+    check(
+      "admission_sessions_token_digest_check",
+      sql`char_length(${table.tokenDigest}) = 64`,
+    ),
+    check(
+      "admission_sessions_expiry_check",
+      sql`${table.expiresAt} >= ${table.issuedAt}`,
+    ),
+  ],
+);
+
+/**
+ * Admission-session recovery requests (ADR-030 D3 reissue delivery, #645).
+ *
+ * The new device submits the exam + roster registration selector
+ * (unauthenticated); the server stores a short-lived request bound to the
+ * device's HttpOnly `recovery-device` cookie digest and returns a NON-bearer
+ * request id for the operator. Staff approval (`admission.session.reissue`)
+ * revokes the previous session and marks the request approved; the new device
+ * then claims it with the recovery cookie, creating the NEW admission session
+ * (and receiving its token by cookie only).
+ *
+ * INVARIANTS:
+ *   - `device_token_digest` is SHA-256 of a 256-bit token; the raw value lives
+ *     only in the recovery-device cookie. No token/digest is ever returned to
+ *     the operator console.
+ *   - `approved_at`/`approved_by` are paired; `consumed_at` implies approval
+ *     and `new_session_id`; `new_session_id` implies consumption.
+ *   - `previous_session_id` / `new_session_id` composite-FK to the SAME
+ *     organization's admission sessions.
+ *   - The request row is a delivery carrier only; all authorization remains
+ *     in the admission session + answer lease.
+ */
+export const admissionSessionRecoveryRequests = pgTable(
+  "admission_session_recovery_requests",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: organizationId(),
+    examId: text("exam_id")
+      .notNull()
+      .references(() => exams.id),
+    rosterEntryId: text("roster_entry_id")
+      .notNull()
+      .references(() => examRosterEntries.id),
+    candidateProfileId: text("candidate_profile_id")
+      .notNull()
+      .references(() => candidateProfiles.id),
+    previousSessionId: text("previous_session_id").notNull(),
+    deviceTokenDigest: text("device_token_digest").notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true, mode: "date" }),
+    approvedBy: text("approved_by"),
+    consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
+    newSessionId: text("new_session_id"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    index("admission_session_recovery_org_exam_idx").on(
+      table.organizationId,
+      table.examId,
+      table.createdAt,
+      table.id,
+    ),
+    check(
+      "admission_session_recovery_device_digest_check",
+      sql`char_length(${table.deviceTokenDigest}) = 64`,
+    ),
+    check(
+      "admission_session_recovery_expiry_check",
+      sql`${table.expiresAt} >= ${table.createdAt}`,
+    ),
+    check(
+      "admission_session_recovery_approval_pair_check",
+      sql`(${table.approvedAt} IS NULL) = (${table.approvedBy} IS NULL)`,
+    ),
+    check(
+      "admission_session_recovery_consumed_check",
+      sql`${table.consumedAt} IS NULL OR (${table.approvedAt} IS NOT NULL AND ${table.newSessionId} IS NOT NULL)`,
+    ),
+    check(
+      "admission_session_recovery_new_session_check",
+      sql`${table.newSessionId} IS NULL OR ${table.consumedAt} IS NOT NULL`,
+    ),
+    foreignKey({
+      columns: [table.organizationId, table.previousSessionId],
+      foreignColumns: [admissionSessions.organizationId, admissionSessions.id],
+      name: "admission_session_recovery_previous_session_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.newSessionId],
+      foreignColumns: [admissionSessions.organizationId, admissionSessions.id],
+      name: "admission_session_recovery_new_session_fk",
+    }),
+    // Plain users(id) FK (NOT the composite users_org_id_unique index): the
+    // approver is an operator fact already anchored by this row's org and the
+    // exam-scoped route/audit, while 0028's guarded rollback must stay able to
+    // drop its own users_org_id_unique index without a newer FK dependency.
+    foreignKey({
+      columns: [table.approvedBy],
+      foreignColumns: [users.id],
+      name: "admission_session_recovery_approved_by_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizations.id],
+      name: "admission_session_recovery_org_fk",
     }),
   ],
 );
@@ -2509,8 +3160,16 @@ export const schema = {
   teacherCourseAssignments,
   graderExamAssignments,
   attemptCommandReceipts,
+  attemptLeases,
+  attemptLeaseTakeoverRequests,
+  attemptLeaseHandoffs,
   examAnswerSaveReceipts,
   examAdmissions,
+  examAdmissionTerminations,
+  examRosterEntries,
+  admissionCredentials,
+  admissionSessions,
+  admissionSessionRecoveryRequests,
   staffInvitations,
   passwordResetTokens,
 };

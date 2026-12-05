@@ -70,6 +70,7 @@ describe("exam PATCH policy-field presence semantics (#1040)", () => {
 
   function adminCtx() {
     return {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -144,6 +145,8 @@ describe("exam PATCH policy-field presence semantics (#1040)", () => {
     detectTabSwitch: false,
     disableCopyPaste: false,
     requireQueue: true,
+    requireRosterAdmission: false,
+    requireSingleActiveDevice: false,
     batchSize: 5,
     batchInterval: 7,
     restrictIp: false,
@@ -157,6 +160,8 @@ describe("exam PATCH policy-field presence semantics (#1040)", () => {
     "detectTabSwitch",
     "disableCopyPaste",
     "requireQueue",
+    "requireRosterAdmission",
+    "requireSingleActiveDevice",
     "batchSize",
     "batchInterval",
     "restrictIp",

@@ -15,8 +15,9 @@ import {
  * Dedicated config for the bootstrap-lifetime CHILD vitest run (spawned by
  * bootstrap-lifetime.test.ts). Mirrors ../slotReuse/vitest.child.config.ts:
  *
- * - NO globalSetup: the OUTER run already holds the cluster-scoped run lease;
- *   the child is that run's fixture, not an independent invocation.
+ * - NO globalSetup: the child is the parent's fixture, not an independent
+ *   invocation, and never acquires the run lease (in worker-database mode the
+ *   OUTER run holds it).
  * - Load-time guard: throws unless BOOTSTRAP_LIFETIME_HANDOFF is non-empty
  *   AND TEST_WORKER_ID is set (only the parent orchestrator sets both), so
  *   this config can never run ordinary API tests.

@@ -94,6 +94,7 @@ describe("attempt routes", () => {
 
     function makeAdminCtx(t: IsolatedTimeGrantOrg) {
       return {
+        kind: "user" as const,
         actorId: t.adminUserId,
         organizationId: t.orgId,
         role: "Admin" as const,

@@ -86,6 +86,7 @@ describe("score routes", () => {
 
   function adminRequestContext() {
     return {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -219,6 +220,7 @@ describe("score routes", () => {
     );
     expect(response.body).not.toContain('"standardAnswer"');
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.candidate.id,
       organizationId: ctx.org.id,
       role: "Candidate" as const,
@@ -508,6 +510,7 @@ describe("J8: score list routes", () => {
 
   function adminRequestContext() {
     return {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -1006,6 +1009,7 @@ describe("candidate result / answer visibility boundaries", () => {
     // state instead (hidden-response fixtures, #698).
     if (opts.includeTextResponse && opts.finalizeGrading !== false) {
       const requestContext = {
+        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -1352,6 +1356,7 @@ describe("candidate result / answer visibility boundaries", () => {
       finalizeGrading: false,
     });
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.candidate.id,
       organizationId: ctx.org.id,
       role: "Candidate" as const,
@@ -1645,6 +1650,7 @@ describe("admin frozen result view", () => {
     // Mark terminal (fully_graded, 10 + 15 = 25). Grading command is P1's
     // proven domain; the Admin visibility LOGIC is under test here.
     const adminCtx = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,

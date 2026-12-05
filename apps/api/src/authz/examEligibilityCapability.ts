@@ -123,12 +123,27 @@ export function buildExamEligibilityCapabilityPreHandler(
         .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
     }
 
+    // ADR-030 D3 (#645): a credential-session principal anchors its
+    // eligibility on the session's OWN candidate profile (it has no account,
+    // so the users.id join of the ordinary path cannot resolve it). The
+    // session's exam scope is additionally pinned: a session for exam A
+    // never reaches exam B's surface, whatever the profile's enrollments.
+    const isCandidateSession =
+      "kind" in ctx && ctx.kind === "candidate_session" ? ctx : null;
+    if (isCandidateSession && isCandidateSession.examId !== examId) {
+      return sendEligibilityDenied(request, reply, denialMode);
+    }
+
     const resolverCtx: ResolverContext = {
       actorId: ctx.actorId,
       organizationId: ctx.organizationId,
     };
     const resolution: ExamEligibilityResolution =
-      await resolveExamEligibilityScope(db, logger, resolverCtx, examId);
+      await resolveExamEligibilityScope(db, logger, resolverCtx, examId, {
+        ...(isCandidateSession
+          ? { candidateProfileId: isCandidateSession.candidateId }
+          : {}),
+      });
 
     if (isExamEligibilityDenied(resolution)) {
       // ADR §3.9 deny mapping.
@@ -171,13 +186,25 @@ export function buildExamEligibilityCapabilityPreHandler(
       return sendEligibilityDenied(request, reply, denialMode);
     }
 
-    if (ownerUserId !== ctx.actorId) {
+    if (isCandidateSession) {
+      // Credential-session ownership: the resolved profile must BE the
+      // session's own candidate profile (anchored by id above) — the live
+      // user binding is irrelevant for the credential subject.
+      if (candidateProfileId !== isCandidateSession.candidateId) {
+        return sendEligibilityDenied(request, reply, denialMode);
+      }
+    } else if (ownerUserId !== ctx.actorId) {
       return sendEligibilityDenied(request, reply, denialMode);
     }
 
-    if (enrollmentId === null) {
+    if (enrollmentId === null && !isCandidateSession) {
       return sendEligibilityDenied(request, reply, denialMode);
     }
+    // ADR-030 D3 (#645): the credential subject's eligibility fact is the
+    // admission session itself (org-anchored, exam-scoped, verified above) —
+    // an enrollment row is an ACCOUNT-path eligibility fact. The roster
+    // candidate converges an enrollment row when they JOIN the queue; the
+    // session is what authorizes that join.
 
     // Capability granted + exam resolved under the org anchor + candidate
     // profile + enrollment verified. The handler applies its own exam

@@ -338,15 +338,25 @@ export async function verifyDemoSeed(
       `Enrollment ${enrollment.id} references missing candidateProfile for candidateId='${enrollment.candidateId}'`,
     );
     if (profile) {
-      const userRows = await db
-        .select()
-        .from(schema.users)
-        .where(eq(schema.users.id, profile.userId));
-      const user = userRows[0];
-      assert(
-        user?.role === "Candidate",
-        `Enrollment ${enrollment.id} belongs to non-Candidate user '${user?.username}' (role: ${user?.role})`,
-      );
+      // Demo seed profiles are account-backed by construction (the seed
+      // creates the users row first). An unbound profile here is a broken
+      // seed, not an acceptable roster fixture.
+      if (profile.userId === null) {
+        assert(
+          false,
+          `Enrollment ${enrollment.id} references an unbound candidateProfile (candidateId='${enrollment.candidateId}'); demo seed requires account-backed profiles`,
+        );
+      } else {
+        const userRows = await db
+          .select()
+          .from(schema.users)
+          .where(eq(schema.users.id, profile.userId));
+        const user = userRows[0];
+        assert(
+          user?.role === "Candidate",
+          `Enrollment ${enrollment.id} belongs to non-Candidate user '${user?.username}' (role: ${user?.role})`,
+        );
+      }
     }
   }
 

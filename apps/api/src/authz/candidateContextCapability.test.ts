@@ -26,6 +26,7 @@ function makeReq(role: string, hasCtx = true): FastifyRequest {
     ...(hasCtx
       ? {
           ctx: {
+            kind: "user" as const,
             actorId: "actor-1",
             organizationId: "org-1",
             role,

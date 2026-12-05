@@ -28,6 +28,7 @@ import {
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { signJWT, verifyJWT } from "@exam/auth/session";
 import { createUserRepo } from "@exam/db/repository/userRepo";
+import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createUserRoleAssignmentRepo } from "@exam/db/repository/userRoleAssignmentRepo";
 import { createOrganizationRepo } from "@exam/db/repository/organizationRepo";
 import { createStaffInvitationRepo } from "@exam/db/repository/staffInvitationRepo";
@@ -202,6 +203,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           "Login denied",
         );
         const failureCtx: RequestContext = {
+          kind: "user" as const,
           actorId: user?.id ?? "anonymous",
           organizationId: org.id,
           targetOrganizationId: org.id,
@@ -229,6 +231,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       const authority = await loadAssignmentAuthority(
         fastify.db,
         {
+          kind: "user" as const,
           actorId: user.id,
           organizationId: user.organizationId,
           role: user.role as Role,
@@ -242,6 +245,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           // Record the login failure for audit. The response stays generic so
           // it does not leak the no-assignment reason to the client.
           const noAssignmentCtx: RequestContext = {
+            kind: "user" as const,
             actorId: user.id,
             organizationId: user.organizationId,
             targetOrganizationId: user.organizationId,
@@ -280,6 +284,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           // otherwise grant the full Admin capability set to a Maintainer
           // account). The response stays generic so it does not leak the reason.
           const excludedCtx: RequestContext = {
+            kind: "user" as const,
             actorId: user.id,
             organizationId: user.organizationId,
             targetOrganizationId: user.organizationId,
@@ -343,6 +348,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       // primaryRole, not users.role.
       if (!ASSIGNABLE_LOGIN_ROLES.has(primaryRole)) {
         const blockedCtx: RequestContext = {
+          kind: "user" as const,
           actorId: user.id,
           organizationId: user.organizationId,
           targetOrganizationId: user.organizationId,
@@ -392,6 +398,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       );
 
       const successCtx: RequestContext = {
+        kind: "user" as const,
         actorId: user.id,
         organizationId: user.organizationId,
         targetOrganizationId: user.organizationId,
@@ -494,6 +501,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       }
       if (payload) {
         const ctx: RequestContext = {
+          kind: "user" as const,
           actorId: payload.actorId,
           organizationId: payload.organizationId,
           targetOrganizationId: payload.organizationId,
@@ -567,8 +575,34 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
      * MeResponseSchema; 404 if the user no longer exists.
      */
     async (request, reply) => {
-      const userRepo = createUserRepo(fastify.db);
       const ctx = getRequestContext(request);
+      // ADR-030 D3 (#645): a credential-session principal is a first-class
+      // request subject (no users row). Its /auth/me projection is the
+      // session identity: the materialized candidate profile id, a stable
+      // roster label (the frozen snapshot's name when present), the fixed
+      // Candidate role and the ADR-fixed capability subset resolved at
+      // authenticate time. The SPA's session-restore probe consumes this.
+      if ("kind" in ctx && ctx.kind === "candidate_session") {
+        const rosterEntry = await createExamRosterRepo(
+          fastify.db,
+        ).findByCandidateProfileId(ctx, ctx.candidateId);
+        const snapshotName = rosterEntry?.snapshot?.name;
+        const displayName =
+          typeof snapshotName === "string" && snapshotName.trim() !== ""
+            ? snapshotName
+            : "名册考生";
+        return reply.code(200).send(
+          MeResponseSchema.parse({
+            id: ctx.candidateId,
+            username: `roster-${ctx.candidateId.slice(0, 8)}`,
+            name: displayName,
+            role: "Candidate",
+            organizationId: ctx.organizationId,
+            capabilities: ctx.capabilities,
+          }),
+        );
+      }
+      const userRepo = createUserRepo(fastify.db);
       const user = await userRepo.findByOrganizationAndId(ctx, ctx.actorId);
 
       if (!user) {
@@ -811,6 +845,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           .send(buildErrorResponse(request.id, "INVITATION_INVALID"));
       }
       const anonCtx = {
+        kind: "user" as const,
         organizationId: org.id,
         actorId: "anonymous",
         role: "Candidate" as Role,
@@ -917,6 +952,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       const org = await resolveDefaultOrgForIdentity();
       if (!org) return uniform();
       const anonCtx = {
+        kind: "user" as const,
         organizationId: org.id,
         actorId: "anonymous",
         role: "Candidate" as Role,
@@ -1054,6 +1090,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           .send(buildErrorResponse(request.id, "PASSWORD_RESET_INVALID"));
       }
       const anonCtx = {
+        kind: "user" as const,
         organizationId: org.id,
         actorId: "anonymous",
         role: "Candidate" as Role,
@@ -1094,6 +1131,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             );
           if (!consumed) return null;
           const tokenCtx = {
+            kind: "user" as const,
             organizationId: consumed.organizationId,
             actorId: consumed.userId,
             role: "Candidate" as Role,

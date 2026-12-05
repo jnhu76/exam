@@ -15,6 +15,12 @@ const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
 // the minimal preset) fails loud at discovery ("no tests found") instead of
 // running it against the wrong deployment.
 const minimalPreset = process.env.PRODUCT_PRESET === "minimal";
+// Roster pilot lane (W5-b): the lane runs with the static append pair enabled
+// and names the pilot specs explicitly. The guard reporter fails the run if
+// any expected pilot test is SKIPPED — a pilot lane that silently skips is a
+// false green, so the default lane is the only place skipping is allowed
+// (and only after the public-config probe verifies the capabilities are off).
+const pilotLane = process.env.E2E_PILOT_LANE === "1";
 // Matches the Minimal-deployment spec family regardless of the path shape
 // Playwright hands to matchers (absolute or testDir-relative).
 const MINIMAL_SPEC_FILE = /(^|[\\/])minimal-[^\\/]+\.spec\.tsx?$/;
@@ -44,8 +50,9 @@ export default defineConfig({
   fullyParallel: false,
   workers,
   retries: 0,
-  reporter:
-    shardTotal > 1
+  reporter: pilotLane
+    ? [["list"], ["./lib/pilotLaneGuardReporter.ts"]]
+    : shardTotal > 1
       ? [
           [
             "blob",

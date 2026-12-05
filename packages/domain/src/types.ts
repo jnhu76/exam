@@ -1,5 +1,4 @@
 import type {
-  Role,
   Permission,
   QuestionType,
   AttemptStatus,
@@ -30,6 +29,7 @@ import type {
   GraderExamAssignmentStatus,
   GraderExamAssignmentOutcome,
 } from "./enums.js";
+import { Role } from "./enums.js";
 import type {
   ContentDocumentV1,
   ContentMode,
@@ -259,6 +259,32 @@ export interface ControlFlags {
   detectTabSwitch: boolean;
   disableCopyPaste: boolean;
   requireQueue: boolean;
+  /**
+   * Roster admission for THIS exam (ADR-030 D3/D7, #645 gap-3 carrier
+   * decision): the exam accepts roster entries as its admission mechanism
+   * and requires single-device answering — the deployment ceiling gates
+   * BOTH capabilities (the roster pair must be appended together), and the
+   * publish/enable validations reject a frozen question snapshot carrying
+   * any question-level attachments (Q4-d: roster exams are limited to
+   * attachment-free papers; ordinary account exams keep the current
+   * attachment rules). Draft-editable; frozen with controlFlags at publish.
+   */
+  requireRosterAdmission: boolean;
+  /**
+   * Single-device answering for THIS exam (ADR-030 D8, #645). The explicit
+   * carrier of the answer-lease policy: when true, the exam's attempts are
+   * bound to one held lease per generation and device changes require the
+   * authorized takeover protocol. Draft-editable; frozen with controlFlags
+   * at publish. `requireRosterAdmission` independently entails the same
+   * constraint (roster admission is a single-device admission mechanism) —
+   * `requiresSingleDeviceAnswering` in @exam/exam-engine is the ONE derived
+   * predicate both flags feed, never a second policy source.
+   *
+   * Publish rejects this flag on a paper with question-level attachments
+   * (Q4-d) and requires the deployment ceiling to admit
+   * `attempt.single_device`.
+   */
+  requireSingleActiveDevice: boolean;
   batchSize: number;
   batchInterval: number;
   restrictIp: boolean;
@@ -683,17 +709,90 @@ export interface AuditLog {
 // ── Request Context (§3.1) ───────────────────────────────────────
 
 /**
- * Authenticated request context carrying the actor's identity,
- * organization, role, and permissions. Passed to all repository and
- * command functions as the first argument (`ctx`).
+ * Authenticated request principal discriminant (ADR-030 D3).
+ *
+ * `user` is every account-backed actor (staff, and account-bound candidates),
+ * including the synthetic System actor used by background scanners.
+ * `candidate_session` is the org-anchored, exam-scoped credential session
+ * introduced by ADR-030. It is NOT a `users` row and MUST NOT forge
+ * `actorId`: the raw candidate id lives only in `candidateId`.
  */
-export interface RequestContext {
-  actorId: string;
+export type RequestPrincipalKind = "user" | "candidate_session";
+
+/** Fields shared by every authenticated request principal. */
+export interface RequestContextBase {
   organizationId: string;
   role: Role;
   permissions: Permission[];
   sessionId: string;
   targetOrganizationId?: string;
+}
+
+/** Account-backed principal — the only principal kind production issues today. */
+export interface UserRequestContext extends RequestContextBase {
+  kind: "user";
+  /** The `users.id` of the authenticated account, or the synthetic system id. */
+  actorId: string;
+}
+
+/**
+ * Credential-session principal (ADR-030 D3; not issued until the roster
+ * admission slice). `actorId` stays the empty string — the candidate identity
+ * is never disguised as a user id; audit projection resolves
+ * `candidate:<candidateId>` from {@link candidateId}.
+ */
+export interface CandidateSessionRequestContext extends RequestContextBase {
+  kind: "candidate_session";
+  actorId: "";
+  candidateId: string;
+  examId: string;
+}
+
+/**
+ * Authenticated request context carrying the actor's identity, organization,
+ * role, and permissions. Passed to all repository and command functions as
+ * the first argument (`ctx`).
+ */
+export type RequestContext =
+  | UserRequestContext
+  | CandidateSessionRequestContext;
+
+/**
+ * Builds a credential-session request context (ADR-030 D3).
+ *
+ * Not reachable in production until the roster admission slice issues
+ * sessions; this constructor exists so the principal shape is explicit and
+ * testable rather than an ad-hoc object literal. `actorId` is deliberately
+ * empty: callers that need an audit actor must go through the audit writer's
+ * `resolveAuditActor`, which projects `candidate:<candidateId>`.
+ */
+export function createCandidateSessionRequestContext(input: {
+  organizationId: string;
+  candidateId: string;
+  examId: string;
+  sessionId: string;
+}): CandidateSessionRequestContext {
+  if (
+    !input.organizationId ||
+    !input.candidateId ||
+    !input.examId ||
+    !input.sessionId
+  ) {
+    throw new Error(
+      "Candidate session context requires organizationId, candidateId, examId and sessionId",
+    );
+  }
+  return {
+    kind: "candidate_session",
+    actorId: "",
+    organizationId: input.organizationId,
+    role: Role.Candidate,
+    permissions: [],
+    sessionId: input.sessionId,
+    targetOrganizationId: input.organizationId,
+    candidateId: input.candidateId,
+    examId: input.examId,
+  };
 }
 
 /** Lightweight context for public branding endpoints that do not require authentication. */
@@ -891,7 +990,10 @@ export interface GraderExamAssignmentResult {
  * domain-level canonical literal union; the contract layer mirrors it as
  * `AttemptCommandTypeSchema` (single source of truth is this union).
  */
-export type AttemptCommandType = "force_submit" | "misconduct_mark";
+export type AttemptCommandType =
+  | "force_submit"
+  | "misconduct_mark"
+  | "lease_takeover";
 
 /**
  * Canonical `force_submit` request payload stored in a receipt's
@@ -913,10 +1015,31 @@ export interface MisconductMarkRequestPayload {
   notes: string;
 }
 
+/** Takeover mode: `handoff` mints a one-time handoff; `revoke` only revokes. */
+export type AttemptLeaseTakeoverMode = "handoff" | "revoke";
+
+/**
+ * Canonical `lease_takeover` request payload stored in a receipt's
+ * `request_payload` jsonb (ADR-030 D8). It is the command identity for
+ * operationId replay/conflict: the same operationId with a different mode,
+ * request id, expected generation, or operator basis is a conflict, not a
+ * replay. `requestId` is the operator-facing NON-bearer identifier; no token
+ * or digest is ever part of this payload.
+ */
+export interface LeaseTakeoverRequestPayload {
+  commandType: "lease_takeover";
+  attemptId: string;
+  mode: AttemptLeaseTakeoverMode;
+  expectedGeneration: number;
+  requestId: string | null;
+  basis: string;
+}
+
 /** Union of the canonical per-command request payloads. */
 export type AttemptCommandRequestPayload =
   | ForceSubmitRequestPayload
-  | MisconductMarkRequestPayload;
+  | MisconductMarkRequestPayload
+  | LeaseTakeoverRequestPayload;
 
 /**
  * Canonical `force_submit` result payload stored in a receipt's
@@ -964,10 +1087,31 @@ export interface MisconductMarkResultPayload {
   appliedAt: string;
 }
 
+/**
+ * Canonical `lease_takeover` result payload stored in a receipt's
+ * `result_payload` jsonb (ADR-030 D8). The immutable committed fact:
+ * generations observed/advanced, the handoff identity (null for `revoke`),
+ * and the terminal/conflict disposition. No token or digest is ever stored
+ * here.
+ */
+export interface LeaseTakeoverResultPayload {
+  commandType: "lease_takeover";
+  attemptId: string;
+  mode: AttemptLeaseTakeoverMode;
+  previousGeneration: number;
+  generation: number;
+  handoffId: string | null;
+  handoffExpiresAt: string | null;
+  terminal: boolean;
+  conflict: "generation_mismatch" | null;
+  appliedAt: string;
+}
+
 /** Union of the canonical per-command result payloads. */
 export type AttemptCommandResultPayload =
   | ForceSubmitResultPayload
-  | MisconductMarkResultPayload;
+  | MisconductMarkResultPayload
+  | LeaseTakeoverResultPayload;
 
 /**
  * Per-command canonical INPUT shapes. `canonicalizeAttemptCommandRequest`
@@ -979,6 +1123,13 @@ export type AttemptCommandResultPayload =
 export interface AttemptCommandInputByType {
   force_submit: { reason: string };
   misconduct_mark: { severity: "warning" | "serious"; notes: string };
+  lease_takeover: {
+    attemptId: string;
+    mode: AttemptLeaseTakeoverMode;
+    expectedGeneration: number;
+    requestId: string | null;
+    basis: string;
+  };
 }
 
 /**
@@ -989,4 +1140,5 @@ export interface AttemptCommandInputByType {
 export interface AttemptCommandPayloadByType {
   force_submit: ForceSubmitRequestPayload;
   misconduct_mark: MisconductMarkRequestPayload;
+  lease_takeover: LeaseTakeoverRequestPayload;
 }

@@ -48,7 +48,10 @@ import type {
   InterruptionEventRepository,
   TimeAdjustmentRepository,
 } from "./interruptionRepositories.js";
-import type { SubmitInterruptionResolution } from "./restoreInterruption.js";
+import type {
+  RestoreHolderGeneration,
+  SubmitInterruptionResolution,
+} from "./restoreInterruption.js";
 import {
   resolveActiveInterruptionOnTerminalization,
   restoreInterruptedAttempt,
@@ -233,6 +236,21 @@ export interface StartAttemptOptions {
    * resume/restore never re-randomizes.
    */
   rng?: RandomSource;
+  /**
+   * Answer-lease holder guard (ADR-030 D8, #645). When the exam requires
+   * single-device answering, the route supplies this so the `in_progress`
+   * resume and `disrupted` restore branches validate the CURRENT holder inside
+   * the A lock, before returning the paper/answers or performing the restore.
+   * For a pre-lease in-flight attempt (generation 0, no active lease) the guard
+   * mints the first lease for the current session. Throws `LeaseRevokedError`
+   * for a non-holder. An exam that does not require single-device answering
+   * resolves `undefined`: no generation guard is handed to the restore.
+   */
+  lease?: {
+    assertHolder(
+      attemptId: string,
+    ): Promise<RestoreHolderGeneration | undefined>;
+  };
 }
 
 /** Required interruption/grading dependencies for the restore path. */
@@ -319,12 +337,20 @@ export async function startOrRestoreAttempt(
 
   if (lockResult.activeAttempt) {
     if (lockResult.activeAttempt.status === "in_progress") {
+      // D8: resume returns the full paper + confirmed answers, so the holder
+      // proof is checked under the A lock before any response construction.
+      await options.lease?.assertHolder(lockResult.activeAttempt.id);
       return { attempt: lockResult.activeAttempt, isNew: false };
     }
     if (
       lockResult.activeAttempt.status === "disrupted" &&
       lockResult.capability
     ) {
+      // D8: check/mint under the A lock BEFORE the restore mutates state; the
+      // generation result is the restore command's explicit expected value.
+      const holder = await options.lease?.assertHolder(
+        lockResult.activeAttempt.id,
+      );
       const result = await restoreInterruptedAttempt(
         examRepo,
         attemptRepo,
@@ -335,6 +361,15 @@ export async function startOrRestoreAttempt(
         options.gradingWorksetRepo,
         lockResult.capability,
         now,
+        {
+          compensation: "frozen",
+          ...(holder
+            ? {
+                expectedGeneration: holder.generation,
+                readCurrentGeneration: holder.readCurrentGeneration,
+              }
+            : {}),
+        },
       );
       return { attempt: result.attempt, isNew: false };
     }

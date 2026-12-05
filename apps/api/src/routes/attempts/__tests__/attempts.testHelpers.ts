@@ -21,6 +21,8 @@ export const DEFAULT_CONTROL_FLAGS = {
   detectTabSwitch: false,
   disableCopyPaste: false,
   requireQueue: false,
+  requireRosterAdmission: false,
+  requireSingleActiveDevice: false,
   batchSize: 10,
   batchInterval: 3,
   restrictIp: false,
@@ -632,6 +634,7 @@ export async function createOrgRoleUser(
  */
 export function candidateRequestContext(t: IsolatedAttemptOrg) {
   return {
+    kind: "user" as const,
     actorId: t.candidateUserId,
     organizationId: t.orgId,
     role: "Candidate" as const,

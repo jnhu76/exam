@@ -637,6 +637,24 @@ function productPresetLeaf(): SettingLeaf<"standard" | "minimal"> {
 }
 
 /**
+ * PRODUCT_CAPABILITIES_APPEND: the deployment's STATIC bootstrap capability
+ * append list (#645 / ADR-030 D7, option (b)) — a comma-separated list
+ * appended to the preset's default enabled set at server start, the ONLY
+ * explicit configuration channel beside PRODUCT_PRESET (ADR-022 D4 bounded
+ * explicit configuration). The leaf carries just the raw trimmed string
+ * (the TRUSTED_PROXY_CIDRS discipline): the catalog vocabulary, the
+ * first-round appendable pair and the declare-both-or-neither rule are owned
+ * by the domain resolver module (`resolveBootstrapCapabilityAppendix`), so
+ * settings never becomes a second semantic source; an invalid entry fails
+ * startup with the offending value named. Bootstrap-only: a change takes
+ * effect on restart and there is no runtime write path (Phase 4 introduces
+ * persisted writes).
+ */
+function productCapabilitiesAppendLeaf(): SettingLeaf<string> {
+  return stringLeaf("", { trim: true, binding: "operator" });
+}
+
+/**
  * Nullable trimmed string (REDIS_URL): unset/empty → null.
  */
 function nullableStringLeaf(
@@ -710,6 +728,7 @@ export const SETTINGS = {
     NODE_ENV: appEnvLeaf(),
     DEPLOYMENT_MODE: deploymentModeLeaf(),
     PRODUCT_PRESET: productPresetLeaf(),
+    PRODUCT_CAPABILITIES_APPEND: productCapabilitiesAppendLeaf(),
     HOST: stringLeaf("0.0.0.0", { binding: "fixed" }),
     // No leaf-level default: the bind-port owner switch (APP_PORT vs
     // DEV_API_PORT by mode, fallback 3000) is runtime policy.

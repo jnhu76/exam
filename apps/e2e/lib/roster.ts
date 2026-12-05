@@ -1,0 +1,140 @@
+import type {
+  APIRequestContext,
+  APIResponse,
+  BrowserContext,
+} from "@playwright/test";
+
+const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
+
+/** One roster entry as projected by the staff roster command. */
+export interface RosterEntry {
+  id: string;
+  status: string;
+  candidateProfileId: string | null;
+}
+
+async function assertStatus(
+  response: APIResponse,
+  expected: number,
+  label: string,
+): Promise<void> {
+  if (response.status() !== expected) {
+    throw new Error(
+      `${label}: expected ${expected}, got ${response.status()}: ${await response.text()}`,
+    );
+  }
+}
+
+/**
+ * Staff-side roster fixture helpers for the browser pilot specs. These wrap
+ * the production admin endpoints (the roster console has no UI yet — R-29
+ * precedent); they intentionally do not touch the database or mint sessions
+ * outside the real redemption/recovery flows.
+ */
+export async function registerRosterEntry(
+  request: APIRequestContext,
+  adminToken: string,
+  examId: string,
+  registrationKey: string,
+  name: string,
+): Promise<RosterEntry> {
+  const response = await request.post(
+    `${BASE_URL}/api/exams/${examId}/roster`,
+    {
+      data: { registrationKey, snapshot: { name } },
+      headers: { Cookie: `auth-token=${adminToken}` },
+    },
+  );
+  await assertStatus(response, 201, "roster register");
+  return (await response.json()) as RosterEntry;
+}
+
+export async function issueRosterCredential(
+  request: APIRequestContext,
+  adminToken: string,
+  examId: string,
+  rosterEntryId: string,
+): Promise<string> {
+  const response = await request.post(
+    `${BASE_URL}/api/exams/${examId}/admission-credentials`,
+    {
+      data: {
+        rosterEntryId,
+        operationId: `e2e-roster-${crypto.randomUUID()}`,
+        ttlSeconds: 3600,
+      },
+      headers: { Cookie: `auth-token=${adminToken}` },
+    },
+  );
+  await assertStatus(response, 201, "credential issue");
+  const body = (await response.json()) as {
+    token: string | null;
+    newlyIssued: boolean;
+  };
+  if (!body.newlyIssued || typeof body.token !== "string") {
+    throw new Error("credential issue did not return a freshly issued token");
+  }
+  return body.token;
+}
+
+/**
+ * Redeems a roster credential INSIDE the browser context, so the HttpOnly
+ * admission-session cookie lands in that context's cookie jar (there is no
+ * redemption page — S5 paradigm).
+ */
+export async function redeemRosterInContext(
+  context: BrowserContext,
+  token: string,
+): Promise<void> {
+  const response = await context.request.post(
+    `${BASE_URL}/api/admission-sessions/redeem`,
+    { data: { token } },
+  );
+  await assertStatus(response, 200, "roster redeem");
+  const cookies = await context.cookies(BASE_URL);
+  if (
+    !cookies.some(
+      (cookie) => cookie.name === "admission-session" && cookie.httpOnly,
+    )
+  ) {
+    throw new Error("admission-session HttpOnly cookie missing after redeem");
+  }
+}
+
+/** Joins the durable queue over the API (pacer/anchor role). */
+export async function queueRosterViaApi(
+  request: APIRequestContext,
+  examId: string,
+  sessionCookie: string,
+): Promise<void> {
+  const response = await request.post(
+    `${BASE_URL}/api/attempts/${examId}/queue`,
+    {
+      headers: { Cookie: `admission-session=${sessionCookie}` },
+    },
+  );
+  await assertStatus(response, 200, "queue join");
+  const body = (await response.json()) as { status: string };
+  if (body.status !== "ready") {
+    throw new Error(`queue join did not release the pacer: ${body.status}`);
+  }
+}
+
+export function cookieFrom(response: APIResponse, name: string): string {
+  const value = maybeCookieFrom(response, name);
+  if (value === null) throw new Error(`${name} cookie missing from response`);
+  return value;
+}
+
+export function maybeCookieFrom(
+  response: APIResponse,
+  name: string,
+): string | null {
+  const setCookie = response.headers()["set-cookie"] as unknown;
+  const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
+  const line = lines.find((entry) => String(entry).startsWith(`${name}=`)) as
+    | string
+    | undefined;
+  if (!line) return null;
+  return line.split(";")[0]!.split("=").slice(1).join("=");
+}

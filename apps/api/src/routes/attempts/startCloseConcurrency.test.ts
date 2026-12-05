@@ -136,6 +136,7 @@ interface StartCloseFixture {
 
 function makeCtx(orgId: string, actorId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId,
     organizationId: orgId,
     role: "Admin" as Role,
@@ -252,6 +253,8 @@ async function buildFixture(
     detectTabSwitch: false,
     disableCopyPaste: false,
     requireQueue: dim.requireQueue,
+    requireRosterAdmission: false,
+    requireSingleActiveDevice: false,
     batchSize: 10,
     batchInterval: 3,
     restrictIp: false,

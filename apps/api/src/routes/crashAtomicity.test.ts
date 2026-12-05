@@ -113,6 +113,7 @@ function objectiveQuestion(
 
 function adminCtx(ctx: TestContext) {
   return {
+    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     targetOrganizationId: ctx.org.id,
@@ -180,6 +181,8 @@ async function seedExamWithAttempt(
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

@@ -201,6 +201,7 @@ compiled into the site and appears there only as pinned GitHub links.
 | [`deployment/README.md`](deployment/README.md) | Deployment landing page — topology, image acquisition, configuration |
 | [`deployment/mvp-deployment-runbook.md`](deployment/mvp-deployment-runbook.md) | Complete operator runbook |
 | [`deployment/upgrade-and-uninstall.md`](deployment/upgrade-and-uninstall.md) | Upgrade lifecycle and uninstall guide |
+| [`deployment/r1-rollback-runbook.md`](deployment/r1-rollback-runbook.md) | R1 rollback gate (ADR-030 Q9): pre-first-unbound-row image rollback and verification |
 
 ### Operations
 

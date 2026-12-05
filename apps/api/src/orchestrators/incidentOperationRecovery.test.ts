@@ -66,6 +66,7 @@ function makeIncident(): IncidentCommandResult["incident"] {
 }
 
 const ctx: RequestContext = {
+  kind: "user" as const,
   actorId: "admin-1",
   organizationId: "org-1",
   role: "Admin",

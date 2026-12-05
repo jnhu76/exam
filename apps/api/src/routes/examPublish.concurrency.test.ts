@@ -144,6 +144,8 @@ describe("POST /api/exams/:id/publish — decides on the exam truth committed un
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

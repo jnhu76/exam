@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "smoke": "playwright test e2e/candidate-happy-path.spec.ts",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
@@ -12,6 +13,8 @@
     "@exam/domain": "workspace:*",
     "@playwright/test": "1.61.0",
     "@types/node": "^22.0.0",
-    "typescript": "^5.8.3"
+    "postgres": "^3.4.9",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.7"
   }
 }

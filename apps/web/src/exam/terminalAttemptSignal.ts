@@ -40,3 +40,18 @@ export function isTerminalHeartbeatSignal(err: unknown): boolean {
     err.code === "INVALID_STATE_TRANSITION"
   );
 }
+
+/**
+ * True when an entry point reported the answer lease is no longer held by
+ * this session (409 LEASE_REVOKED). This is a terminal-for-this-device signal:
+ * the page must stop saves/retries and tell the candidate the attempt
+ * continues elsewhere. It is NOT a terminal attempt state — no snapshot
+ * reconciliation is implied.
+ */
+export function isLeaseRevokedError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status === 409 &&
+    err.code === "LEASE_REVOKED"
+  );
+}

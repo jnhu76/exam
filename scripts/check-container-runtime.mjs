@@ -13,6 +13,12 @@ const NODE_WORKFLOWS = [
   ".github/workflows/commit-messages.yml",
 ];
 
+// CI may pin Node inline or delegate to the shared setup action; either way
+// the pin authority must be .nvmrc (never a floating node-version).
+const SHARED_SETUP_ACTION = ".github/actions/setup-workspace/action.yml";
+const SHARED_SETUP_REF = "uses: ./.github/actions/setup-workspace";
+const NODE_PIN = 'node-version-file: ".nvmrc"';
+
 const violations = [];
 const nodeVersion = (await readFile(".nvmrc", "utf8")).trim();
 
@@ -45,9 +51,9 @@ if (!dockerfile.includes(expectedNodeBase)) {
 
 for (const path of NODE_WORKFLOWS) {
   const text = await readFile(path, "utf8");
-  if (!text.includes('node-version-file: ".nvmrc"')) {
+  if (!text.includes(NODE_PIN) && !text.includes(SHARED_SETUP_REF)) {
     violations.push(
-      `${path}: NODE_RUNTIME_VERSION_DRIFT — actions/setup-node must consume .nvmrc instead of a floating or duplicated version`,
+      `${path}: NODE_RUNTIME_VERSION_DRIFT — actions/setup-node must consume .nvmrc directly or through ${SHARED_SETUP_ACTION}`,
     );
   }
   if (/node-version:\s*["']?\d/.test(text)) {
@@ -55,6 +61,18 @@ for (const path of NODE_WORKFLOWS) {
       `${path}: NODE_RUNTIME_FLOATING_VERSION_FORBIDDEN — use node-version-file: ".nvmrc"`,
     );
   }
+}
+
+const sharedSetupAction = await readFile(SHARED_SETUP_ACTION, "utf8");
+if (!sharedSetupAction.includes(NODE_PIN)) {
+  violations.push(
+    `${SHARED_SETUP_ACTION}: NODE_RUNTIME_VERSION_DRIFT — the shared setup action must pin Node through .nvmrc`,
+  );
+}
+if (/node-version:\s*["']?\d/.test(sharedSetupAction)) {
+  violations.push(
+    `${SHARED_SETUP_ACTION}: NODE_RUNTIME_FLOATING_VERSION_FORBIDDEN — use node-version-file: ".nvmrc"`,
+  );
 }
 
 if (violations.length > 0) {

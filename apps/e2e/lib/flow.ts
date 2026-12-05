@@ -189,6 +189,112 @@ export async function adminPost(
   });
 }
 
+/** The first-round pilot pair; the resolver admits them only together. */
+const ROSTER_PILOT_CAPABILITIES = [
+  "admission.roster",
+  "attempt.single_device",
+] as const;
+
+export type RosterPilotDeploymentState = "enabled" | "disabled";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Classifies the deployed `/system/public-config` projection for the roster
+ * pilot pair. FAIL-CLOSED:
+ *   - a response outside the public-config contract throws (missing/invalid
+ *     `product`, revision != 1, unknown presentation, non-string `enabled`);
+ *   - exactly ONE pilot capability enabled throws (the resolver admits the
+ *     pair only together, so a half-pair projection is a corrupted
+ *     deployment, not a reason to skip);
+ *   - both enabled → "enabled"; both disabled → "disabled" (the ONLY state
+ *     that authorizes a skip in the default lane).
+ */
+export function classifyRosterPilotDeployment(
+  body: unknown,
+): RosterPilotDeploymentState {
+  if (!isRecord(body) || !isRecord(body.product)) {
+    throw new Error(
+      "public-config response is not the contract shape: missing `product` object",
+    );
+  }
+  const product = body.product;
+  if (product.revision !== 1) {
+    throw new Error(
+      `public-config contract violation: product.revision must be 1 (got ${JSON.stringify(product.revision)})`,
+    );
+  }
+  if (
+    product.presentation !== "standard" &&
+    product.presentation !== "minimal"
+  ) {
+    throw new Error(
+      `public-config contract violation: unexpected product.presentation ${JSON.stringify(product.presentation)}`,
+    );
+  }
+  if (
+    !Array.isArray(product.enabled) ||
+    !product.enabled.every((entry) => typeof entry === "string")
+  ) {
+    throw new Error(
+      "public-config contract violation: product.enabled must be a string array",
+    );
+  }
+  const enabled = product.enabled as string[];
+  const hasRoster = enabled.includes(ROSTER_PILOT_CAPABILITIES[0]);
+  const hasSingleDevice = enabled.includes(ROSTER_PILOT_CAPABILITIES[1]);
+  if (hasRoster !== hasSingleDevice) {
+    throw new Error(
+      "public-config contract violation: the roster pilot pair must be enabled together " +
+        `(admission.roster=${hasRoster}, attempt.single_device=${hasSingleDevice})`,
+    );
+  }
+  return hasRoster ? "enabled" : "disabled";
+}
+
+/**
+ * Whether the E2E deployment appended the roster pilot pair
+ * (`PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device`), as
+ * projected by the server's ONE resolved product configuration.
+ *
+ * FAIL-CLOSED (F1): a failed probe, a non-2xx response, invalid JSON or an
+ * out-of-contract projection THROWS — it never degrades to `false` (the old
+ * fail-open behavior skipped the pilot specs when the config request was
+ * broken). `false` is returned ONLY when a valid 200 projection explicitly
+ * shows both pilot capabilities disabled, which is the only state the default
+ * Standard lane may skip on. The pilot lane runs with the append env, so the
+ * same call returns `true` there.
+ */
+export async function rosterPilotEnabled(
+  request: APIRequestContext,
+  baseUrl = BASE_URL,
+): Promise<boolean> {
+  let response: APIResponse;
+  try {
+    response = await request.get(`${baseUrl}/api/system/public-config`);
+  } catch (error) {
+    throw new Error(
+      `roster pilot config probe failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!response.ok()) {
+    throw new Error(
+      `roster pilot config probe expected 200, got ${response.status()}: ${await response.text()}`,
+    );
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    throw new Error(
+      `roster pilot config probe returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return classifyRosterPilotDeployment(body) === "enabled";
+}
+
 /**
  * GET as admin. Returns the raw response — caller asserts status.
  */

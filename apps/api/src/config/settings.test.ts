@@ -65,6 +65,10 @@ describe("settings model shape", () => {
     expect(binding("DATABASE_URL")).toBe("composed");
     expect(binding("APP_MODE")).toBe("fixed");
     expect(binding("API_DOCS_ENABLED")).toBe("dev-only");
+    // Operator-supplied deployment product configuration (the compose stack
+    // must forward both; #645 / ADR-030 D7 append channel).
+    expect(binding("PRODUCT_PRESET")).toBe("operator");
+    expect(binding("PRODUCT_CAPABILITIES_APPEND")).toBe("operator");
     // COOKIE_SECURE was deleted: cookie transport derives from the canonical
     // origin scheme (runtimeConfig), never from a second env authority.
     expect(settingsLeaves().get("COOKIE_SECURE")).toBeUndefined();

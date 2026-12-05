@@ -571,6 +571,7 @@ describe("deterministic force-submit operationId races", () => {
     );
 
     const adminCtx: RequestContext = {
+      kind: "user" as const,
       actorId: adminId,
       organizationId: org.id,
       role: "Admin",
@@ -645,6 +646,8 @@ describe("deterministic force-submit operationId races", () => {
             detectTabSwitch: false,
             disableCopyPaste: false,
             requireQueue: false,
+            requireRosterAdmission: false,
+            requireSingleActiveDevice: false,
             batchSize: 10,
             batchInterval: 3,
             restrictIp: false,

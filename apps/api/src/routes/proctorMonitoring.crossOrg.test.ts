@@ -101,6 +101,7 @@ describe("Proctor scoped routes — cross-org isolation", () => {
 
     await createClientEventRepo(ctx.db).createMany(
       {
+        kind: "user" as const,
         actorId: orgBCand.userId,
         organizationId: orgBId,
         role: "Candidate",
@@ -232,6 +233,7 @@ describe("Proctor scoped routes — cross-org isolation", () => {
       const claimedRequestId = randomUUID();
       await createClientEventRepo(ctx.db).createMany(
         {
+          kind: "user" as const,
           actorId: orgBCandidateUserId,
           organizationId: orgBId,
           role: "Candidate",

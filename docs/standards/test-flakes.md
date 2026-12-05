@@ -256,6 +256,7 @@ CLASSIFICATION (non-flake):  NOT_A_FLAKE | MISCLASSIFIED_AS_FLAKE
 | RUN-LEASE-OP-MODE | OPERATIONAL_CONSTRAINT（NOT_A_FLAKE） | 同 PG 并发两个 worker-database run：后启动方 run-lease 测试立即失败（错误即契约） | NO（给定操作模式必现） | CAUSALLY_PROVEN（契约设计 + 复现实验非对称签名） | 不适用 | 不适用 | 2026-10-12 | 无（串行执行即可） |
 | CASE-2026-11-03-CI-COVERAGE-BUDGETS | REPAIRED（#859 已合并 `8deafb46`；2026-11-03 复核） | CI coverage lane：readTrust R1 `editor not mounted`（vi.waitFor 默认 1000ms vs 冷 chunk 挂载 846ms–4.2s，Web 6/7 lane）；UsersPage 双表 `Found multiple elements`（InvitationsCard 晚挂载唯一性竞争）；QuestionPage C1 折叠链超 1000ms；API audit 导出 5/5（10,001 行契约 fixture > 5s）、auth 限流（11×argon2id+二次 buildTestApp 悬崖两侧）、httpSurface I6（体内冷 import 全路由图计入 5s）；共同放大器 = 4 forks/2 vCPU 超订 | YES | CAUSALLY_PROVEN（F1 探针分布操纵+修复前后；F3 列几何算术；F4/F5/F6 成本核算+悬崖两侧分布） | PROVEN_UNRELATED（受害文件在四 PR 分支均零改动，CONTROLLED_EXCLUSION） | CAUSALLY_PROVEN（机制级：固定预算<固有成本） | 2026-11-03（复核：REPAIRED） | 无（禁止把新 occurrence 自动归入本 case；E2E 几何 flake 另立 #878 / OBS-2026-11-03-001） |
 | CASE-2026-11-09-878-KEYSCROLL-ORACLE | REPAIRED（#923 `2a820e78`；#878 待 CI 绿后关闭） | `rich-content-overflow.spec.ts` 固定 `waitForTimeout(150)` 后采样 `scrollLeft=0`（2-shard E2E 负载，CI `:568` 签名）；同族第二竞态 = KaTeX 懒替换瞬态使派生 tab-stop 状态翻转（`role` 读到 `null`） | YES | CAUSALLY_PROVEN（CDP CPU throttle 确定性矩阵 + in-page 定时器采样序列 + oracle 负例验证） | PROVEN_UNRELATED（受害文件不在触发 PR diff 内；修复对象是测试同步策略） | CAUSALLY_PROVEN（机制级：固定采样预算落在测得的动画首帧方差带 59ms–1078ms 内） | 2026-11-09 | CI 绿 → 关 #878（2-shard 连续 5 次本地已全绿，含 4×/8× throttle 矩阵） |
+| CASE-2026-12-04-LEASE-KEY-ORDER-ORACLE | REPAIRED（fix `275d2bdd`；2026-12-04） | `lease-key-order.test.ts` D8 takeover-first：submit 200 terminal replay vs 409 LEASE_REVOKED 竞态；scan 先提交 graded 时旧端 submit 走 graded early return（设计上跳过 lease proof） | YES | CAUSALLY_PROVEN（test oracle；graded early return 与 A-07b/A-07c 的 200 语义；200-iteration repro + 受控修复） | PLAUSIBLY_UNRELATED（c0433d50 仅 CI setup；测试载体由 PR #1089 引入） | N/A（单 occurrence + 受控 200-iteration repro） | 2026-12-04 | 无（full file 5/5 + cell 20/20；CI 验证） |
 
 未进入任何 case 的独立 occurrence 见 [Unresolved Occurrence Ledger](#unresolved-occurrence-ledger未解决的发生记录账本)。
 
@@ -1218,6 +1219,31 @@ CASE_REPAIRED_AT = 2026-11-09
 
 > 本段案例的机制均达到 CAUSALLY_PROVEN（个别标注为 CORRELATED 的除外），修复均附
 > 证据。它们是本登记册的证据质量基准；**其机制不得自动外推到后来的 occurrence**。
+
+### CASE-2026-12-04-LEASE-KEY-ORDER-ORACLE — `lease-key-order.test.ts` D8 takeover-first submit 200/409 竞态（test oracle；已修复 `275d2bdd`）
+
+```text
+CASE_STATE = REPAIRED
+CASE_CREATED_AT = 2026-12-04
+CASE_LAST_REVIEWED_AT = 2026-12-04
+NONDETERMINISTIC = YES
+ROOT_CAUSE_CONFIDENCE = CAUSALLY_PROVEN（test oracle，非产品状态缺陷）
+CURRENT_CHANGE_CAUSALITY = PLAUSIBLY_UNRELATED（c0433d50 仅 CI setup；
+  flake 的测试载体由 PR #1089 引入，不是 master 既有）
+AGGREGATION_CONFIDENCE = N/A（单 occurrence + 受控 200-iteration repro）
+REPAIR_COMMIT = 275d2bdd
+FOLLOW_UP_ISSUE = #1090
+FULL_EVIDENCE = OBS-2026-12-04-001（Unresolved Occurrence Ledger：原始事实、
+  CI fail/pass、本地 repro 与 200 body 证据）
+```
+
+摘要：deadline scan 可以先提交 `graded` 终态，旧端 submit 随后走
+`submitAndGradeAttempt` 的 `graded` early return（设计上跳过 lease proof），
+返回 200 terminal snapshot 而不是 409 `LEASE_REVOKED`。D8 takeover-first cell
+原先把 409 当作该交错的不变量；修复改为：409 仍断言 `LEASE_REVOKED`，200
+则要求 body 与最终 graded row 一致，并保留全部 DB 终态断言。CI 失败后同 SHA
+rerun 通过；本地 200-iteration repro 在 iteration 6 复现；受控测试修改后
+full file 5/5、failing cell 20/20。
 
 ### BUG-FLAKE-001 — `routes/attempts/deadline-scanner.test.ts` 后台扫描在 coverage 模式下 5s timeout（含 2026-08-26 槽位身份根因调查——参考因果案例）
 
@@ -2435,8 +2461,9 @@ Locator: getByText('E2E-Enroll-1790249744976').first()
 
 ## Unresolved Occurrence Ledger（未解决的发生记录账本）
 
-以下 occurrence 均未建立因果证明的根因。事实核心不可改写；`CURRENT_INTERPRETATION`
-为 2026-10-12 调解后的当前理解。
+以下 occurrence 记录各自的事实核心与当前状态；已建立因果证明并修复的案例同时在
+[Resolved Causal Cases](#resolved-causal-cases已解决的因果案例) 建档。事实核心
+不可改写；`CURRENT_INTERPRETATION` 为 2026-10-12 调解后的当前理解。
 
 ### OBS-2026-06-20-001 — misconduct flag 测试在 `-t` 全文件运行时偶发失败（第 1 次）
 
@@ -3626,6 +3653,116 @@ NEXT_DIAGNOSTIC_STEP = 同 lane 继续自然采样；复发时沿用 001 教训�
 处置代理按 001 登记的教训先保全 apps/api/.turbo 失败 run 日志再执行复跑（工作树内
 日志随后被复跑覆写，失败 run 原件仅在 /tmp 见证副本）。按 STEP 4，失败权威 run 保持
 FAIL，本轮 EXIT=0 的复跑为并存的新权威 gate run，不追溯改写第一 run。
+
+### OBS-2026-12-04-001 — `lease-key-order.test.ts` D8 takeover-first 三方竞态中 submit 返回 200（期望 409）；PR #1089 CI API tests lane
+
+```text
+OBSERVATION_ID = OBS-2026-12-04-001
+OBSERVED_AT = 2026-12-04T02:51:26Z（vitest 失败输出；job 启动 02:46:06Z，
+  vitest "Start at 02:47:01"）
+GIT_SHA = c0433d50a43528d230ac745c64112fa8cdf8065c
+BRANCH = feat/645-roster-admission（PR #1089；exam-645 工作树）
+COMMAND = CI API tests job：TEST_DB_ISOLATION=worker-database
+  API_TEST_MAX_WORKERS=4 pnpm --filter @exam/api test
+EXECUTION_TOPOLOGY = GitHub Actions ubuntu-latest；Postgres 18.4-bookworm +
+  Redis 7.4.12 service；4 worker；worker-database 隔离；290 test files /
+  3317 tests（285 passed files | 4 skipped；3309 passed tests | 7 skipped）
+FAILED_FILE = apps/api/src/routes/attempts/lease-key-order.test.ts
+FAILED_TEST = D8 matrix — manual submit × deadline scan × takeover >
+  takeover queued first before the deadline: generation 1, then the deadline
+  scan freezes once
+FAILURE_PHASE = it 体（runThreeWayRace 的 submitStatus 断言，:981）
+FAILURE_CLASS = 断言失败（状态码不匹配；未执行到 LEASE_REVOKED 错误码断言）
+ERROR = AssertionError: expected 200 to be 409 // Object.is equality；
+  Test Files 1 failed | 285 passed | 4 skipped (290)；
+  Tests 1 failed | 3309 passed | 7 skipped (3317)
+ASSERTION_FAILURE = YES（expected 409，received 200）
+AUTHORITATIVE_RUN_RESULT = FAIL（run 47253804210 / job 144776986479，
+  2026-12-04T02:46:06Z–02:51:29Z）
+FAILURE_PRECEDING_ASSERTIONS = PASSED：在 submitStatus 断言之前，
+  row.submissionReason = deadline、row.leaseGeneration = 1、takeover 返回
+  applied/generation 1、lease/handoff/audit 终态均符合 takeover-won 分支；
+  仅 submit 响应状态不符
+RERUN_PERFORMED = YES（仅失败 job：run 47253804210 attempt 2，API tests，
+  2026-12-04T02:53:39Z 启动）
+RERUN_TOPOLOGY = 同 job、同 SHA、同 service/env/worker 配置；仅重跑失败 job
+RERUN_RESULT = PASS（attempt 2：job 144780133676，2026-12-04T03:00:21Z 成功；
+  run 47253804210 最终 conclusion=success）
+NONDETERMINISM_CONFIRMED = YES（同一 SHA c0433d50 的 CI attempt 1 FAIL +
+  attempt 2 PASS；本地 200-iteration repro 在 iteration 6 复现同一签名）
+LOCAL_REPRO = YES（临时未提交副本，把 failing cell 在单个 it 内循环 200 次；
+  命令 = TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4
+  TEST_DATABASE_URL=postgresql://exam:exam@localhost:5432/exam_test
+  JWT_SECRET=ci-test-secret REDIS_URL=redis://localhost:6379 pnpm --filter
+  @exam/api exec vitest run <repro> -t "takeover queued first"；
+  首次 FAIL at iteration 6，EXIT=1，签名与 CI 完全一致）
+LOCAL_REPRO_EVIDENCE = 失败 iteration 的 submit 200 body：status="graded"，
+  submittedAt=2026-12-04T03:05:10.479Z（=最终 deadlineAt），
+  serverNow=2026-12-04T03:05:09.479Z（submit 采样在 deadline 前 1s）；
+  takeover disposition="applied"；scan submittedCount=1；最终 row =
+  {status:"graded", submissionReason:"deadline", leaseGeneration:1,
+  submittedAt:2026-12-04T03:05:10.479Z}。证明 submit 事务读到 scan 已提交
+  的 graded 行。
+DIFF_RELATION = 失败 run 的 head c0433d50 是 CI setup 去重改造（composite
+  action），不触达该测试或 lease-takeover 产品代码。测试文件与产品路径均不在
+  origin/master：add commit 0e822f93（2026-11-29，仅
+  origin/feat/645-roster-admission）引入该文件；`git grep -n
+  "LEASE_REVOKED|leaseTakeover" origin/master -- apps/api packages` 为空。
+  PR 内先前已由 87eb951f（2026-11-29）加固同一文件的 enrollment-gate barrier
+  （cluster-wide pg_locks 计数误判），但本次失败点在 submit 终态断言，签名
+  不同；该加固记录不构成本次根因证明。
+TRACE_AVAILABLE = PARTIAL：GitHub Actions job log 保留（run URL）；失败文本、
+  测试计数与本地 200-iteration repro 关键输出已摘录于本条；临时 repro 文件
+  已删除
+PG_FORENSICS = CI NOT_COLLECTED；本地失败 run 窗口内 exam-dev-db-1 记录多条
+  40001 "could not serialize access due to concurrent update"；backend→
+  contender 归属未建立，仅作为 submit 重试/失去 gate 队列位置的辅助上下文
+NONDETERMINISM_NOTE = 同一 SHA 的 CI FAIL→PASS 加本地 iteration 6 复现，确立
+  NONDETERMINISM_CONFIRMED = YES；这不等于产品状态错误——根因是 test oracle
+  对合法 terminal replay 的过窄断言
+CURRENT_CHANGE_CAUSALITY = PLAUSIBLY_UNRELATED（c0433d50 的 diff 仅 CI
+  setup；测试与产品路径不在其 diff 内。按 STEP 7，"受害文件未改"不足以写
+  PROVEN_UNRELATED；未做受控排除实验）
+ROOT_CAUSE_CONFIDENCE = CAUSALLY_PROVEN（test oracle；非产品状态缺陷）
+ROOT_CAUSE = submitAndGradeAttempt 对 graded 采用设计内的 terminal replay：
+  `if (status === "graded") return { outcome: "replay_no_change", leaseToken:
+  null }` 在 lease guard 之前返回（apps/api/src/orchestrators/
+  submitAndGradeAttempt.ts）。当 deadline scan 先提交 graded 终态时，旧端
+  submit 返回 200 terminal snapshot，而不是 409 LEASE_REVOKED；A-07b/A-07c
+  已把该行为登记为预期。D8 takeover-first cell 把 submitStatus=409 当作该
+  交错的不变量，但 gate 只证明 launch/enqueue order，不能保证 submit 事务
+  在 scan 提交终态之前读到 attempt；200 与 409 都是该 cell 的合法线性化。
+FIX_VALIDATION = 候选 oracle 断言在临时 repro 中 200/200 PASS（EXIT=0，
+  63.64s）；随后将同一断言落到受控测试文件（275d2bdd）：
+  lease-key-order.test.ts full file 5/5 PASS；takeover-first cell 以
+  worker-database lane 连续 20/20 PASS。409 仍断言 LEASE_REVOKED；200 时
+  锁定 body.status = 最终 row.status（graded）且 submittedAt 相等；全部
+  终态不变量保留。
+FIRST_CAUSAL_DIVERGENCE = submit 事务读取 attempt 时 scan 的 graded 终态已
+  提交（200 body status=graded + 最终 row deadline/graded）；从该分叉开始
+  lease guard 不再执行。
+CASE_ID = CASE-2026-12-04-LEASE-KEY-ORDER-ORACLE（REPAIRED）
+REPAIR_STATUS = REPAIRED（test oracle fix 275d2bdd；受控测试文件已修改）
+FIX_COMMIT = 275d2bdd（fix(api): accept lease-key-order terminal replay in
+  takeover-first race）
+FOLLOW_UP_ISSUE = #1090
+PROVENANCE = INTRODUCED_BY_PR_1089：测试文件与 lease-takeover 产品路径仅
+  存在于 PR 分支，origin/master 无该文件/产品符号。这不等于 c0433d50 引入
+  该失败；PR 内的测试文件是 flake 的载体
+NEXT_DIAGNOSTIC_ACTION = 无（受控测试 full file 5/5 + failing cell 20/20；
+  CI API tests run 待验证）。若同签名复发，按 ROOT_CAUSE 重新评估：先保全
+  job log 与 gate/响应终态，不扩 timeout、不降断言、不跳过测试、不 mock
+  真实 PG
+```
+
+调查结论（2026-12-04）：rerun attempt 2 通过（同 SHA FAIL→PASS），本地
+200-iteration repro 在 iteration 6 复现；根因是 test oracle 把 takeover-first
+的 submit 响应固定为 409，而 deadline scan 可以先提交 graded 终态，使 submit
+走设计内的 terminal replay 200（A-07b/A-07c）。候选 oracle 修复在 200
+iterations 中 200/200 通过；受控测试文件尚未修改，由 #1090 跟踪。测试载体由
+PR 1089 引入（origin/master 无该文件/产品路径）；失败 run 的直接 commit
+c0433d50 仅重排 CI setup，按 STEP 7 记 PLAUSIBLY_UNRELATED。`87eb951f` 修复的
+是同文件 barrier 的另一种签名，本条不复用该根因结论。
 
 ---
 

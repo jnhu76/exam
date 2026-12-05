@@ -27,6 +27,10 @@ services:
       # Static deployment product ceiling (ADR-022 Phase 3, #678); the API
       # startup preflight validates it and audits outstanding obligations.
       PRODUCT_PRESET: ${PRODUCT_PRESET:-standard}
+      # Static bootstrap capability append list (#645 / ADR-030 D7): optional
+      # explicit additions on top of the preset; the API startup gate
+      # validates the entries and fails closed naming the offender.
+      PRODUCT_CAPABILITIES_APPEND: ${PRODUCT_CAPABILITIES_APPEND:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
       TZ: ${TZ:-Asia/Shanghai}
       REDIS_URL: ${REDIS_URL:-}

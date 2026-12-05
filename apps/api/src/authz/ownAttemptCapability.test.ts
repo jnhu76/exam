@@ -79,6 +79,7 @@ function makeReq(
     ...(hasCtx
       ? {
           ctx: {
+            kind: "user" as const,
             actorId,
             organizationId: "org-1",
             role,
@@ -134,6 +135,20 @@ describe("own-attempt capability preHandler", () => {
     const reply = makeReply();
     await build()(req, reply as unknown as FastifyReply);
     expect(reply.sent).toEqual([]);
+  });
+
+  it("returns 404 when the attempt owner is unbound (ownerUserId null)", async () => {
+    // ADR-030 D2: an unbound candidate profile has no user link, so no
+    // account actor can ever prove ownership — fail closed, never allow.
+    nextResolution = resolved(null);
+    const req = makeReq("Candidate");
+    const reply = makeReply();
+    await build()(req, reply as unknown as FastifyReply);
+    expect(reply.sent).toHaveLength(1);
+    expect(reply.sent[0]?.code).toBe(404);
+    expect(reply.sent[0]?.body).toMatchObject({
+      error: { code: "RESOURCE_NOT_FOUND" },
+    });
   });
 
   it("returns 404 (anti-enumeration, NOT 403) when the capability holder is not the owner", async () => {

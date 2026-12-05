@@ -254,7 +254,7 @@ describe(
     `);
       const byName = new Map(rows.map((r) => [r.conname, r.def]));
       expect(byName.get("attempt_command_receipts_command_type_check")).toBe(
-        `CHECK ((command_type = ANY (ARRAY['force_submit'::text, 'misconduct_mark'::text])))`,
+        `CHECK ((command_type = ANY (ARRAY['force_submit'::text, 'misconduct_mark'::text, 'lease_takeover'::text])))`,
       );
       expect(byName.get("attempt_command_receipts_outcome_check")).toBe(
         `CHECK ((outcome = ANY (ARRAY['applied'::text, 'no_change'::text])))`,

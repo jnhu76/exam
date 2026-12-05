@@ -45,9 +45,10 @@ export async function buildCandidateStatusItems(
         ctx,
         enrollment.candidateId,
       );
-      const user = candidate
-        ? await userRepo.findById(ctx, candidate.userId)
-        : null;
+      const user =
+        candidate && candidate.userId !== null
+          ? await userRepo.findById(ctx, candidate.userId)
+          : null;
       const attempt = latestAttemptByCandidate.get(enrollment.candidateId);
 
       return {

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import {
-  SUPPORTED_PRODUCT_CAPABILITIES,
+  STANDARD_PRODUCT_CONFIGURATION,
   type AttemptStatus,
   type QuestionSnapshot,
 } from "@exam/domain";
@@ -192,7 +192,7 @@ describe("system routes", () => {
       expect(body.product).toEqual({
         revision: 1,
         presentation: "standard",
-        enabled: [...SUPPORTED_PRODUCT_CAPABILITIES],
+        enabled: [...STANDARD_PRODUCT_CONFIGURATION.enabled],
       });
       expect(Object.keys(body.product).sort()).toEqual([
         "enabled",
@@ -1239,6 +1239,8 @@ describe("system routes", () => {
           detectTabSwitch: false,
           disableCopyPaste: false,
           requireQueue: false,
+          requireRosterAdmission: false,
+          requireSingleActiveDevice: false,
           batchSize: 10,
           batchInterval: 3,
           restrictIp: false,
@@ -1512,6 +1514,8 @@ describe("system routes", () => {
           detectTabSwitch: false,
           disableCopyPaste: false,
           requireQueue: false,
+          requireRosterAdmission: false,
+          requireSingleActiveDevice: false,
           batchSize: 10,
           batchInterval: 3,
           restrictIp: false,

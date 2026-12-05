@@ -8,6 +8,7 @@ import {
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
 import { and, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 
 type EnrollmentSelect = typeof examEnrollments.$inferSelect;
 
@@ -145,6 +146,47 @@ export function createEnrollmentRepo(db: Database) {
             eq(examEnrollments.examId, examId),
           ),
         )) as EnrollmentSelect[];
+    },
+
+    /**
+     * Idempotent `assigned` enrollment write for a roster-admission subject
+     * (ADR-030 D3, #645): converges the credential-session candidate into
+     * the ONE eligibility authority with an explicit conflict target —
+     * `ON CONFLICT (organization_id, exam_id, candidate_id) DO NOTHING`.
+     *
+     * INVARIANT: an existing row is never touched — its status, counters and
+     * history belong to the staff enrollment lifecycle (EXSEM-014). This
+     * single-statement arbiter is what makes concurrent first contact (two
+     * devices, queue join × details-driven start) converge on one row with
+     * no read-then-insert race and no 23505 surfacing to the candidate.
+     */
+    async ensureAssigned(
+      ctx: TenantContext | RequestContext,
+      input: {
+        examId: string;
+        candidateId: string;
+        now: Date;
+      },
+    ): Promise<void> {
+      await db
+        .insert(examEnrollments)
+        .values({
+          id: randomUUID(),
+          organizationId: resolveOptionalOrganizationId(ctx),
+          examId: input.examId,
+          candidateId: input.candidateId,
+          status: "assigned",
+          attemptCount: 0,
+          createdAt: input.now,
+          updatedAt: input.now,
+        })
+        .onConflictDoNothing({
+          target: [
+            examEnrollments.organizationId,
+            examEnrollments.examId,
+            examEnrollments.candidateId,
+          ],
+        });
     },
   };
 }
