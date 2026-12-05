@@ -91,9 +91,11 @@ export interface AttemptLeaseGuard {
    * `LeaseRevokedError` for an active lease held by another proof.
    *
    * Returns the current generation + a reader so `restoreInterruptedAttempt`
-   * can re-check the explicit expected generation at its own validation point.
+   * can re-check the explicit expected generation at its own validation point,
+   * or `undefined` when the exam does not require single-device answering:
+   * no generation authority participates, so the caller must not re-read one.
    */
-  assertHolder(attemptId: string): Promise<RestoreHolderGeneration>;
+  assertHolder(attemptId: string): Promise<RestoreHolderGeneration | undefined>;
   /**
    * Read-only holder decision for status-derivation surfaces. Never mints:
    * a pre-lease attempt (no active lease) is visible, and an active lease is
@@ -108,6 +110,18 @@ export interface AttemptLeaseGuard {
   issueIfAbsent(attemptId: string): Promise<void>;
 }
 
+/**
+ * The guard of an exam outside the answer-lease regime. No lease can exist
+ * for such an exam, so nothing is consulted, minted or proven — it must cost
+ * neither a lease statement nor a transaction.
+ */
+const LEASE_POLICY_OFF_GUARD: AttemptLeaseGuard = {
+  takeToken: () => null,
+  isHolder: async () => true,
+  assertHolder: async () => undefined,
+  issueIfAbsent: async () => {},
+};
+
 interface LeaseDecision {
   generation: number;
   /** True when no proof is required or the presented proof is current. */
@@ -121,6 +135,11 @@ interface LeaseDecision {
  * captured in closure state and must be read via {@link AttemptLeaseGuard.takeToken}
  * inside the same transaction callback — a retried transaction builds a new
  * guard, so a rolled-back token can never leak into the response.
+ *
+ * The lease regime is a per-exam frozen policy (ADR-030 D8): an exam that
+ * does not require single-device answering gets {@link LEASE_POLICY_OFF_GUARD},
+ * and its holder identity is never demanded — only an exam that can issue a
+ * lease needs a session to issue it to.
  */
 export function createAttemptLeaseGuard(input: {
   db: Database;
@@ -130,8 +149,10 @@ export function createAttemptLeaseGuard(input: {
   presentedToken: string | null;
 }): AttemptLeaseGuard {
   const { db, ctx, exam, now, presentedToken } = input;
+  if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
+    return LEASE_POLICY_OFF_GUARD;
+  }
   const repo = createAttemptLeaseRepo(db);
-  const enforced = requiresSingleDeviceAnswering(exam.controlFlags);
   const holder = holderOf(ctx);
   const presentedDigest =
     presentedToken === null ? null : hashToken(presentedToken);
@@ -167,9 +188,6 @@ export function createAttemptLeaseGuard(input: {
     const generation = await repo.readGeneration(ctx, attemptId);
     if (generation === null) {
       throw new NotFoundError("Attempt not found");
-    }
-    if (!enforced) {
-      return { generation, holder: true, needsMint: false };
     }
     const active = await repo.findActiveByAttempt(ctx, attemptId);
     const live = active !== null && active.expiresAt.getTime() > now.getTime();
@@ -227,7 +245,6 @@ export function createAttemptLeaseGuard(input: {
       return decision.holder || decision.needsMint;
     },
     async issueIfAbsent(attemptId: string): Promise<void> {
-      if (!enforced) return;
       const decision = await decide(attemptId);
       if (decision.needsMint) {
         await mint(attemptId);

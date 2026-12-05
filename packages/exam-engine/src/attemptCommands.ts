@@ -243,10 +243,13 @@ export interface StartAttemptOptions {
    * the A lock, before returning the paper/answers or performing the restore.
    * For a pre-lease in-flight attempt (generation 0, no active lease) the guard
    * mints the first lease for the current session. Throws `LeaseRevokedError`
-   * for a non-holder.
+   * for a non-holder. An exam that does not require single-device answering
+   * resolves `undefined`: no generation guard is handed to the restore.
    */
   lease?: {
-    assertHolder(attemptId: string): Promise<RestoreHolderGeneration>;
+    assertHolder(
+      attemptId: string,
+    ): Promise<RestoreHolderGeneration | undefined>;
   };
 }
 

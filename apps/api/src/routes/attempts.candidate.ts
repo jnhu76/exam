@@ -54,7 +54,7 @@ import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
 import { hashToken } from "@exam/auth/tokens";
 import { Permission } from "@exam/authz";
-import { executeInTransaction } from "@exam/db/types";
+import { executeInTransaction, type Database } from "@exam/db/types";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createAttemptGradingEntryRepo } from "@exam/db/repository/attemptGradingEntryRepo";
@@ -220,6 +220,74 @@ function normalizeEnrollment(
       ? {}
       : { finalAttemptId: enrollment.finalAttemptId }),
   };
+}
+
+/**
+ * The candidate's attempt rows of one exam for status derivation, with the
+ * answer-lease holder decision where it applies (ADR-030 D8).
+ *
+ * An exam that requires single-device answering reads the attempt rows and the
+ * holder decision in ONE transaction snapshot: a non-holder must not see the
+ * active attempt's status/actions, so `hiddenAttemptId` names the attempt to
+ * withhold (terminal attempts are exempt and never consult a lease). Any other
+ * exam is outside the lease regime — its rows are read directly, with no
+ * transaction and no lease read, and nothing is withheld.
+ */
+async function readCandidateExamAttempts(
+  db: Database,
+  ctx: RequestContext,
+  exam: Exam,
+  candidateId: string,
+  now: Date,
+  presentedToken: string | null,
+): Promise<{
+  rows: ExamAttempt[];
+  active: ExamAttempt | null;
+  resumable: ExamAttempt | null;
+  hiddenAttemptId: string | null;
+}> {
+  const splitActive = (rows: ExamAttempt[]) => ({
+    active: rows.find((a) => a.status === "in_progress") ?? null,
+    resumable: rows.find((a) => a.status === "disrupted") ?? null,
+  });
+  if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
+    const rows = (await createAttemptRepo(db).findByExamAndCandidate(
+      ctx,
+      exam.id,
+      candidateId,
+    )) as ExamAttempt[];
+    return { rows, ...splitActive(rows), hiddenAttemptId: null };
+  }
+  return executeInTransaction(db, async (tx) => {
+    const rows = (await createAttemptRepo(tx).findByExamAndCandidate(
+      ctx,
+      exam.id,
+      candidateId,
+    )) as ExamAttempt[];
+    const { active, resumable } = splitActive(rows);
+    const guard = createAttemptLeaseGuard({
+      db: tx,
+      ctx,
+      exam,
+      now,
+      presentedToken,
+    });
+    let hidden: ExamAttempt | null = null;
+    if (
+      active &&
+      !isTerminalAttemptStatus(active.status) &&
+      !(await guard.isHolder(active.id))
+    ) {
+      hidden = active;
+    } else if (
+      resumable &&
+      !isTerminalAttemptStatus(resumable.status) &&
+      !(await guard.isHolder(resumable.id))
+    ) {
+      hidden = resumable;
+    }
+    return { rows, active, resumable, hiddenAttemptId: hidden?.id ?? null };
+  });
 }
 
 /**
@@ -399,51 +467,22 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           if (!result) return null;
           const { exam } = result;
 
-          // D8 status-derivation surface: the attempt rows and the holder
-          // decision are read in ONE transaction snapshot. A non-holder must
-          // not see the active attempt's status/actions — the exam projects
-          // as unavailable with no action instead (terminal attempts are
-          // exempt and never consult a lease).
-          const snapshot = await executeInTransaction(
+          // D8 status-derivation surface (single-device exams only — see
+          // readCandidateExamAttempts): a non-holder must not see the active
+          // attempt's status/actions; the exam projects as unavailable with
+          // no action instead.
+          const snapshot = await readCandidateExamAttempts(
             fastify.db,
-            async (tx) => {
-              const rows = (await createAttemptRepo(tx).findByExamAndCandidate(
-                ctx,
-                exam.id,
-                candidateProfile.id,
-              )) as ExamAttempt[];
-              const active =
-                rows.find((a) => a.status === "in_progress") ?? null;
-              const resumable =
-                rows.find((a) => a.status === "disrupted") ?? null;
-              const guard = createAttemptLeaseGuard({
-                db: tx,
-                ctx,
-                exam,
-                now,
-                presentedToken: presentedLease,
-              });
-              const activeHidden =
-                active && !isTerminalAttemptStatus(active.status)
-                  ? !(await guard.isHolder(active.id))
-                  : false;
-              const resumableHidden =
-                resumable && !isTerminalAttemptStatus(resumable.status)
-                  ? !(await guard.isHolder(resumable.id))
-                  : false;
-              return {
-                rows,
-                active,
-                resumable,
-                holderHidden: activeHidden || resumableHidden,
-              };
-            },
+            ctx,
+            exam,
+            candidateProfile.id,
+            now,
+            presentedLease,
           );
+          const holderHidden = snapshot.hiddenAttemptId !== null;
           const allAttempts = snapshot.rows;
-          const activeAttempt = snapshot.holderHidden ? null : snapshot.active;
-          const resumableAttempt = snapshot.holderHidden
-            ? null
-            : snapshot.resumable;
+          const activeAttempt = holderHidden ? null : snapshot.active;
+          const resumableAttempt = holderHidden ? null : snapshot.resumable;
           const finalAttempt = allAttempts.find(
             (a) => a.id === enrollment.finalAttemptId,
           );
@@ -475,7 +514,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               now,
             });
 
-          const displayAttempt = snapshot.holderHidden
+          const displayAttempt = holderHidden
             ? null
             : pickDisplayAttempt({
                 activeAttempt,
@@ -526,7 +565,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               : {}),
             ...(bestScore != null ? { bestScore } : {}),
             ...(bestScorePercent != null ? { bestScorePercent } : {}),
-            ...(snapshot.holderHidden
+            ...(holderHidden
               ? {
                   availabilityStatus: "unavailable" as const,
                   primaryAction: "none" as const,
@@ -598,44 +637,19 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw new NotFoundError("Enrollment not found");
       }
       const enrollment = normalizeEnrollment(rawEnrollment);
-      // D8 status-derivation surface: attempt rows + holder decision from ONE
-      // transaction snapshot. A non-holder gets no attempt status/actions; the
-      // active attempt ID remains as the NON-status locator the new device
-      // needs to start the authorized takeover request.
-      const snapshot = await executeInTransaction(fastify.db, async (tx) => {
-        const rows = (await createAttemptRepo(tx).findByExamAndCandidate(
-          ctx,
-          parsed.data.examId,
-          candidateProfile.id,
-        )) as ExamAttempt[];
-        const active = rows.find((a) => a.status === "in_progress") ?? null;
-        const resumable = rows.find((a) => a.status === "disrupted") ?? null;
-        const guard = createAttemptLeaseGuard({
-          db: tx,
-          ctx,
-          exam,
-          now,
-          presentedToken: presentedLease,
-        });
-        const activeHidden =
-          active && !isTerminalAttemptStatus(active.status)
-            ? !(await guard.isHolder(active.id))
-            : false;
-        const resumableHidden =
-          resumable && !isTerminalAttemptStatus(resumable.status)
-            ? !(await guard.isHolder(resumable.id))
-            : false;
-        return {
-          rows,
-          active,
-          resumable,
-          hiddenAttemptId: activeHidden
-            ? active!.id
-            : resumableHidden
-              ? resumable!.id
-              : null,
-        };
-      });
+      // D8 status-derivation surface: on a single-device exam the attempt rows
+      // and the holder decision come from ONE transaction snapshot. A
+      // non-holder gets no attempt status/actions; the active attempt ID
+      // remains as the NON-status locator the new device needs to start the
+      // authorized takeover request. Any other exam reads its rows directly.
+      const snapshot = await readCandidateExamAttempts(
+        fastify.db,
+        ctx,
+        exam,
+        candidateProfile.id,
+        now,
+        presentedLease,
+      );
       const allAttempts = snapshot.rows;
       const activeAttempt = snapshot.hiddenAttemptId ? null : snapshot.active;
       const resumableAttempt = snapshot.hiddenAttemptId
@@ -984,40 +998,65 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       const now = fastify.now();
       const presentedLease = readPresentedAttemptLease(request);
 
-      // D8: the attempt content and the lease generation are read in ONE
-      // transaction snapshot, after authenticate + capability/ownership
-      // (the preHandler 404s non-owners first). Terminal attempts are the
-      // read-only exemption: no lease proof participates.
-      const loaded = await executeInTransaction(fastify.db, async (tx) => {
-        const attempt = (await createAttemptRepo(tx).findByIdAndCandidate(
-          ctx,
-          parsed.data.id,
-          candidateProfile.id,
-        )) as ExamAttempt | null;
-        if (!attempt) {
-          throw new NotFoundError("Attempt not found");
-        }
-        const exam = (await createExamRepo(tx).findById(
-          ctx,
-          attempt.examId,
-        )) as Exam | null;
-        if (!exam) {
-          throw new NotFoundError("Exam not found");
-        }
-        if (!isTerminalAttemptStatus(attempt.status)) {
-          const lease = createAttemptLeaseGuard({
-            db: tx,
-            ctx,
-            exam,
-            now,
-            presentedToken: presentedLease,
-          });
-          if (!(await lease.isHolder(attempt.id))) {
-            throw new LeaseRevokedError();
-          }
-        }
-        return { attempt, exam };
-      });
+      // Ownership and existence are established on direct reads (the
+      // preHandler 404s non-owners first). Only an in-flight attempt of an exam
+      // that requires single-device answering has a holder decision to make:
+      // its content and the lease generation are then read in ONE transaction
+      // snapshot, so a takeover committed before the snapshot's first statement
+      // is observed (D8 linearization). Terminal attempts are the read-only
+      // exemption, and any other exam is outside the lease regime — neither
+      // opens a transaction.
+      const attempt = (await createAttemptRepo(fastify.db).findByIdAndCandidate(
+        ctx,
+        parsed.data.id,
+        candidateProfile.id,
+      )) as ExamAttempt | null;
+      if (!attempt) {
+        throw new NotFoundError("Attempt not found");
+      }
+      const exam = (await createExamRepo(fastify.db).findById(
+        ctx,
+        attempt.examId,
+      )) as Exam | null;
+      if (!exam) {
+        throw new NotFoundError("Exam not found");
+      }
+      const loaded =
+        !isTerminalAttemptStatus(attempt.status) &&
+        requiresSingleDeviceAnswering(exam.controlFlags)
+          ? await executeInTransaction(fastify.db, async (tx) => {
+              const snapshot = (await createAttemptRepo(
+                tx,
+              ).findByIdAndCandidate(
+                ctx,
+                parsed.data.id,
+                candidateProfile.id,
+              )) as ExamAttempt | null;
+              if (!snapshot) {
+                throw new NotFoundError("Attempt not found");
+              }
+              const txExam = (await createExamRepo(tx).findById(
+                ctx,
+                snapshot.examId,
+              )) as Exam | null;
+              if (!txExam) {
+                throw new NotFoundError("Exam not found");
+              }
+              if (!isTerminalAttemptStatus(snapshot.status)) {
+                const lease = createAttemptLeaseGuard({
+                  db: tx,
+                  ctx,
+                  exam: txExam,
+                  now,
+                  presentedToken: presentedLease,
+                });
+                if (!(await lease.isHolder(snapshot.id))) {
+                  throw new LeaseRevokedError();
+                }
+              }
+              return { attempt: snapshot, exam: txExam };
+            })
+          : { attempt, exam };
 
       reply.header("Cache-Control", "no-store");
       return LoadAttemptResponseSchema.parse(
