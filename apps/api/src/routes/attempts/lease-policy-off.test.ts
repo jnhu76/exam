@@ -148,12 +148,20 @@ interface StatementLog {
   autocommit: string[];
 }
 
+/** One statement as seen by the debug hook, pinned to its connection. */
+interface CapturedStatement {
+  connection: unknown;
+  text: string;
+}
+
 /**
  * Runs one HTTP request and returns everything the pool sent to PostgreSQL
  * while it ran. postgres.js consults its `debug` option per statement — on
  * every pooled connection, transaction statements included — so installing
  * it for exactly the measured request observes real driver traffic without
- * replacing any function.
+ * replacing any function. The connection id is captured too: transactions
+ * from concurrent exams interleave in one flat stream, and only a
+ * per-connection stream has unambiguous begin/commit boundaries.
  */
 async function recordRequest(
   request: () => Promise<LightMyRequestResponse>,
@@ -162,9 +170,9 @@ async function recordRequest(
   await ctx.drainAuditWritesStrict();
   const options = ctx.conn.sql.options;
   const previous = options.debug;
-  const statements: string[] = [];
-  options.debug = (_connection, text) => {
-    statements.push(text);
+  const statements: CapturedStatement[] = [];
+  options.debug = (connection, text) => {
+    statements.push({ connection, text });
   };
   try {
     const result = await request();
@@ -174,21 +182,35 @@ async function recordRequest(
   }
 }
 
-function splitIntoTransactions(statements: string[]): StatementLog {
-  const log: StatementLog = { transactions: [], autocommit: [] };
-  let open: string[] | null = null;
-  for (const text of statements) {
-    const verb = text.trimStart().split(/\s/, 1)[0]!.toLowerCase();
-    if (verb === "begin") {
-      open = [];
-    } else if (verb === "commit" || verb === "rollback") {
-      log.transactions.push(open ?? []);
-      open = null;
-    } else {
-      (open ?? log.autocommit).push(text);
-    }
+function splitIntoTransactions(captured: CapturedStatement[]): StatementLog {
+  // INVARIANT: one pooled connection runs at most one transaction at a time,
+  // so begin/commit boundaries are only unambiguous per connection. The
+  // candidate exam list processes its exams inside Promise.all, and a flat
+  // single-pass split over interleaved transactions would merge and drop
+  // groups nondeterministically (CI observed 2 groups where 3 exams each ran
+  // one snapshot transaction).
+  const streams = new Map<unknown, string[]>();
+  for (const { connection, text } of captured) {
+    const stream = streams.get(connection);
+    if (stream === undefined) streams.set(connection, [text]);
+    else stream.push(text);
   }
-  if (open !== null) log.transactions.push(open);
+  const log: StatementLog = { transactions: [], autocommit: [] };
+  for (const stream of streams.values()) {
+    let open: string[] | null = null;
+    for (const text of stream) {
+      const verb = text.trimStart().split(/\s/, 1)[0]!.toLowerCase();
+      if (verb === "begin") {
+        open = [];
+      } else if (verb === "commit" || verb === "rollback") {
+        log.transactions.push(open ?? []);
+        open = null;
+      } else {
+        (open ?? log.autocommit).push(text);
+      }
+    }
+    if (open !== null) log.transactions.push(open);
+  }
   return log;
 }
 
