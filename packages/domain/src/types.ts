@@ -277,7 +277,7 @@ export interface ControlFlags {
    * authorized takeover protocol. Draft-editable; frozen with controlFlags
    * at publish. `requireRosterAdmission` independently entails the same
    * constraint (roster admission is a single-device admission mechanism) —
-   * `requiresSingleDeviceAnswering` in @exam/exam-engine is the ONE derived
+   * `requiresSingleDeviceAnswering` in @exam/domain is the ONE derived
    * predicate both flags feed, never a second policy source.
    *
    * Publish rejects this flag on a paper with question-level attachments
