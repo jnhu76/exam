@@ -3,6 +3,7 @@ import type { ClientEvent } from "@exam/contracts";
 import type { ClientEventPostResult } from "./clientEvents";
 import { ClientEventBuffer } from "./clientEventBuffer";
 import { setBuffer, logger } from "./logger";
+import { setSessionPrincipal } from "./sessionPrincipal";
 
 function makeEvent(name = "test.event"): ClientEvent {
   return {
@@ -543,5 +544,31 @@ describe("ClientEventBuffer — poison batch isolation (#874 PR-W)", () => {
     expect(buf.size).toBe(0);
     expect(buf.protocolAnomalyCount).toBe(0);
     expect(buf.getProtocolAnomalies()).toEqual([]);
+  });
+});
+
+describe("ClientEventBuffer — credential session (ADR-030 Q11-c, #645)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setSessionPrincipal(null);
+  });
+
+  // The real transport, and the answer the server gives a credential
+  // session for every batch. Without the transport's own guard that 403 is
+  // an UNCONFIRMED outcome, and the buffer re-sends the same undeliverable
+  // events with backoff for the whole exam.
+  it("settles a credential session's events without a round-trip — no requeue, no backoff debt", async () => {
+    setSessionPrincipal("candidate_session");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const buf = makeBuffer({ batchSize: 100, flushIntervalMs: 0 });
+
+    buf.push(makeEvent("exam_page_loaded"));
+    buf.push(makeEvent("exam_telemetry"));
+
+    await expect(buf.flush()).resolves.toBe(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(buf.size).toBe(0);
+    expect(buf.currentBackoffForTest()).toBe(0);
   });
 });

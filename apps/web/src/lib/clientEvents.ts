@@ -4,6 +4,7 @@ import {
   type ClientEvent,
   type ClientEventBatchResponse,
 } from "@exam/contracts";
+import { getSessionPrincipal } from "@/lib/sessionPrincipal";
 
 /** Endpoint path for client-event batch uploads. */
 const CLIENT_EVENTS_PATH = "/api/client-events";
@@ -79,7 +80,13 @@ export interface ClientEventProtocolAnomaly {
  * even that retry bounded.
  */
 export interface ClientEventPostResult {
-  /** Events confirmed accepted: exactly the first `acknowledgedCount` of the input batch. */
+  /**
+   * Events whose delivery is settled: exactly the first `acknowledgedCount`
+   * of the input batch. They were confirmed accepted by the server, or —
+   * when the entry is closed to the session's principal (ADR-030 Q11-c, see
+   * {@link postClientEvents}) — released without a round-trip. The buffer
+   * treats both the same way: settled, never retried.
+   */
   acknowledgedCount: number;
   /** Events deterministically rejected; indices are into the input batch. */
   rejected: ClientEventRejection[];
@@ -261,6 +268,16 @@ export async function postClientEvents(
     // no-op with no round-trip (the buffer short-circuits empty queues, so
     // this path exists only for direct callers).
     return { acknowledgedCount: 0, rejected: [] };
+  }
+
+  // ADR-030 Q11-c (#645): the server keeps this entry closed to a credential
+  // session and answers every batch with one generic 403. A 403 is an
+  // UNCONFIRMED outcome for the buffer, so sending anyway would make a roster
+  // candidate's tab re-send the same undeliverable events with backoff for
+  // the whole exam. The roster path carries its facts in server-side audit;
+  // the batch is settled here instead — nothing leaves the tab.
+  if (getSessionPrincipal() === "candidate_session") {
+    return { acknowledgedCount: events.length, rejected: [] };
   }
 
   const requests = planRequests(events);

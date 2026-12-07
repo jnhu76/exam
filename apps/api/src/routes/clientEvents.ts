@@ -59,7 +59,8 @@ const clientEventRoutes: FastifyPluginAsync = async (fastify) => {
    * POST /client-events
    *
    * Body: {@link ClientEventBatchSchema}. Response: `{ accepted: number }`.
-   * Returns 401 if unauthenticated (via the `authenticate` preHandler) and
+   * Returns 401 if unauthenticated (via the `authenticate` preHandler), 403
+   * for a credential session (ADR-030 Q11-c: the entry is account-only), and
    * 400 with the standard error envelope if the body fails schema validation
    * (via the Zod type provider + global error handler).
    */
@@ -73,6 +74,7 @@ const clientEventRoutes: FastifyPluginAsync = async (fastify) => {
         response: {
           200: clientEventBatchResponseSchema,
           401: ErrorResponseSchema,
+          403: ErrorResponseSchema,
         },
       },
     },
