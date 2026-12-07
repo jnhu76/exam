@@ -351,6 +351,104 @@ describe(
       await cleanupOrganizationTestData(db, organizationId);
     });
 
+    it("removes the admission-termination archive before the exams and profiles it references", async () => {
+      const organizationId = crypto.randomUUID();
+      const candidateId = crypto.randomUUID();
+      const courseId = crypto.randomUUID();
+      const examId = crypto.randomUUID();
+      const now = new Date();
+
+      await db.insert(schema.organizations).values({
+        id: organizationId,
+        name: "Termination Cleanup Org",
+        displayName: "Termination Cleanup Org",
+        slug: `term-cleanup-${organizationId}`,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(schema.courses).values({
+        id: courseId,
+        organizationId,
+        name: "Termination Cleanup Course",
+        code: `term-course-${organizationId}`,
+        description: "",
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(schema.exams).values({
+        id: examId,
+        organizationId,
+        courseId,
+        title: "Termination Cleanup Exam",
+        description: "",
+        status: "published",
+        timingMode: "timed_window",
+        durationMinutes: 60,
+        openAt: now,
+        closeAt: new Date(now.getTime() + 86_400_000),
+        passingScore: 60,
+        totalScore: 100,
+        questionSelectionMode: "manual",
+        questionIds: [],
+        questionSnapshot: [],
+        controlFlags: {
+          shuffleQuestions: false,
+          shuffleOptions: false,
+          detectTabSwitch: false,
+          disableCopyPaste: false,
+          requireQueue: true,
+          requireRosterAdmission: true,
+          requireSingleActiveDevice: false,
+          batchSize: 10,
+          batchInterval: 3,
+          restrictIp: false,
+          requireLockdown: false,
+          showResultImmediately: false,
+        },
+        retakePolicy: "no_retake",
+        scoreStrategy: "best",
+        maxAttempts: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(schema.candidateProfiles).values({
+        id: candidateId,
+        organizationId,
+        userId: null,
+        fields: {},
+        source: "roster",
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(schema.examAdmissionTerminations).values({
+        id: crypto.randomUUID(),
+        organizationId,
+        examId,
+        candidateId,
+        joinedAt: now,
+        admittedAt: null,
+        canceledAt: now,
+        createdAt: now,
+      });
+
+      await cleanupBusinessData(db, organizationId);
+
+      const terminationRows = await db
+        .select()
+        .from(schema.examAdmissionTerminations)
+        .where(
+          eq(schema.examAdmissionTerminations.organizationId, organizationId),
+        );
+      const examRows = await db
+        .select()
+        .from(schema.exams)
+        .where(eq(schema.exams.organizationId, organizationId));
+      expect(terminationRows).toEqual([]);
+      expect(examRows).toEqual([]);
+
+      await cleanupOrganizationTestData(db, organizationId);
+    });
+
     it("is idempotent and safe to run on an already-cleaned organization", async () => {
       const organizationId = crypto.randomUUID();
       const now = new Date();

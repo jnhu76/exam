@@ -110,6 +110,30 @@ export function createExamRosterRepo(db: Database) {
     },
 
     /**
+     * Row-locking lookup (`FOR UPDATE`), org-scoped. For callers that must
+     * decide on the entry's lifecycle status INSIDE their own transaction
+     * (credential redemption): the lock serializes the decision against
+     * `revokeEntry`, so a revocation either precedes the read (terminal
+     * status observed) or waits for the caller's transaction to commit.
+     */
+    async findByIdForUpdate(
+      ctx: TenantContext | RequestContext,
+      entryId: string,
+    ): Promise<RosterEntryRow | null> {
+      const rows = await db
+        .select()
+        .from(examRosterEntries)
+        .for("update")
+        .where(
+          and(
+            eq(examRosterEntries.organizationId, orgId(ctx)),
+            eq(examRosterEntries.id, entryId),
+          ),
+        );
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
      * Locator lookup by the normalized registration key (a selector, never a
      * secret). Org- and exam-scoped.
      */
@@ -181,11 +205,15 @@ export function createExamRosterRepo(db: Database) {
 
     /**
      * Resolves the roster entry materialized INTO a candidate profile (the
-     * credential-session /auth/me display-name projection). Returns the row
-     * regardless of lifecycle status; the caller owns what it needs.
+     * credential-session /auth/me display-name projection). Exam-scoped: a
+     * credential session is pinned to ONE exam, so the projection always
+     * reads that exam's frozen snapshot — never another exam's row for the
+     * same profile. Returns the row regardless of lifecycle status; the
+     * caller owns what it needs.
      */
     async findByCandidateProfileId(
       ctx: TenantContext | RequestContext,
+      examId: string,
       candidateProfileId: string,
     ): Promise<RosterEntryRow | null> {
       const rows = await db
@@ -194,6 +222,7 @@ export function createExamRosterRepo(db: Database) {
         .where(
           and(
             eq(examRosterEntries.organizationId, orgId(ctx)),
+            eq(examRosterEntries.examId, examId),
             eq(examRosterEntries.candidateProfileId, candidateProfileId),
           ),
         )
