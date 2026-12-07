@@ -27,6 +27,7 @@ export const staticRouteTitleKeys = new Map<string, string>([
   [routes.inviteAccept, "pageMeta.static.inviteAccept"],
   [routes.forgotPassword, "pageMeta.static.forgotPassword"],
   [routes.resetPassword, "pageMeta.static.resetPassword"],
+  [routes.admissionSessionEnded, "pageMeta.static.admissionEnded"],
   [routes.admin.dashboard, "pageMeta.static.dashboard"],
   [routes.admin.users, "pageMeta.static.users"],
   [routes.admin.candidates, "pageMeta.static.candidates"],

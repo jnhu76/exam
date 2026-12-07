@@ -609,6 +609,60 @@ describe("save-rejection requestId correlation (#924, TASK-CONTRACT §3.6)", () 
     expect(failed[1]!.metadata).not.toHaveProperty("requestId");
   }, 10_000);
 
+  it("a LEASE_REVOKED reply never rewrites an earlier rejection's id, and the stopped device drops the rejection alert", async () => {
+    const send = installRecordingBuffer();
+    installTakeRoute([buildSnapshot()]);
+    let answersCalls = 0;
+    apiPost.mockImplementation(async (path: string) => {
+      if (typeof path === "string" && path.includes("/answers/")) {
+        answersCalls += 1;
+        if (answersCalls === 1) {
+          postMeta.requestId = "req-q1-rej";
+          return rejection("INVALID_ANSWER");
+        }
+        // The takeover (ADR-030 D8) lands on the next save; its reply
+        // carries its OWN correlation id.
+        postMeta.requestId = "req-lease-takeover";
+        return rejection("LEASE_REVOKED");
+      }
+      return { ok: true, serverNow: NOW };
+    });
+
+    renderPage();
+    await editAnswer();
+    const firstAlert = await screen.findByTestId(
+      "save-rejection-alert",
+      {},
+      { timeout: 4000 },
+    );
+    expect(firstAlert).toHaveTextContent("请求编号：req-q1-rej");
+
+    await editAnswer();
+    await screen.findByTestId("lease-revoked-alert", {}, { timeout: 4000 });
+
+    // The takeover's id belongs to the lease signal alone: a rejection alert
+    // wearing it would send support to the wrong correlation.
+    expect(document.body.textContent).not.toContain("req-lease-takeover");
+    // The stopped device shows ONE surface — the lease prompt. The earlier
+    // rejection is moot: this device can no longer save or retry anything.
+    expect(screen.queryByTestId("save-rejection-alert")).toBeNull();
+    expect(screen.getByTestId("lease-revoked-alert")).toHaveTextContent(
+      "本次作答已在另一设备继续",
+    );
+
+    await flushAll();
+    // The telemetry rows keep their own observations: the rejection's id
+    // and the lease signal's id are never merged.
+    const failed = telemetryEvents(send, "answer_autosave_failed");
+    expect(failed).toHaveLength(2);
+    expect((failed[0]!.metadata as Record<string, unknown>).requestId).toBe(
+      "req-q1-rej",
+    );
+    expect((failed[1]!.metadata as Record<string, unknown>).requestId).toBe(
+      "req-lease-takeover",
+    );
+  }, 10_000);
+
   it("the save path is the single answer-save implementation (postWithMeta, no second save call site)", () => {
     const source = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "TakeExamPage.tsx"),

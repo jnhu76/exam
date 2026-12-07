@@ -9,6 +9,7 @@ import {
   ApiError,
   setNavigate,
 } from "./api";
+import { setSessionPrincipal } from "./sessionPrincipal";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn() },
@@ -25,6 +26,7 @@ describe("api client", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     setNavigate(() => {});
+    setSessionPrincipal(null);
     vi.clearAllMocks();
     __resetNetworkFailureLimiterForTest();
   });
@@ -176,6 +178,55 @@ describe("api client", () => {
 
       await expect(api.get("/api/me")).rejects.toThrow("401");
       expect(navigateMock).toHaveBeenCalledWith("/login");
+    });
+
+    // A credential session (ADR-030 D3) has no account: the username/password
+    // form is a dead end for it. The 401 that ends such a session — staff
+    // revocation, expiry — must land on the same end state as its logout.
+    it("routes a credential session's 401 to the session-ended page, not the account login (#645)", async () => {
+      const navigateMock = vi.fn();
+      setNavigate(navigateMock);
+      setSessionPrincipal("candidate_session");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response(null, { status: 401 })),
+      );
+
+      await expect(api.get("/api/me")).rejects.toThrow("401");
+      expect(navigateMock).toHaveBeenCalledWith("/admission/ended");
+    });
+
+    it("keeps an account principal's 401 on the login page", async () => {
+      const navigateMock = vi.fn();
+      setNavigate(navigateMock);
+      setSessionPrincipal("user");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response(null, { status: 401 })),
+      );
+
+      await expect(api.get("/api/me")).rejects.toThrow("401");
+      expect(navigateMock).toHaveBeenCalledWith("/login");
+    });
+
+    it("does not redirect a 401 raised on the session-ended page itself", async () => {
+      // The anonymous session-restore probe 401s by design on this public
+      // page; redirecting would re-enter the very page it is on.
+      window.history.replaceState({}, "", "/admission/ended");
+      const navigateMock = vi.fn();
+      setNavigate(navigateMock);
+      setSessionPrincipal("candidate_session");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response(null, { status: 401 })),
+      );
+
+      try {
+        await expect(api.get("/api/me")).rejects.toThrow("401");
+        expect(navigateMock).not.toHaveBeenCalled();
+      } finally {
+        window.history.replaceState({}, "", "/");
+      }
     });
 
     it("does not redirect when the caller superseded the request (aborted signal)", async () => {
@@ -757,6 +808,7 @@ describe("api client — X-Request-Id success-path consumption (#865)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     setNavigate(() => {});
+    setSessionPrincipal(null);
     vi.clearAllMocks();
     __resetNetworkFailureLimiterForTest();
   });

@@ -16,8 +16,10 @@ import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, setNavigate } from "@/lib/api";
+import { setSessionPrincipal } from "@/lib/sessionPrincipal";
 import { getApiErrorMessage } from "@/lib/apiErrors";
-import { defaultLandingPath } from "@/lib/capabilities";
+import { defaultLandingPath, isCredentialSession } from "@/lib/capabilities";
+import { routes } from "@/lib/routes";
 
 /** User shape returned by the /api/auth/me endpoint. */
 type SessionUser = MeResponse;
@@ -79,6 +81,17 @@ export function AuthProvider({
     return () => setNavigate(() => {});
   }, [navigate]);
 
+  // The unauthenticated landing depends on which lifecycle the tab's session
+  // has; a 401 response and a cleared user have no other way to learn it.
+  // Only a KNOWN session is published and nothing here ever forgets it: "no
+  // user" is also the state of a tab whose session is merely not restored,
+  // was just ended server-side, or is logging out — the exam shell's guard
+  // reads the registry in exactly that last render.
+  const principal = user?.principal ?? null;
+  useEffect(() => {
+    if (principal !== null) setSessionPrincipal(principal);
+  }, [principal]);
+
   useEffect(() => {
     if (!restoreSession || initialUser) return;
     const epoch = sessionEpochRef.current;
@@ -127,13 +140,20 @@ export function AuthProvider({
   }
 
   async function logout() {
+    // Captured BEFORE the request: the session state is cleared below, and
+    // the landing depends on which lifecycle is ending. An account can sign
+    // in again on /login; a credential session (ADR-030 D3) has no account,
+    // so the username/password form is a page it could never leave.
+    const wasCredentialSession = user !== null && isCredentialSession(user);
     setIsLoggingOut(true);
     try {
       await api.post<void>("/api/auth/logout");
       supersedeRestoreProbe();
       setIsRestoringSession(false);
       setUser(null);
-      navigate("/login");
+      navigate(
+        wasCredentialSession ? routes.admissionSessionEnded : routes.login,
+      );
     } catch (e) {
       // Fail-closed server contract (#1079 WP-01): a non-2xx logout means
       // the credential was NOT revoked. No success may be claimed — the

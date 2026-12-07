@@ -68,6 +68,7 @@ describe("projectClientEventRoute — legitimate navigation (utility retention)"
   const cases: Array<[string, string | null]> = [
     ["/login", "/login"],
     ["/reset-password", "/reset-password"],
+    ["/admission/ended", "/admission/ended"],
     ["/admin", "/admin"],
     ["/admin/users", "/admin/users"],
     ["/admin/questions/new", "/admin/questions/new"],
@@ -98,7 +99,7 @@ describe("projectClientEventRoute — legitimate navigation (utility retention)"
 
   it("keeps the legitimate match rate over every declared template", () => {
     // Substitute a realistic dynamic id into every param segment of every
-    // template — all 49 must still resolve to their own template. This pins
+    // template — each one must still resolve to its own template. This pins
     // the investigation-utility claim: no legitimate SPA page loses its route.
     for (const t of SPA_ROUTE_TEMPLATES) {
       const concrete = t

@@ -4,6 +4,7 @@ import { routes } from "@/lib/routes";
 import { logger } from "@/lib/logger";
 import { createTelemetryRateLimiter } from "@/lib/telemetryRateLimit";
 import type { ErrorResponse } from "@exam/contracts";
+import { unauthenticatedLanding } from "@/lib/sessionPrincipal";
 
 /** Base URL for API requests, derived from the VITE_API_BASE_URL env var. */
 const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -160,9 +161,10 @@ function toPathCategory(path: string): string {
 /**
  * Anonymous-legal surfaces: the session-restore probe (`/api/auth/me`) 401s
  * BY DESIGN for a visitor without a cookie (#297 added several such public
- * pages). Redirecting them to /login would bounce the very page they opened;
- * protected-route entry is owned by the admin layout guard, not by this
- * global interceptor.
+ * pages). Redirecting them would bounce the very page they opened;
+ * protected-route entry is owned by the layout guards (the exam shell's
+ * shares this interceptor's landing authority — an account-only tree has no
+ * second lifecycle to tell apart).
  */
 const ANONYMOUS_LEGAL_PATHS = new Set<string>([
   routes.login,
@@ -170,11 +172,13 @@ const ANONYMOUS_LEGAL_PATHS = new Set<string>([
   routes.inviteAccept,
   routes.forgotPassword,
   routes.resetPassword,
+  // The end state of a credential session is anonymous by construction.
+  routes.admissionSessionEnded,
 ]);
 
 /**
- * Registers a navigation callback so the API layer can redirect to
- * /login on 401 responses.
+ * Registers a navigation callback so the API layer can redirect an
+ * unauthenticated tab on 401 responses (see {@link unauthenticatedLanding}).
  */
 export function setNavigate(fn: (path: string) => void) {
   navigateFn = fn;
@@ -328,7 +332,7 @@ async function requestWithMeta<T>(
         !init?.signal?.aborted &&
         !ANONYMOUS_LEGAL_PATHS.has(window.location.pathname)
       ) {
-        navigateFn?.("/login");
+        navigateFn?.(unauthenticatedLanding());
       }
       throw await responseToApiError(response);
     }

@@ -6,6 +6,10 @@ describe("routes", () => {
     expect(routes.login).toBe("/login");
   });
 
+  it("has the public end state of a credential session", () => {
+    expect(routes.admissionSessionEnded).toBe("/admission/ended");
+  });
+
   it("has admin routes", () => {
     expect(routes.admin.dashboard).toBe("/admin/dashboard");
     expect(routes.admin.users).toBe("/admin/users");

@@ -2,8 +2,9 @@ import type { MeResponse } from "@exam/contracts";
 import { permissionsForRole } from "@exam/authz";
 import { SUPPORTED_PRODUCT_CAPABILITIES } from "@exam/domain";
 import { render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppSidebar } from "./AppSidebar";
 import { AdminLayout } from "./AdminLayout";
 import { BrandHeader } from "./BrandHeader";
@@ -14,6 +15,12 @@ import { PlaceholderPage } from "@/pages/PlaceholderPage";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProductProjectionProvider } from "@/contexts/ProductProjectionContext";
 import type { ProductProjection } from "@/lib/productProjection";
+import { setSessionPrincipal } from "@/lib/sessionPrincipal";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  setSessionPrincipal(null);
+});
 
 const standardCeiling: ProductProjection = {
   revision: 1,
@@ -22,6 +29,7 @@ const standardCeiling: ProductProjection = {
 };
 
 const admin: MeResponse = {
+  principal: "user",
   id: "00000000-0000-4000-8000-000000000001",
   organizationId: "00000000-0000-4000-8000-000000000010",
   username: "admin",
@@ -37,6 +45,18 @@ const candidate: MeResponse = {
   name: "考生",
   role: "Candidate",
   capabilities: [...permissionsForRole("Candidate")],
+};
+
+/**
+ * A roster candidate's credential session (ADR-030 D3): no account behind
+ * it, the projected Candidate role, distinguished only by `principal`.
+ */
+const rosterCandidate: MeResponse = {
+  ...candidate,
+  principal: "candidate_session",
+  id: "00000000-0000-4000-8000-000000000002",
+  username: "roster-00000000",
+  name: "名册考生",
 };
 
 const teacher: MeResponse = {
@@ -487,6 +507,98 @@ describe("layout shells", () => {
       "/exam/list",
     );
     expect(screen.getByTestId("exam-layout")).toBeInTheDocument();
+  });
+
+  describe("ExamLayout account menu by session principal (#645)", () => {
+    function renderExamShell(user: MeResponse) {
+      return renderWithProviders(
+        <AuthProvider initialUser={user}>
+          <Routes>
+            <Route path="/exam/list" element={<ExamLayout />} />
+          </Routes>
+        </AuthProvider>,
+        "/exam/list",
+      );
+    }
+
+    it("offers an account candidate both the account settings and logout", async () => {
+      renderExamShell(candidate);
+
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "账号菜单" }));
+
+      expect(await screen.findByText("账号设置")).toBeInTheDocument();
+      expect(screen.getByText("退出登录")).toBeInTheDocument();
+    });
+
+    it("hides the account settings from a credential session — there is no account to set", async () => {
+      renderExamShell(rosterCandidate);
+
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "账号菜单" }));
+
+      // The logout entry (the only item) proves the menu actually opened.
+      expect(await screen.findByText("退出登录")).toBeInTheDocument();
+      expect(screen.queryByText("账号设置")).toBeNull();
+    });
+  });
+
+  describe("ExamLayout logout landing by session principal (#645)", () => {
+    // Logout is TWO navigations racing for one tab: AuthProvider's own, and
+    // the shell's unauthenticated guard, which is still mounted for the
+    // render in which the user is already cleared but the router has not
+    // left the exam tree yet. A real browser consistently shows the guard's
+    // winning — so both must name the SAME page, or the account login pulls
+    // back the candidate who can never leave it. Composed from the real
+    // AuthProvider, router and shell: no single piece shows the race.
+    function CurrentPath() {
+      const location = useLocation();
+      return <span data-testid="current-path">{location.pathname}</span>;
+    }
+
+    async function logoutFromExamShell(user: MeResponse) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response(null, { status: 204 })),
+      );
+      render(
+        <MemoryRouter initialEntries={["/exam/attempt-1/result"]}>
+          <AuthProvider initialUser={user}>
+            <CurrentPath />
+            <Routes>
+              <Route path="/exam" element={<ExamLayout />}>
+                <Route path=":attemptId/result" element={<div />} />
+              </Route>
+              <Route path="/login" element={<div>login page</div>} />
+              <Route
+                path="/admission/ended"
+                element={<div>session ended page</div>}
+              />
+            </Routes>
+          </AuthProvider>
+        </MemoryRouter>,
+      );
+
+      const user_ = userEvent.setup();
+      await user_.click(screen.getByRole("button", { name: "账号菜单" }));
+      await user_.click(await screen.findByText("退出登录"));
+    }
+
+    it("lands a credential session on the session-ended page — the shell's own guard must not pull it back to the login", async () => {
+      await logoutFromExamShell(rosterCandidate);
+
+      expect(screen.getByTestId("current-path")).toHaveTextContent(
+        "/admission/ended",
+      );
+      expect(screen.queryByText("login page")).toBeNull();
+    });
+
+    it("lands an account candidate on the login page", async () => {
+      await logoutFromExamShell(candidate);
+
+      expect(screen.getByTestId("current-path")).toHaveTextContent("/login");
+      expect(screen.queryByText("session ended page")).toBeNull();
+    });
   });
 
   // ── RBAC-M10-E-FRONTEND-MULTI-ROLE-SHELL-CORRECTIVE-1 ──
