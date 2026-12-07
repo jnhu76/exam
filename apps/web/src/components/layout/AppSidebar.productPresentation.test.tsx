@@ -24,6 +24,7 @@ import { AuthProvider } from "@/contexts/AuthContext";
  * projection, so a bounded subset re-enabling the capability re-shows it.
  */
 const admin: MeResponse = {
+  principal: "user",
   id: "00000000-0000-4000-8000-000000000001",
   organizationId: "00000000-0000-4000-8000-000000000010",
   username: "admin",

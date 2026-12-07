@@ -221,6 +221,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "principal": {
+                      "type": "string",
+                      "enum": ["user", "candidate_session"]
                     }
                   },
                   "required": [
@@ -229,7 +233,8 @@
                     "name",
                     "role",
                     "organizationId",
-                    "capabilities"
+                    "capabilities",
+                    "principal"
                   ],
                   "additionalProperties": false
                 }
@@ -412,6 +417,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "principal": {
+                      "type": "string",
+                      "enum": ["user", "candidate_session"]
                     }
                   },
                   "required": [
@@ -420,7 +429,8 @@
                     "name",
                     "role",
                     "organizationId",
-                    "capabilities"
+                    "capabilities",
+                    "principal"
                   ],
                   "additionalProperties": false
                 }
@@ -713,6 +723,10 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "principal": {
+                      "type": "string",
+                      "enum": ["user", "candidate_session"]
                     }
                   },
                   "required": [
@@ -721,7 +735,8 @@
                     "name",
                     "role",
                     "organizationId",
-                    "capabilities"
+                    "capabilities",
+                    "principal"
                   ],
                   "additionalProperties": false
                 }

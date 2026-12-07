@@ -169,6 +169,7 @@ export function telemetryEvents(
 /** The candidate session every suite mounts AuthProvider with. */
 export function candidateUser(): MeResponse {
   return {
+    principal: "user",
     id: "c1",
     username: "candidate",
     name: "Candidate",

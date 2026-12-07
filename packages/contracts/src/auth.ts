@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RequestPrincipalKind } from "@exam/domain";
 import { RoleSchema } from "./user.js";
 import { passwordField, passwordLoginField } from "./passwordPolicy.js";
 
@@ -44,9 +45,21 @@ export const LoginRequestSchema = z.object({
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
 /**
+ * The kind of authenticated principal behind a session: an account (`user`,
+ * ADR-010) or a roster candidate's credential session
+ * (`candidate_session`, ADR-030 D3). Mirrors `RequestPrincipalKind` in
+ * `@exam/domain` (single source of truth = the domain union); the two kinds
+ * have different lifecycles — only an account can sign in again by itself.
+ */
+export const PrincipalSchema = z.enum(["user", "candidate_session"]);
+
+/** The canonical principal kind (re-exported from `@exam/domain`). */
+export type Principal = RequestPrincipalKind;
+
+/**
  * Response schema returned after successful login, including user identity,
  * role, and the actor's effective capability set (the union of all active
- * role assignments' presets).
+ * role assignments' presets). A login is always an account principal.
  */
 export const LoginResponseSchema = z.object({
   id: z.string().uuid(),
@@ -55,6 +68,7 @@ export const LoginResponseSchema = z.object({
   role: RoleSchema,
   organizationId: z.string().uuid(),
   capabilities: z.array(z.string()),
+  principal: PrincipalSchema,
 });
 
 /** Type for a login response. */
@@ -70,6 +84,12 @@ export type LoginResponse = z.infer<typeof LoginResponseSchema>;
  * from `user_role_assignments`. Clients must never re-derive visibility from
  * the primary role (`presetFor(user.role)`): that projection hides
  * secondary-role capabilities from navigation.
+ *
+ * `principal` tells the client which lifecycle the session has. It is the
+ * ONLY discriminator a client may use for that: `role` and `name` look the
+ * same for both kinds (a credential session projects the Candidate role and
+ * the roster snapshot's name), and capabilities are an authorization input,
+ * not an identity.
  */
 export const MeResponseSchema = z.object({
   id: z.string().uuid(),
@@ -78,6 +98,7 @@ export const MeResponseSchema = z.object({
   role: RoleSchema,
   organizationId: z.string().uuid(),
   capabilities: z.array(z.string()),
+  principal: PrincipalSchema,
 });
 
 /** Type for the current-user profile response. */

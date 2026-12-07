@@ -139,6 +139,7 @@ function renderAt(
     <MemoryRouter initialEntries={[entry]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "admin-1",
           username: "admin",
           name: "Admin",

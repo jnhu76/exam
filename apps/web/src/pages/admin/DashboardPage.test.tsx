@@ -48,6 +48,7 @@ function renderPage() {
     <MemoryRouter initialEntries={["/admin/dashboard"]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "1",
           username: "admin",
           name: "Admin",
@@ -415,6 +416,7 @@ describe("DashboardPage", () => {
         <MemoryRouter initialEntries={["/admin/dashboard"]}>
           <AuthProvider
             initialUser={{
+              principal: "user",
               id: "1",
               username: "admin",
               name: "Admin",

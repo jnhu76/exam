@@ -102,9 +102,13 @@
   "username": "admin",
   "name": "管理员",
   "role": "Admin",
-  "organizationId": "org-uuid"
+  "organizationId": "org-uuid",
+  "capabilities": ["exam.view"],
+  "principal": "user"
 }
 ```
+
+`principal` 标识会话的主体类型：登录只会建立账号会话（`user`）。
 
 **Cookie**: 设置 `auth-token` HTTP-only Cookie
 
@@ -118,7 +122,9 @@
 
 **响应** (204): 无响应体。撤销成功或无需撤销时清除 `auth-token` Cookie。
 
-**响应** (503): 有效 token 的服务端 epoch 撤销写入失败（fail-closed，#1079 WP-01）。返回标准错误体（`AUTHZ_UNAVAILABLE`），**不清除 Cookie**、不宣称登出成功；客户端应呈现失败并允许用户重试。
+请求**未携带** `auth-token` 而携带 `admission-session`（名册凭证会话，ADR-030 D3）时，登出结束的是该凭证会话：服务端吊销准入会话，并在同一事务写入一条 `admission.session.revoke` 审计（操作者为该考生）。204 时同时清除 `admission-session` 与 `attempt-lease` Cookie。登出不是交卷：作答记录与已保存答案不受影响。请求携带 `auth-token` 时只处理账号（与认证的 Cookie 优先级一致）。
+
+**响应** (503): 有效会话（账号 token / 准入会话）的服务端撤销写入失败（fail-closed，#1079 WP-01）。返回标准错误体（`AUTHZ_UNAVAILABLE`），**不清除 Cookie**、不宣称登出成功；客户端应呈现失败并允许用户重试。
 
 ```json
 {
@@ -130,13 +136,13 @@
 }
 ```
 
-**Cookie**: 204 时清除 `auth-token`；503 时保留
+**Cookie**: 204 时清除 `auth-token`（凭证会话登出时另清除 `admission-session`、`attempt-lease`）；503 时保留
 
 ---
 
 ### GET /auth/me
 
-**权限**: 需要认证
+**权限**: 需要认证（账号 Cookie，或名册凭证会话的 `admission-session` Cookie）
 
 **响应** (200):
 
@@ -146,10 +152,13 @@
   "username": "admin",
   "name": "管理员",
   "role": "Admin",
-  "organizationId": "org-uuid"
+  "organizationId": "org-uuid",
+  "capabilities": ["exam.view"],
+  "principal": "user"
 }
 ```
 
+`principal` 是客户端区分会话生命周期的**唯一**判别字段（`role` 与 `name` 对两类会话看起来相同，`capabilities` 只是授权输入）：`user` 为账号会话；`candidate_session` 为名册凭证会话（ADR-030 D3）——`id` 为考生档案 id、`name` 为名册快照姓名、`role` 恒为 `Candidate`，且无法自行重新登录。
 ---
 
 ### PATCH /auth/me/password

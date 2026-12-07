@@ -133,6 +133,7 @@ function renderPage(initialEntry: string | string[] = "/admin/exams") {
     >
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "1",
           username: "admin",
           name: "Admin",

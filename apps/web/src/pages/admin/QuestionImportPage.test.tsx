@@ -61,6 +61,7 @@ function renderPage(apiImpl?: (...args: unknown[]) => Promise<unknown>) {
     <MemoryRouter initialEntries={["/admin/questions/import"]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "1",
           username: "admin",
           name: "Admin",

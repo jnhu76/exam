@@ -133,6 +133,7 @@ function renderPage(attemptId = "attempt-1") {
     <MemoryRouter initialEntries={[`/admin/recovery/attempts/${attemptId}`]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "admin-1",
           username: "admin",
           name: "Admin",

@@ -122,6 +122,7 @@ function renderPage(initialEntries = ["/admin/recovery"]) {
     <MemoryRouter initialEntries={initialEntries}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "admin-1",
           username: "admin",
           name: "Admin",
@@ -756,6 +757,7 @@ describe("RecoveryQueuePage", () => {
       >
         <AuthProvider
           initialUser={{
+            principal: "user",
             id: "admin-1",
             username: "admin",
             name: "Admin",

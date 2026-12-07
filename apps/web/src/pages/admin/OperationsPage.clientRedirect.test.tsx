@@ -69,6 +69,7 @@ function renderOperations() {
           element={
             <AuthProvider
               initialUser={{
+                principal: "user",
                 id: "actor-1",
                 username: "actor",
                 name: "Actor",

@@ -143,6 +143,7 @@ function diagCalls() {
 
 function adminUser(overrides: Partial<MeResponse> = {}): MeResponse {
   return {
+    principal: "user",
     id: "actor-1",
     username: "actor",
     name: "Actor",
@@ -574,6 +575,7 @@ describe("OperationsPage permission & session matrix (#1032)", () => {
   it("a Teacher holding an active secondary Maintainer assignment sees the same operational projection as Admin", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     renderPage({
+      principal: "user",
       id: "actor-1",
       username: "actor",
       name: "Actor",
@@ -598,6 +600,7 @@ describe("OperationsPage permission & session matrix (#1032)", () => {
   it("does not send the diagnostics request when the capability set lacks system.diagnostics.view", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     renderPage({
+      principal: "user",
       id: "actor-1",
       username: "actor",
       name: "Actor",

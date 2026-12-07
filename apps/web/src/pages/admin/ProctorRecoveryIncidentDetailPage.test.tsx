@@ -82,6 +82,7 @@ function renderPage() {
     >
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "proctor-1",
           username: "proctor",
           name: "Proctor",

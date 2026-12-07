@@ -81,6 +81,7 @@ function renderPage() {
     <MemoryRouter initialEntries={["/admin/import-logs"]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "admin-1",
           username: "admin",
           name: "Admin",

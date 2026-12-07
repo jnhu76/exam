@@ -67,6 +67,7 @@ function LocationProbe() {
 }
 
 const candidate: MeResponse = {
+  principal: "user",
   id: "c1",
   username: "candidate",
   name: "Candidate",

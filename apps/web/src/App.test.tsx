@@ -69,6 +69,7 @@ describe("AppTitle", () => {
 describe("AdminIndexRoute", () => {
   it("redirects Teacher to the exam list instead of the Admin dashboard", () => {
     renderAdminIndex({
+      principal: "user",
       id: "teacher",
       username: "teacher",
       name: "教师",
@@ -82,6 +83,7 @@ describe("AdminIndexRoute", () => {
 
   it("redirects Proctor to the monitoring workspace", () => {
     renderAdminIndex({
+      principal: "user",
       id: "proctor",
       username: "proctor",
       name: "监考员",
