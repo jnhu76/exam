@@ -24,6 +24,9 @@ let lastUnauthenticatedCode: string | null = null;
 /** Publishes the current session's principal kind (memory only). */
 export function setSessionPrincipal(principal: SessionPrincipal | null): void {
   sessionPrincipal = principal;
+  // A newly known session supersedes an older failure code; keeping it
+  // would let a stale ADMISSION_SESSION_ENDED steer a later account logout.
+  if (principal !== null) lastUnauthenticatedCode = null;
 }
 
 /** The principal kind last published for this page lifetime. */
@@ -53,8 +56,15 @@ export function recordUnauthenticatedCode(code: string | null): void {
  *   3. the account login.
  */
 export function unauthenticatedLanding(code?: string | null): string {
-  if (code === "ADMISSION_SESSION_ENDED") return routes.admissionSessionEnded;
-  if (code == null && sessionPrincipal === "candidate_session") {
+  // No explicit code means "use the last 401 the interceptor recorded".
+  // The exam shell's guard renders in the same tick as the interceptor's
+  // navigation; without this fallback a reloaded roster session would be
+  // pulled to /login by the guard after the interceptor chose /admission/ended.
+  const effectiveCode = code === undefined ? lastUnauthenticatedCode : code;
+  if (effectiveCode === "ADMISSION_SESSION_ENDED") {
+    return routes.admissionSessionEnded;
+  }
+  if (effectiveCode == null && sessionPrincipal === "candidate_session") {
     return routes.admissionSessionEnded;
   }
   return routes.login;
