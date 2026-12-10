@@ -33,8 +33,10 @@ C1–C4 与部署预设遗留项）逐项裁决并写回（裁决原文：
    踢出。
 3. **补齐 D3 单浏览器双主体互斥与登出契约。** 废除 `#1091` 中"账号登出
    保留名册会话"的非对称行为；`redeem` / `recovery-claim` 遇有效
-   `auth-token` fail-closed，账号登录清除残留名册 Cookie，`/auth/logout`
-   对浏览器呈现的全部会话凭据执行全量吊销与清退。
+   `auth-token` fail-closed，账号登录清除残留名册 Cookie；`/auth/logout`
+   对 `auth-token` 与 `admission-session` 执行服务端吊销，并清除全部相关
+   Cookie；`attempt-lease` 仅 clear-only，不推进服务端代际（2026-12-11
+   Owner 裁决）。
 4. **补齐 D6/D8 考务读模型与执行守卫契约。** D6 增加
    `CandidateDisplayProjection` 与 exam-scoped `AdmissionConsole` 只读
    查询面（含 `lease_generation`）；D8 要求受保护 attempt 入口收敛为单一
@@ -44,6 +46,18 @@ C1–C4 与部署预设遗留项）逐项裁决并写回（裁决原文：
 本修订是 `#1089` / `#1091` 合并前重构与验收的权威依据；当前分支的
 as-built 仍未满足 D9 与 D6/D8 的新增收敛条款，合并前必须完成重构并通过
 Acceptance 13–17。
+
+2026-12-11 Owner 拍板与合并前微调（对 2026-12-10 修订的收敛，不改变
+D1/D2/D4/D5/D7）：
+
+- **Cookie `Max-Age`**：`admission-session` 与 `attempt-lease` 均不设
+  `Max-Age`（会话 Cookie）。
+- **账号登录残留名册会话**：clear-only；登录只清 Cookie，不做服务端撤销。
+- **登出 `attempt-lease`**：clear-only；只清 Cookie，不推进服务端租约代际。
+- **技术修正**：D9.2 增加 `onAttemptCreated` 事务内钩子，承接 start 的
+  `bound_attempt_id` 原子回填；D9.3 拆出 `authenticateAccount`、
+  `authenticateCandidateRuntime` 与独立双主体会话端点；D3 的
+  `ADMISSION_SESSION_ENDED` 改为按请求 Cookie 二分，消除存在性 oracle。
 
 以下为 PROPOSED 期间的历史记录（保留原文；其停止条款随本 ADR 的采纳
 已满足，"不得据此实现"的限制由上文获准后义务取代）：
@@ -128,7 +142,7 @@ Standard 部署升级不会自动启用试点。入口语义见 D7 部署预设�
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-11-23（proposed；2026-11-24、2026-11-25、2026-11-26 增量修订、2026-12-10 架构收敛修订见 Status） |
+| Date | 2026-11-23（proposed；2026-11-24、2026-11-25、2026-11-26 增量修订、2026-12-10 架构收敛修订、2026-12-11 Owner 拍板见 Status） |
 | Decision owners | jnhu76 |
 | Tracking | [#645](https://github.com/jnhu76/exam/issues/645)（产品问题）、[#678](https://github.com/jnhu76/exam/issues/678)（能力组合载体。本草案引用的设计素材原文出自其正文折叠的**工程演进基线 r3**（2026-11-20）§7.1/§7.2/§8；r4（2026-11-23）将该基线保留为历史依据，其现行验收口径是正文无编号的"#645 身份与换机"段，两者语义一致。下文引作"#678 r3 基线 §x.y"） |
 | Related | #587（账号登录 Argon2 包络，正交）、#316（受控/严格入场的二次身份核验，`related`，不吸收其 scope） |
@@ -458,26 +472,28 @@ admission_credentials: org + exam + roster_entry_id、token_digest（SHA-256，
 - **在考连续性：** 已绑定 attempt 且 attempt 处于未终态（`in_progress` /
   `disrupted`）的会话，只要 attempt 本身未过期（按服务器时间与冻结截止
   规则判定；无截止的 attempt 以非终态为准）且会话未被显式 `revoked_at`，
-  `authenticateCandidateRuntime`
+  candidate-runtime 认证边界（以及 `/auth/me` 的会话生命周期解析）
   **不得**仅因兑换期 `expiresAt` 到达而返回 401 把考生踢出。该规则覆盖
   考务临时延长 `closeAt` 的场景：会话的 `expiresAt` 可能早于延长后的窗口，
   此时 attempt 的截止时间是连续性权威，而不是发放时计算的会话到期时间。
 
 自然到期只影响新兑换/新入场；显式撤销（凭证/名册/会话/租约）立即生效。
-自然到期与显式撤销必须在认证边界可区分：已识别但被 `ExamSessionPolicy`
-判定为结束的会话（显式吊销，或未绑定/已绑定终态 attempt 的到期）返回
-`ADMISSION_SESSION_ENDED`（见下节）；未知令牌仍返回通用 `AUTH_REQUIRED`
-（不泄露存在性）。
+认证失败的错误码按**请求是否携带 admission-session Cookie** 二分，而不是
+按数据库是否存在该会话二分：请求没有 `auth-token` 且携带
+`admission-session` Cookie 时，无论会话未知、过期还是已吊销，认证失败一律
+返回 `401 ADMISSION_SESSION_ENDED`；只有完全没有 `admission-session`
+Cookie 时才返回通用 `AUTH_REQUIRED`。该二分不查询"该令牌是否对应一行"来
+选择错误码，因此不构成存在性 oracle；新标签页在无 `sessionStorage` 时也能
+100% 准确落到 `/admission/ended`。
 
-**Cookie 持久化契约（2026-12-10 修订，`[Owner 确认项]`）。** 会话令牌在
-兑换响应中以 HttpOnly + SameSite=Strict cookie 下发（受限 kiosk 可用显式
-header），**禁止放入 URL/query/body**；写请求另行要求同源校验
-（`Sec-Fetch-Site` 等价断言）。`admission-session` 与 `attempt-lease` 的
-推荐默认值均为**不设 `Max-Age` 的会话 Cookie**（浏览器进程退出即丢失）；
-这不是缺陷，而是与 D8"拿不出当前租约须经考务重新核验"一致的有意契约：
-浏览器进程退出后必须走考务恢复/授权换机，不得由客户端自行重建持有证明。
-若 Owner 选择设置有限 `Max-Age`，该值仍不得短于考试窗口 + 迟到缓冲，且
-不得让租约在作答中自然失效；最终取值由 Owner 拍板。
+**Cookie 持久化契约（2026-12-10 修订；2026-12-11 Owner 裁决）。** 会话
+令牌在兑换响应中以 HttpOnly + SameSite=Strict cookie 下发（受限 kiosk
+可用显式 header），**禁止放入 URL/query/body**；写请求另行要求同源校验
+（`Sec-Fetch-Site` 等价断言）。`admission-session` 与 `attempt-lease`
+均为**不设 `Max-Age` 的会话 Cookie**（浏览器进程退出即丢失）。这不是
+缺陷，而是与 D8"拿不出当前租约须经考务重新核验"一致的有意契约：浏览器
+进程退出后必须走考务恢复/授权换机，不得由客户端自行重建持有证明；公用
+机房关闭浏览器后，下一人也不能直接接管上一个会话。
 
 **会话重建（`session.reissue`）的交付——操作员不可见明文令牌：** 重建是考务
 授权命令，但新会话令牌必须只落在新端设备，不能落在操作员控制台：
@@ -497,8 +513,9 @@ header），**禁止放入 URL/query/body**；写请求另行要求同源校验
 把会话令牌显示为可复制文本、URL 或日志。
 
 **考生会话主体（amends ADR-010 的具名范围；2026-12-10 修订）：** 准入会话
-是一个 org-anchored、考试范围的请求主体，**不是 `users` 行**。认证边界在
-验证会话后直接构造 `CandidateActor`（D9），而**不再**把
+是一个 org-anchored、考试范围的请求主体，**不是 `users` 行**。
+candidate-runtime 认证边界在验证会话后直接构造 `CandidateActor`（D9），
+而**不再**把
 `RequestContext` 扩展为 `user | candidate_session` 联合类型，也**不再**保留
 `actorId: ""` 语义。`CandidateActor` 只对显式声明 `candidate_runtime` 的
 路由开放；账号专属路由、管理端路由与账号 Repo 继续使用强类型
@@ -506,7 +523,9 @@ header），**禁止放入 URL/query/body**；写请求另行要求同源校验
 `user_role_assignments`；其能力集固定为该考试范围内的 Candidate own-scope
 子集（`ExamTake`、`AttemptViewOwn`、`AttemptStart`、`AttemptAnswerSave`、
 `AttemptSubmit`、`AttemptRestore`、`AttemptHeartbeatSend`），定义在
-`@exam/authz` 的单一常量中，并与凭证 scope 取交集：
+`@exam/authz` 的单一常量中，并与凭证 scope 取交集。`/auth/me` 与
+`/auth/logout` 是独立的双主体会话端点，不强制构造 `CandidateActor`；
+其名册分支仍复用同一 `ExamSessionPolicy`（D9.3）。
 
 - 所有 candidate 读入口（考试列表/详情、attempt 读面、结果面）对凭证主体
   只能返回本会话 `examId` 的资源；同一考生的其他考试、同场他人、其他机构
@@ -531,29 +550,34 @@ header），**禁止放入 URL/query/body**；写请求另行要求同源校验
   `ACCOUNT_SESSION_ACTIVE`，提示先退出当前账号，防止考务在同一浏览器
   误覆盖或混用身份。无效/过期 token 不构成双主体，按缺失处理；不得因
   残留的失效 Cookie 阻塞名册入场。
-- **账号登录清退名册残留。** `POST /api/auth/login` 成功后，服务端必须
-  主动清除可能残留的 `admission-session` 与 `attempt-lease` Cookie，使
-  浏览器不能在同一标签页静默回落到上一个名册考生。`[Owner 确认项]`：
-  是否同时服务端撤销可解析的残留名册会话；本稿按最小契约只要求清除，
-  推荐不在登录路径引入额外的 fail-closed 依赖（撤销失败不应阻断账号登录）。
-- **登出全量清退。** 无论当前生效主体是账号还是名册会话，
-  `POST /api/auth/logout` 必须对浏览器**呈现的所有会话凭据**执行服务端
-  吊销：`auth-token` 的 `authEpoch` CAS 与 `admission-session` 的
-  `revoked_at` CAS 都在各自的所有权与幂等规则下执行；可解析的
-  `attempt-lease` 活跃租约也必须在登出流程中失效（`revoked_at` 或代际
-  推进），不得只清 Cookie 而留下服务端可用租约。任一吊销无法持久化即
-  fail-closed 返回 `503`，且不得清除任何 Cookie（重试可幂等重放）。
-  成功后清除 `auth-token`、`admission-session`、`attempt-lease` 全部
-  Cookie。禁止出现"退出账号后浏览器自动回落为上一个名册考生"的残留态。
-  登出不是交卷：attempt 保持 `in_progress`、已确认答案与原截止时间不变；
-  继续作答必须重新入场或走考务恢复/授权换机。登出路径的租约撤销是凭据
-  持有人对自己会话凭据的撤销，不是 D8 的考务 `revoke` 命令；后者仍是
-  Admin-only 且用于撤销他人的作答授权。
-- **可判别的会话结束。** 对已识别但被 `ExamSessionPolicy` 判定为结束的
-  `admission-session`（显式吊销，或未绑定/终态 attempt 的到期），受保护
-  入口返回 `401` + `ADMISSION_SESSION_ENDED`，供前端统一落到
-  `/admission/ended`；未知令牌仍返回通用 `AUTH_REQUIRED`（不构成存在性
-  oracle）。前端不得再依赖单标签页 `sessionStorage` 猜测主体类型。
+- **账号登录清退名册残留（2026-12-11 Owner 裁决）。** `POST /api/auth/login`
+  成功后，服务端主动清除可能残留的 `admission-session` 与
+  `attempt-lease` Cookie；这是 **clear-only**，不在登录路径服务端撤销
+  名册会话，避免给登录引入名册表依赖和额外 fail-closed 故障面。浏览器
+  不能在同一标签页静默回落到上一个名册考生。
+- **登出清退（2026-12-11 Owner 裁决）。** 无论当前生效主体是账号还是
+  名册会话，`POST /api/auth/logout` 对 `auth-token` 与 `admission-session`
+  执行服务端吊销：`auth-token` 的 `authEpoch` CAS 与 `admission-session`
+  的 `revoked_at` CAS 都在各自的所有权与幂等规则下执行；任一吊销无法
+  持久化即 fail-closed 返回 `503`，且不得清除任何 Cookie（重试可幂等
+  重放）。`attempt-lease` 为 **clear-only**：只清除浏览器 Cookie，不
+  `revoked_at`、不推进租约代际。理由是：`auth-token` 或
+  `admission-session` 一旦失效，孤立租约令牌本就无法通过认证；在
+  `/auth/logout` 推进租约代际会把 account-session 反向耦合进
+  attempt-lease 写事务，并让账号考生在同一设备"退出重登"后被迫找考务
+  换机。成功后清除 `auth-token`、`admission-session`、`attempt-lease`
+  全部 Cookie。禁止出现"退出账号后浏览器自动回落为上一个名册考生"的
+  残留态。登出不是交卷：attempt 保持 `in_progress`、已确认答案与原截止
+  时间不变；继续作答必须重新入场或走考务恢复/授权换机。登出路径的
+  租约 clear-only 不是 D8 的考务 `revoke` 命令；后者仍是 Admin-only 且
+  用于撤销他人的作答授权。
+- **可判别的会话结束。** 请求没有 `auth-token` 且携带
+  `admission-session` Cookie 时，受保护入口的认证失败（未知、过期或
+  已吊销）一律返回 `401` + `ADMISSION_SESSION_ENDED`，供前端统一落到
+  `/admission/ended`；只有完全没有 `admission-session` Cookie 时才返回
+  通用 `AUTH_REQUIRED`。该二分按**请求携带的 Cookie** 而非数据库记录
+  是否存在，因此不构成存在性 oracle；前端不得再依赖单标签页
+  `sessionStorage` 猜测主体类型。
 
 `ACCOUNT_SESSION_ACTIVE` 与 `ADMISSION_SESSION_ENDED` 必须登记到错误码/
 OpenAPI 与前端分支；未登记即视为未实现。
@@ -1240,6 +1264,16 @@ export interface CandidateActor {
     | { readonly kind: "admission_session"; readonly id: string };
   readonly auditActorId: string; // users.id 或 candidate:<candidateId>
   readonly capabilities: readonly PermissionKey[];
+  /**
+   * Optional transaction-scoped hook supplied by the admission adapter.
+   * Account adapter: absent/no-op. Roster adapter: mandatory; atomically
+   * backfills admission_sessions.bound_attempt_id.
+   * Runtime-only: never serialized, logged, or stored.
+   */
+  readonly onAttemptCreated?: (
+    tx: TransactionDatabase,
+    attemptId: string,
+  ) => Promise<void>;
 }
 ```
 
@@ -1268,8 +1302,37 @@ export interface CandidateActor {
   子集用于账号主体。当前 as-built 的 `plugins/auth.ts:82-90` 内联能力
   数组是重构目标。
 - `CandidateActor` 是认证边界的每请求产物，不落库、不作为 token claim、
-  不由路由 handler 自行构造；不得把 `candidateId` 伪装成 `users.id`，也
-  不得把 `CandidateActor` 降级为可空字段或字符串判别。
+  不由路由 handler 自行构造；含 `onAttemptCreated` 回调时不可序列化、
+  不可跨进程传输、不可写入日志。不得把 `candidateId` 伪装成 `users.id`，
+  也不得把 `CandidateActor` 降级为可空字段或字符串判别。
+
+**`onAttemptCreated` 事务内钩子（2026-12-11 修正）。** start 路由当前
+（`apps/api/src/routes/attempts.candidate.ts:909-915`）在创建 attempt 的
+同一事务内调用 `bindAttemptIfAbsent` 回填
+`admission_sessions.bound_attempt_id`；这不是认证读取，不能简单"收口到
+认证边界"。替代方案是把该写操作作为 `CandidateActor.onAttemptCreated`
+运行时钩子：
+
+- **账号适配器**：省略或 no-op。
+- **名册适配器**：必须提供；在 `roster-admission` 内部以 first-binding
+  CAS（`bound_attempt_id IS NULL`）写入当前会话，不得由 candidate-runtime
+  直接 import `admissionSessionRepo`。
+- candidate-runtime 只在 start 的 attempt 创建/恢复事务内、start 实际
+  返回的 attempt 行已存在且尚未提交时调用一次：
+  `await actor.onAttemptCreated?.(tx, attempt.id)`。新建 attempt 完成首次
+  绑定；resume/retaken start 走同一 first-binding CAS（同一 attempt 为
+  幂等 no-op，不同 attempt 则冲突）。回调抛错使整个 start 事务回滚
+  （fail-closed）；零行更新由适配器按 first-binding CAS 语义判定：已绑定
+  到同一 attempt 为幂等成功，绑定到其他 attempt 或并发失败则抛错回滚。
+  不得吞错或提交未绑定 attempt。
+- 回调必须由认证边界以闭包绑定 `organizationId` / `examId` / session id，
+  路由不得构造、替换或传参覆盖；它不是通用 SQL 逃生口，只允许执行 D3
+  的 `bound_attempt_id` 回填。
+- 名册 `CandidateActor` 缺少该钩子时，认证边界在构造时 fail-closed；
+  账号 `CandidateActor` 允许无钩子。
+- `CandidateActor` 因此必须定义在 API 运行时层（可依赖 `@exam/db` 的
+  `TransactionDatabase`），不放入 `packages/domain`；若未来下沉，必须
+  先把事务句柄抽象为 domain 拥有的 opaque seam，禁止 domain 依赖 Drizzle。
 
 #### D9.3 认证装饰器收窄与 `RequestContext` 净化
 
@@ -1285,27 +1348,30 @@ export interface CandidateActor {
     `actorId: ""` 为核心的联合成员）在重构完成后删除，不保留兼容壳或
     双轨类型。审计主体改由 `CandidateActor.auditActorId` 提供；D4 的
     `candidate:<candidateId>` 命名空间与 target 区分不变。
-- **显式声明路由主体域**：
-  - 拆分 `fastify.authenticateAccount`（默认，仅接受 `auth-token`，覆盖
-    通知、个人资料、管理端等账号专属路由）与
-    `fastify.authenticateCandidateRuntime`（仅挂载在考生作答运行时路由及
-    `/auth/me`、`/auth/logout`）；现有通用
-    `fastify.authenticate` 由这两个装饰器取代，不保留第三套入口或兼容
-    别名；
-  - `/auth/me` 与 `/auth/logout` 是仅有的共享生命周期路由：
-    `authenticateCandidateRuntime` 在这两条路由上可同时解析 `auth-token`
-    与 `admission-session`（`/auth/me` 对账号返回账号资料、对名册会话
-    返回会话身份；`/auth/logout` 对两种主体执行全量清退）。`/auth/logout`
-    上该解析必须以**可选模式**运行：无有效凭据不是认证失败，仍按现有
-    契约返回 204 并清 Cookie，不得被预认证 401 阻断。该 principal kind
-    分支只允许存在于这两条路由，不得进入 `candidate-runtime` 下游；
+- **显式声明路由主体域（2026-12-11 修正）**：认证边界分为三类，不得混用：
+  - `fastify.authenticateAccount`：仅接受 `auth-token`，只产出
+    `AccountRequestContext`（管理端、账号设置、通知等账号专属路由）。
+    不解析 `admission-session`，不构造 `CandidateActor`。
+  - `fastify.authenticateCandidateRuntime`：接受 `auth-token`（必须解析出
+    非空 `candidateId`）或 `admission-session`，只产出 `CandidateActor`；
+    仅挂载在考生作答运行时路由。没有 candidate profile 的
+    Admin/Teacher/Proctor 账号不得通过该边界进入 candidate-runtime。
+  - **独立双主体会话端点**：`/auth/me` 与 `/auth/logout` 使用独立的
+    `resolveSessionPrincipal`（或等价生命周期 resolver），接受
+    `auth-token` 或 `admission-session`，产出“账号会话 | 名册会话”的
+    判别结果，但**不强制构造 `CandidateActor`**。Admin/Teacher/Proctor
+    的 `/auth/me` 走账号分支；名册会话走会话身份分支；`/auth/logout` 以
+    **可选模式**运行，无有效凭据不是认证失败，仍按现有契约返回 204 并
+    清 Cookie。`/auth/me` 与 `/auth/logout` 的名册分支必须复用同一
+    `ExamSessionPolicy`，不得另写 `expiresAt` 判断。
+  - 现有通用 `fastify.authenticate` 由上述具名边界取代，不保留第三套
+    入口或兼容别名。
   - `routeRegistry` 必须为每条路由显式声明允许的主体范围
-    （`account` / `candidate_runtime` / `public`；`/auth/me` 与
-    `/auth/logout` 声明双主体范围），并由静态一致性测试保证新路由默认
-    不向名册主体开放：未声明 `candidate_runtime` 的路由收到
-    `admission-session` 时一律按未认证处理。生产拒绝由实际挂载的
-    authenticator 执行；`routeRegistry` 只承担声明与一致性测试，不得成为
-    第二套运行时授权。
+    （`account` / `candidate_runtime` / `session_lifecycle` / `public`）。
+    `/auth/me` 与 `/auth/logout` 声明 `session_lifecycle`；未声明
+    `candidate_runtime` 的路由收到 `admission-session` 时一律按未认证
+    处理。生产拒绝由实际挂载的边界执行；`routeRegistry` 只承担声明与
+    一致性测试，不得成为第二套运行时授权。
 - **`lint:arch` 静态边界守卫**：
   - 禁止 `candidate-runtime`、`attempt-lease` 及账号专属路由直接 `import`
     `roster-admission` 内部实现或名册数据库表（`exam_roster_entries`、
@@ -1316,9 +1382,13 @@ export interface CandidateActor {
   - 禁止在 `attempt-lease` 中读取 `candidate_session` 的 `examId` /
     `sessionId` 内部字段；它只消费 `CandidateActor.sessionRef` 与
     `examScope`。
-  - 当前 `apps/api/src/routes/attempts.candidate.ts` 直接 import
-    `admissionSessionRepo` 是 as-built 越界；重构后该读取由认证边界/
-    `roster-admission` 收口，`candidate-runtime` 只消费 `CandidateActor`。
+  - 当前 `apps/api/src/routes/attempts.candidate.ts:52` 直接 import
+    `admissionSessionRepo` 是 as-built 越界；start 路由
+    (`:909-915`) 需要的不是读取，而是在创建 attempt 的同一事务内原子回填
+    `admission_sessions.bound_attempt_id`。重构后由
+    `CandidateActor.onAttemptCreated` 钩子在事务内完成：账号适配器为
+    no-op，名册适配器在 `roster-admission` 内部执行 first-binding CAS；
+    `candidate-runtime` 不再 import 名册 repo，也不出现 kind 分支。
 
 #### D9.4 与既有裁决的关系
 
@@ -1495,12 +1565,16 @@ export interface CandidateActor {
 12. 终态 attempt 的换机返回 terminal 且不推进代际；终态只读面在无租约时仍可
     读（受 authenticate + capability + ownership 约束）。
 
-**2026-12-10 架构收敛验收（13–17；`#1089` / `#1091` 合并前必须逐条通过）：**
+**2026-12-10 架构收敛验收（13–17；含 2026-12-11 微调；`#1089` / `#1091`
+合并前必须逐条通过）：**
 
 13. **边界隔离。** `pnpm lint:arch` 与 routeRegistry 一致性测试证明：
     `candidate-runtime` 与 `attempt-lease` 零 `candidate_session` 判别
     分支；未声明 `candidate_runtime` 的路由拒绝名册主体；全局账号上下文
-    不存在 `actorId: ""` 的构造或传播。
+    不存在 `actorId: ""` 的构造或传播。另证明 start 创建 attempt 与
+    `admission_sessions.bound_attempt_id` 回填在同一事务：钩子抛错（含
+    绑定到其他 attempt 的冲突）时 attempt 不提交；同一 attempt 的幂等
+    重放不误回滚；`candidate-runtime` 不 import `admissionSessionRepo`。
 14. **策略关闭零额外查询。** 单测断言普通账号考试（单端关闭）下 `save`
     与 `submit` 不因租约守卫产生任何额外 `exam_attempts` / `exams` /
     `attempt_leases` 查询或额外事务。
@@ -1509,12 +1583,12 @@ export interface CandidateActor {
     且并发/代际推进下心跳仍不会被旧代际落笔。
 16. **双主体与过期契约。** 双 Cookie 矩阵测试证明：`redeem` /
     `recovery-claim` 遇有效 `auth-token` 返回
-    `409 ACCOUNT_SESSION_ACTIVE`；账号登录清除残留名册 Cookie；
-    `logout` 对全部会话凭据执行吊销并清除 `auth-token` /
-    `admission-session` / `attempt-lease`；`closeAt` 延长后已绑定未终态
-    attempt 的在考会话不被 `expiresAt` 提前 401 踢出；新标签页 401 按
-    `ADMISSION_SESSION_ENDED` / `AUTH_REQUIRED` 准确落点，不依赖
-    `sessionStorage`。
+    `409 ACCOUNT_SESSION_ACTIVE`；账号登录清除残留名册 Cookie（clear-only）；
+    `logout` 对 `auth-token` / `admission-session` 执行吊销并清除全部
+    Cookie，`attempt-lease` 为 clear-only（不推进代际）；`closeAt` 延长后
+    已绑定未终态 attempt 的在考会话不被 `expiresAt` 提前 401 踢出；带
+    `admission-session` Cookie 的 401 一律 `ADMISSION_SESSION_ENDED`，无
+    该 Cookie 才是 `AUTH_REQUIRED`，不依赖 `sessionStorage`。
 17. **考务读面闭环。** E2E 仅通过考务只读列表 API 发现 `rosterEntryId`、
     `sessionId` 与 `lease_generation`（不依赖内存缓存的前序响应 id），
     完成撤销会话与连续两次授权换机。
