@@ -189,6 +189,13 @@ const ANONYMOUS_LEGAL_PATHS = new Set<string>([
 const NO_REDIRECT_ON_401_PATHS = new Set<string>(["/api/client-events"]);
 
 /**
+ * Read-only surfaces with an in-page zero-oracle story. The candidate result
+ * page renders its ADR-030 Q8-a "no self-service" state from the 401 itself;
+ * navigating away would erase the truthful post-submission view.
+ */
+const NO_REDIRECT_ON_401_PREFIXES = ["/api/scores/attempts/"];
+
+/**
  * Registers a navigation callback so the API layer can redirect an
  * unauthenticated tab on 401 responses (see {@link unauthenticatedLanding}).
  */
@@ -348,7 +355,8 @@ async function requestWithMeta<T>(
           // on the superseded request's behalf (R-WD-1, #1054).
           !init?.signal?.aborted &&
           !ANONYMOUS_LEGAL_PATHS.has(window.location.pathname) &&
-          !NO_REDIRECT_ON_401_PATHS.has(path.split("?")[0]!)
+          !NO_REDIRECT_ON_401_PATHS.has(path.split("?")[0]!) &&
+          !NO_REDIRECT_ON_401_PREFIXES.some((prefix) => path.startsWith(prefix))
         ) {
           navigateFn?.(unauthenticatedLanding(error.code));
         }

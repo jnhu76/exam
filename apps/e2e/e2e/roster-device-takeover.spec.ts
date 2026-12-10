@@ -5,6 +5,7 @@ import {
   type APIRequestContext,
   type BrowserContext,
   type Page,
+  request as playwrightRequest,
 } from "@playwright/test";
 import { seedExam } from "../lib/seed";
 import {
@@ -218,13 +219,17 @@ async function seedTakeoverFixture(
   // it (the normal entry is the acceptance carrier).
 
   // Pacer anchors batch 1 over the API; the roster candidate joins batch 2.
-  const pacerRedeem = await request.post(
+  // ADR-030 D3 dual-principal exclusion: the admin-cookie API context cannot
+  // redeem a roster credential. Use an anonymous context for candidate calls.
+  const pacerApi = await playwrightRequest.newContext({ baseURL: BASE_URL });
+  const pacerRedeem = await pacerApi.post(
     `${BASE_URL}/api/admission-sessions/redeem`,
     { data: { token: pacerCredential } },
   );
   expect(pacerRedeem.status()).toBe(200);
   const pacerSession = cookieFrom(pacerRedeem, "admission-session");
-  await queueRosterViaApi(request, seeded.examId, pacerSession);
+  await queueRosterViaApi(pacerApi, seeded.examId, pacerSession);
+  await pacerApi.dispose();
 
   return {
     examId: seeded.examId,
