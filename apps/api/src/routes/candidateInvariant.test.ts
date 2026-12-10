@@ -98,7 +98,7 @@ describe("candidate profile invariant", () => {
     expect(Array.isArray(res.json())).toBe(true);
   });
 
-  it("candidate without profile gets empty exam list", async () => {
+  it("candidate without profile is rejected at the candidate-runtime boundary", async () => {
     const bareUserId = randomUUID();
     await ctx.db.insert(schema.users).values({
       id: bareUserId,
@@ -143,10 +143,12 @@ describe("candidate profile invariant", () => {
       url: "/api/candidate/exams",
       cookies: { "auth-token": bareToken },
     });
-    expect(res.statusCode).toBe(200);
-    // A profile-less candidate can have no enrollments, so the exam list
-    // must be empty — not merely array-shaped.
-    expect(res.json()).toEqual([]);
+    // ADR-030 D9.3: the candidate-runtime boundary requires a non-empty
+    // candidateId. An account without a candidate profile is authenticated
+    // but has no candidate runtime to enter — 403, never a fabricated empty
+    // principal.
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe("PERMISSION_DENIED");
   });
 
   it("candidate without profile cannot start exam attempt", async () => {
@@ -216,6 +218,25 @@ describe("candidate profile invariant", () => {
   });
 
   it("answer save against a nonexistent attempt is rejected with the not-found mapping", async () => {
+    // ADR-030 D9.3: the candidate-runtime boundary needs a candidate profile,
+    // so this ownership probe uses a real profile-bearing candidate rather
+    // than the profile-less seed user.
+    const candidate = await createCandidateViaApi(
+      ctx.app,
+      ctx.adminToken,
+      `invariant-test-save-${uniquePrefix()}`,
+      ctx.org.id,
+    );
+    const { signJWT } = await import("@exam/auth/session");
+    const token = signJWT(
+      {
+        actorId: candidate.userId,
+        role: "Candidate",
+        organizationId: ctx.org.id,
+        authEpoch: 0,
+      },
+      getRuntimeConfig().authSecret.jwtSecret,
+    );
     const fakeAttemptId = "00000000-0000-0000-0000-000000000000";
     const fakeQuestionId = "00000000-0000-0000-0000-000000000001";
     const res = await ctx.app.inject({
@@ -229,7 +250,7 @@ describe("candidate profile invariant", () => {
         clientSavedAt: new Date().toISOString(),
         baseVersion: 0,
       },
-      cookies: { "auth-token": ctx.candidateToken },
+      cookies: { "auth-token": token },
     });
     expect(res.statusCode).toBe(404);
   });

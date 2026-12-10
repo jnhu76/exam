@@ -220,7 +220,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/bind",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingBind,
           "candidate",
@@ -263,7 +263,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/claim",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingBind,
           "candidate",
@@ -310,7 +310,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/unbind",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingUnbind,
           "candidate",
@@ -358,7 +358,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/rebind",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingRebind,
           "candidate",

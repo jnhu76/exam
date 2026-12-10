@@ -578,7 +578,7 @@ describe("whole-application authorization route regression lock", () => {
         "/synthetic-negative-control",
         {
           preHandler: [
-            fastify.authenticate,
+            fastify.authenticateAccount,
             fastify.requireRole(["Admin"]),
             fastify.requireCapability(Permission.ExamView),
           ],

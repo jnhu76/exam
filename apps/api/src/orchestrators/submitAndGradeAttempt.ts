@@ -1,7 +1,7 @@
 import type { RequestContext, ExamAttempt } from "@exam/domain";
 import type { FastifyRequest } from "fastify";
 import { InvalidStateTransitionError, NotFoundError } from "@exam/domain";
-import type { Database } from "@exam/db/types";
+import type { Database, TenantContext } from "@exam/db/types";
 import { executeInTransaction } from "@exam/db/types";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
@@ -23,6 +23,7 @@ import {
   createInterruptionEventRepoAdapter,
 } from "../adapters/repoAdapters.js";
 import { createAttemptLeaseGuard } from "../lib/attemptLease.js";
+import type { CandidateActor } from "../types/candidateActor.js";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 
 /**
@@ -142,12 +143,12 @@ export function emitSubmitCompleted(
  */
 export async function submitAndGradeAttempt(
   db: Database,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
   attemptId: string,
   candidateProfileId: string,
   now: Date,
   audit?: { request: FastifyRequest },
-  lease?: { presentedToken: string | null },
+  lease?: { presentedToken: string | null; actor: CandidateActor },
 ): Promise<SubmitAndGradeResult> {
   const run = await executeInTransaction(db, async (tx) => {
     // EA lock-order protocol: build the engine repo pair ONCE, mint the
@@ -203,7 +204,7 @@ export async function submitAndGradeAttempt(
         if (!examRow) throw new NotFoundError("Exam not found");
         const guard = createAttemptLeaseGuard({
           db: tx,
-          ctx,
+          actor: lease.actor,
           exam: examRow,
           now,
           presentedToken: lease.presentedToken,

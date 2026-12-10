@@ -68,10 +68,8 @@ export function isScoreDenied(r: ScoreResolution): r is DeniedScope {
 
 function repoCtx(ctx: ResolverContext): TenantContext {
   return {
-    actorId: ctx.actorId,
     organizationId: ctx.organizationId,
-    role: "Admin" as TenantContext["role"],
-    permissions: [],
+    auditActorId: ctx.actorId,
   };
 }
 

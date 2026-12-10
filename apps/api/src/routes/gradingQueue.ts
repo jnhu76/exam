@@ -66,7 +66,7 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
     "/admin/grading-queue",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.GradingQueueView),
       ],
       schema: {
@@ -158,7 +158,7 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/grading-details",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.GradingDetailView,
           "attempt",
@@ -305,7 +305,7 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/grade-question",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.GradingScoreWrite,
           "attempt",

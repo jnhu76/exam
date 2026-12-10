@@ -6,9 +6,7 @@ describe("context type guards", () => {
   it("isTenantContext identifies TenantContext", () => {
     const ctx: RepoContext = {
       organizationId: "org-1",
-      actorId: "user-1",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "user-1",
     };
     expect(isTenantContext(ctx)).toBe(true);
     if (isTenantContext(ctx)) {
@@ -47,9 +45,7 @@ describe("context type guards", () => {
   it("isPlatformContext rejects TenantContext", () => {
     const ctx: RepoContext = {
       organizationId: "org-1",
-      actorId: "user-1",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "user-1",
     };
     expect(isPlatformContext(ctx)).toBe(false);
   });
@@ -67,9 +63,7 @@ describe("resolveOrganizationId / resolveOptionalOrganizationId", () => {
     const { resolveOrganizationId } = await import("../repository/baseRepo.js");
     const ctx: TenantContext = {
       organizationId: "org-1",
-      actorId: "admin",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "test-actor",
     };
     expect(resolveOrganizationId(ctx)).toBe("org-1");
   });
@@ -78,9 +72,7 @@ describe("resolveOrganizationId / resolveOptionalOrganizationId", () => {
     const { resolveOrganizationId } = await import("../repository/baseRepo.js");
     const ctx: TenantContext = {
       organizationId: "org-1",
-      actorId: "cand",
-      role: "Candidate",
-      permissions: [],
+      auditActorId: "test-actor",
     };
     expect(resolveOrganizationId(ctx)).toBe("org-1");
   });
@@ -89,9 +81,7 @@ describe("resolveOrganizationId / resolveOptionalOrganizationId", () => {
     const { resolveOrganizationId } = await import("../repository/baseRepo.js");
     const ctx: TenantContext = {
       organizationId: "org-1",
-      actorId: "admin",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "test-actor",
       targetOrganizationId: "org-2",
     };
     expect(resolveOrganizationId(ctx)).toBe("org-1");
@@ -102,9 +92,7 @@ describe("resolveOrganizationId / resolveOptionalOrganizationId", () => {
       await import("../repository/baseRepo.js");
     const ctx: TenantContext = {
       organizationId: "org-1",
-      actorId: "admin",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "test-actor",
     };
     expect(resolveOptionalOrganizationId(ctx)).toBe("org-1");
   });
@@ -114,9 +102,7 @@ describe("resolveOrganizationId / resolveOptionalOrganizationId", () => {
       await import("../repository/baseRepo.js");
     const ctx: TenantContext = {
       organizationId: "org-1",
-      actorId: "admin",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "test-actor",
       targetOrganizationId: "org-2",
     };
     expect(resolveOptionalOrganizationId(ctx)).toBe("org-1");

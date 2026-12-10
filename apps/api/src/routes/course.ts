@@ -85,7 +85,7 @@ const courseRoutes: FastifyPluginAsync = async (fastify) => {
     "/courses",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CourseView),
       ],
       schema: {
@@ -146,7 +146,7 @@ const courseRoutes: FastifyPluginAsync = async (fastify) => {
     "/courses/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.CourseView, "course", "id", {
           teacherAccess: "course_assignment_scoped",
         }),
@@ -185,7 +185,7 @@ const courseRoutes: FastifyPluginAsync = async (fastify) => {
     "/courses",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CourseCreate),
       ],
       schema: {
@@ -307,7 +307,7 @@ const courseRoutes: FastifyPluginAsync = async (fastify) => {
     "/courses/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CourseUpdate,
           "course",
@@ -390,7 +390,7 @@ const courseRoutes: FastifyPluginAsync = async (fastify) => {
     "/courses/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CourseDelete),
       ],
       schema: {

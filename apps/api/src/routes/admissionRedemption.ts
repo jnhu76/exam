@@ -8,13 +8,13 @@ import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCred
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
-import type { Exam, RequestContext } from "@exam/domain";
+import type { Exam } from "@exam/domain";
 import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
 import {
   ADMISSION_SESSION_COOKIE,
   admissionSessionCookieOptions,
-  admissionSessionExpiry,
 } from "../lib/admissionSession.js";
+import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
 
 /**
  * Credential redemption — the CANDIDATE-facing admission entry (ADR-030
@@ -120,15 +120,12 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       // Read the roster entry + exam to anchor the session before the
       // transaction. This read is only a fast refusal: the lifecycle
       // decision is re-made under a lock inside the transaction (step 2).
-      const anchorCtx: RequestContext = {
-        kind: "user",
-        actorId: "",
+      // Anonymous admission entry: the credential itself is the proof. The
+      // tenant anchor comes from the credential row; no account actor exists.
+      const anchorCtx = {
         organizationId: preview.organizationId,
-        role: "Candidate",
-        permissions: [],
-        sessionId: "admission-redemption",
-        targetOrganizationId: preview.organizationId,
-      };
+        auditActorId: "anonymous:admission-redemption",
+      } as const;
       const rosterRepo = createExamRosterRepo(fastify.db);
       const entry = await rosterRepo.findById(anchorCtx, preview.rosterEntryId);
       if (!entry || entry.status === "revoked") {

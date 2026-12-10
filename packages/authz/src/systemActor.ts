@@ -14,7 +14,7 @@
  * `[]` to stay type-correct against the legacy context shape. Audit
  * attribution uses `role: "System"` + `actorId: "system:..."`.
  */
-import type { UserRequestContext } from "@exam/domain";
+import type { AccountRequestContext } from "@exam/domain";
 import { Role } from "@exam/domain";
 
 /** Stable synthetic actor ids for the background scanners + incident detector. */
@@ -43,7 +43,7 @@ const ALLOWED_SYSTEM_ACTOR_IDS: ReadonlySet<string> = new Set(
 export function createSystemRequestContext(
   organizationId: string,
   actorId: SystemActorId,
-): UserRequestContext {
+): AccountRequestContext {
   if (!ALLOWED_SYSTEM_ACTOR_IDS.has(actorId)) {
     throw new Error(
       `Unknown system actor id: ${actorId}. Use SYSTEM_ACTOR_IDS.* from @exam/authz.`,

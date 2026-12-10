@@ -144,7 +144,7 @@ export async function registerAdminGraderAssignmentRoutes(
     "/admin/users/:userId/exam-assignments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamGraderAssignmentManage),
       ],
       schema: {
@@ -217,7 +217,7 @@ export async function registerAdminGraderAssignmentRoutes(
     "/admin/users/:userId/exam-assignments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamGraderAssignmentView),
       ],
       schema: {
@@ -265,7 +265,7 @@ export async function registerAdminGraderAssignmentRoutes(
     "/admin/users/:userId/exam-assignments/:examId/revoke",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamGraderAssignmentManage),
       ],
       schema: {

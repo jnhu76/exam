@@ -82,7 +82,7 @@ describe("Auth & Session Security Baseline (S08-lite)", () => {
     app.get(
       "/api/_test/protected",
       {
-        preHandler: [app.authenticate],
+        preHandler: [app.authenticateAccount],
       },
       async (request: FastifyRequest) => ({ actorId: request.ctx?.actorId }),
     );

@@ -176,7 +176,7 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/scores",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.ScoreAllView, "exam", "id", {
           teacherAccess: "course_assignment_scoped",
         }),
@@ -334,7 +334,10 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/scores/attempts/:attemptId",
     {
-      preHandler: [fastify.authenticate, fastify.requireScoreCapability()],
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScoreCapability(),
+      ],
       schema: {
         params: AttemptScoreParamsSchema,
         security: cookieAuth,
@@ -428,7 +431,10 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/admin/attempts/:attemptId/result",
     {
-      preHandler: [fastify.authenticate, fastify.requireScoreCapability()],
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScoreCapability(),
+      ],
       schema: {
         params: AttemptScoreParamsSchema,
         security: cookieAuth,

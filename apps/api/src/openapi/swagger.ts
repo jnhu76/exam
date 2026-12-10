@@ -21,9 +21,13 @@ import type { PermissionKey } from "@exam/authz";
  * register; they carry no runtime behavior.
  */
 export function decorateApiRouteStubs(app: FastifyInstance): void {
-  const authenticate = async () => {};
-  Object.assign(authenticate, { _isAuthenticate: true });
-  app.decorate("authenticate", authenticate);
+  const authenticateAccount = async () => {};
+  Object.assign(authenticateAccount, { _isAuthenticate: true });
+  app.decorate("authenticateAccount", authenticateAccount);
+  const authenticateCandidateRuntime = async () => {};
+  Object.assign(authenticateCandidateRuntime, { _isAuthenticate: true });
+  app.decorate("authenticateCandidateRuntime", authenticateCandidateRuntime);
+  app.decorate("resolveSessionPrincipal", () => async () => {});
   app.decorate("requireRole", () => async () => {});
   // No-op requireCapability stub so OpenAPI generation can register routes
   // gated by the capability preHandler.
@@ -92,6 +96,8 @@ export function decorateApiRouteStubs(app: FastifyInstance): void {
   app.decorate("db", null as unknown as never);
   app.decorate("now", () => new Date());
   app.decorateRequest("ctx", null as unknown as never);
+  app.decorateRequest("candidateActor", null as unknown as never);
+  app.decorateRequest("sessionPrincipals", null as unknown as never);
 }
 
 /**

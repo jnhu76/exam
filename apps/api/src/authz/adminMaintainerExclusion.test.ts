@@ -41,9 +41,7 @@ describe("Admin ↔ Maintainer mutual exclusion", () => {
     });
     ctx = {
       organizationId: orgId,
-      actorId: "test",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "test",
     };
   });
 

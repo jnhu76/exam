@@ -1,5 +1,5 @@
 import type { RequestContext, Exam } from "@exam/domain";
-import type { Database } from "@exam/db/types";
+import type { Database, TenantContext } from "@exam/db/types";
 import { executeInTransaction } from "@exam/db/types";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { checkAndUpdateExamStatus } from "@exam/exam-engine";
@@ -59,7 +59,7 @@ export async function reconcileExamForRead(
   db: Database,
   examId: string,
   now: Date,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): Promise<ReconciliationResult | null> {
   return executeInTransaction(db, async (tx) => {
     const repo = createExamRepo(tx);

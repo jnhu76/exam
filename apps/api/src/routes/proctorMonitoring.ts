@@ -59,7 +59,7 @@ const proctorMonitoringRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/proctor/exams",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamRoomView),
       ],
       schema: {
@@ -101,7 +101,7 @@ const proctorMonitoringRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/exams/:examId/proctor/attempts",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // J4-I1B (ADR-015 §8): Proctor actors additionally need an active
         // assignment to this Exam (proctorAccess = assignment_scoped).
         fastify.requireScopedCapability(
@@ -149,7 +149,7 @@ const proctorMonitoringRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/attempts/:attemptId/proctor-events",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // J4-I1B (ADR-015 §8): Proctor actors additionally need an active
         // assignment to the attempt's Exam (proctorAccess = assignment_scoped).
         fastify.requireScopedCapability(
@@ -215,7 +215,7 @@ const proctorMonitoringRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/attempts/:attemptId/proctor-incident",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.AttemptMisconductMark,
           "attempt",

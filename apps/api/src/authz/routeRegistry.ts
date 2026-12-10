@@ -52,6 +52,26 @@ export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE" | "PUT";
 export type LegacyGate = "Admin" | "Candidate" | "Admin+Candidate" | "public";
 
 /**
+ * Principal domain a route accepts (ADR-030 D9.3, 2026-12-11 correction).
+ *
+ * - `account`: `auth-token` only. A presented `admission-session` is treated
+ *   as unauthenticated (the runtime boundary is `authenticateAccount`).
+ * - `candidate_runtime`: an account with a candidate profile OR a roster
+ *   admission session, converged to `CandidateActor`.
+ * - `session_lifecycle`: `/auth/me` and `/auth/logout` only — both cookie
+ *   families, without constructing a `CandidateActor`.
+ * - `public`: no authentication boundary.
+ *
+ * This is declarative metadata for consistency tests; the mounted boundary is
+ * the runtime authority.
+ */
+export type PrincipalScope =
+  | "account"
+  | "candidate_runtime"
+  | "session_lifecycle"
+  | "public";
+
+/**
  * Route-specific eligibility denial policy for exam-eligibility routes.
  *
  * - `resource_not_found`: missing profile/enrollment → 404 (anti-enumeration).
@@ -139,6 +159,8 @@ export interface RoutePermissionRegistryEntry {
    * enumerates EVERY registry entry.
    */
   proctorAccess: ProctorAccessValue;
+  /** Principal domain this route accepts (ADR-030 D9.3). */
+  principalScope: "account" | "candidate_runtime";
   /** ADR migration stage that will enforce this entry. */
   migrationStage: number;
 }
@@ -169,6 +191,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "system.email.test",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -183,6 +206,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       runtimeAuthz: { kind: "candidate_context" },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -199,6 +223,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -215,6 +240,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -231,6 +257,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -246,6 +273,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -263,6 +291,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -278,6 +307,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -294,6 +324,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "attempt.submit",
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -309,6 +340,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -328,6 +360,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -346,6 +379,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -361,6 +395,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "candidate_runtime",
       migrationStage: 7,
     },
     {
@@ -372,6 +407,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "score",
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -387,6 +423,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "score",
       sensitive: false,
       proctorAccess: "not_applicable",
+      principalScope: "account",
       migrationStage: 7,
     },
 
@@ -401,6 +438,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "question" },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -412,6 +450,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "question",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -429,6 +468,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -440,6 +480,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "question",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -451,6 +492,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "question",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -468,6 +510,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -482,6 +525,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "candidate" },
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -493,6 +537,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -504,6 +549,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "candidate",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -515,6 +561,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -529,6 +576,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "score" },
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
 
@@ -543,6 +591,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "attempt.misconductFlagged",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -555,6 +604,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "attempt.forceSubmit",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -572,6 +622,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "attempt",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -584,6 +635,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "attempt.timeGrant",
       sensitive: true,
       proctorAccess: "deferred",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -595,6 +647,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "attempt",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -608,6 +661,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "attempt",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -620,6 +674,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "attempt.exported",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -632,6 +687,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "attempt.exported",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
 
@@ -650,6 +706,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: true,
       proctorAccess: "assignment_filtered_collection",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -662,6 +719,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "attempt" },
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -673,6 +731,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "attempt",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -690,6 +749,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       // J4-I1B (ADR-015 §16): legacy audit-only marker; the grant is removed
       // from the Proctor preset, so the route is effectively Admin-only.
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
 
@@ -704,6 +764,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "attempt" },
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -716,6 +777,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "grading.detail_viewed",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -728,6 +790,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "grading.score_entered",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
 
@@ -742,6 +805,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "user" },
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -754,6 +818,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "user.create",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -765,6 +830,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -776,6 +842,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -788,6 +855,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "user.delete",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -802,6 +870,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "export_scores",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
 
@@ -816,6 +885,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "course" },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -827,6 +897,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "course",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -839,6 +910,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "course.create",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -851,6 +923,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "course.update",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -863,6 +936,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "course.delete",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -876,6 +950,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -887,6 +962,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -898,6 +974,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -909,6 +986,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -920,6 +998,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -931,6 +1010,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "system",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -945,6 +1025,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "system",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -962,6 +1043,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "system",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -976,6 +1058,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "exam" },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -987,6 +1070,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1005,6 +1089,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.create",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1016,6 +1101,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1028,6 +1114,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.publish",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1040,6 +1127,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.close",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1052,6 +1140,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.unpublish",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1064,6 +1153,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.extend",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1076,6 +1166,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.cancel",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1088,6 +1179,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.archive",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1100,6 +1192,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.publish_results",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1112,6 +1205,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.delete",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1124,6 +1218,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "enrollment" },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1135,6 +1230,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1148,6 +1244,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1160,6 +1257,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "candidate" },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1172,6 +1270,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "candidate" },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -1186,6 +1285,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "candidate" },
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1197,6 +1297,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1208,6 +1309,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1219,6 +1321,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1232,6 +1335,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     // ── Role assignments — admin capability surface ──
@@ -1244,6 +1348,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: false,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1255,6 +1360,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1267,6 +1373,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "user.role_changed",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1279,6 +1386,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "user.role_changed",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1291,6 +1399,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "user.role_changed",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
 
@@ -1304,6 +1413,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1315,6 +1425,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1326,6 +1437,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
 
@@ -1342,6 +1454,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1353,6 +1466,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1364,6 +1478,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
 
@@ -1380,6 +1495,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1391,6 +1507,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1402,6 +1519,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "user",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
 
@@ -1415,6 +1533,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "exam",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1427,6 +1546,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "incident" },
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1438,6 +1558,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1449,6 +1570,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1460,6 +1582,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1471,6 +1594,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1482,6 +1606,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1493,6 +1618,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1504,6 +1630,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1515,6 +1642,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1526,6 +1654,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 7,
     },
 
@@ -1548,6 +1677,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resource: { type: "list", listOf: "incident" },
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1559,6 +1689,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1570,6 +1701,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
     {
@@ -1581,6 +1713,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "organization",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 8,
     },
 
@@ -1606,6 +1739,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       },
       sensitive: true,
       proctorAccess: "assignment_filtered_collection",
+      principalScope: "account",
       migrationStage: 8,
     },
     // Narrow incident detail (row + events/notes + link metadata + summaries
@@ -1624,6 +1758,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       resolver: "incident",
       sensitive: true,
       proctorAccess: "assignment_scoped",
+      principalScope: "account",
       migrationStage: 8,
     },
 
@@ -1651,6 +1786,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "admission.session.reissue",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 7,
     },
     {
@@ -1663,17 +1799,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "exam.update",
       sensitive: true,
       proctorAccess: "admin_only",
-      migrationStage: 6,
-    },
-    {
-      method: "POST",
-      path: "/admission-sessions/redeem",
-      legacyGate: "public",
-      permission: Permission.ExamTake,
-      scope: Scope.Exam,
-      resolver: "exam",
-      sensitive: false,
-      proctorAccess: "not_applicable",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1686,6 +1812,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "admission.roster.register",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1698,6 +1825,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "admission.roster.update",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1710,6 +1838,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "admission.roster.revoke",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1722,6 +1851,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "admission.credential.issue",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1734,6 +1864,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "admission.credential.revoke",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1746,6 +1877,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "admission.session.revoke",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
 
@@ -1765,6 +1897,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "candidate.binding.bind",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1777,6 +1910,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "candidate.binding.claim",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1789,6 +1923,7 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "candidate.binding.unbind",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
     {
@@ -1801,6 +1936,46 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       auditAction: "candidate.binding.rebind",
       sensitive: true,
       proctorAccess: "admin_only",
+      principalScope: "account",
       migrationStage: 6,
     },
   ];
+
+/**
+ * Principal-domain declarations for the non-capability surface (ADR-030
+ * D9.3): the public admission entries and the two session-lifecycle routes.
+ *
+ * These routes carry no capability declaration — that is the point. The
+ * public redemption/recovery entries authenticate the CREDENTIAL, and
+ * `/auth/me` + `/auth/logout` resolve a session principal without a
+ * `CandidateActor`. The runtime boundaries remain the authority; this table
+ * makes the declared principal domain explicit for consistency tests (only
+ * `candidate_runtime` and `session_lifecycle` may accept an
+ * `admission-session` cookie).
+ */
+export interface SessionSurfaceRoute {
+  method: HttpMethod;
+  /** Full API-relative path (module grouping included). */
+  path: string;
+  principalScope: "public" | "session_lifecycle";
+}
+
+export const SESSION_SURFACE_ROUTES: readonly SessionSurfaceRoute[] = [
+  {
+    method: "POST",
+    path: "/admission-sessions/redeem",
+    principalScope: "public",
+  },
+  {
+    method: "POST",
+    path: "/admission-sessions/recovery-request",
+    principalScope: "public",
+  },
+  {
+    method: "POST",
+    path: "/admission-sessions/recovery-claim",
+    principalScope: "public",
+  },
+  { method: "GET", path: "/auth/me", principalScope: "session_lifecycle" },
+  { method: "POST", path: "/auth/logout", principalScope: "session_lifecycle" },
+];

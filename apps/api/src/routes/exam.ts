@@ -465,7 +465,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamView),
       ],
       schema: {
@@ -549,7 +549,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.ExamView, "exam", "id", {
           teacherAccess: "course_assignment_scoped",
         }),
@@ -596,7 +596,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // Create-style route: the parent course id arrives in the BODY, so
         // the resolver + teacher gate validate the target course before the
         // handler runs (issue #286 §3G).
@@ -952,7 +952,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.ExamUpdate, "exam", "id", {
           teacherAccess: "course_assignment_scoped",
         }),
@@ -1420,7 +1420,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/publish",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.ExamPublish, "exam", "id", {
           teacherAccess: "course_assignment_scoped",
         }),
@@ -1518,7 +1518,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/close",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.ExamClose, "exam", "id", {
           teacherAccess: "course_assignment_scoped",
         }),
@@ -1643,7 +1643,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/unpublish",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamUnpublish),
       ],
       schema: {
@@ -1704,7 +1704,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/extend",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamExtend),
       ],
       schema: {
@@ -1793,7 +1793,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/cancel",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamCancel),
       ],
       schema: {
@@ -1882,7 +1882,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/archive",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamArchive),
       ],
       schema: {
@@ -1985,7 +1985,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/publish-results",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamResultPublish,
           "exam",
@@ -2086,7 +2086,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamDelete),
       ],
       schema: {
@@ -2131,7 +2131,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/enrollments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamEnrollmentManage,
           "exam",
@@ -2199,7 +2199,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/enrollments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamEnrollmentManage,
           "exam",
@@ -2352,7 +2352,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/enrollments/:enrollmentId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // The path's examId is the durable scope anchor; the handler still
         // verifies enrollment↔exam consistency in-transaction.
         fastify.requireScopedCapability(
@@ -2426,7 +2426,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/exams/:examId/candidates/status",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamEnrollmentManage,
           "exam",
@@ -2479,7 +2479,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/exams/:examId/admissions",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.ExamView, "exam", "examId", {
           teacherAccess: "course_assignment_scoped",
         }),

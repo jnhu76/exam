@@ -122,7 +122,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/roster",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",
@@ -211,7 +211,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/roster/:entryId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",
@@ -315,7 +315,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/roster/:entryId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",
@@ -389,7 +389,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-credentials",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionCredentialIssue,
           "exam",
@@ -491,7 +491,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-credentials/:credentialId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionCredentialRevoke,
           "exam",
@@ -566,7 +566,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-sessions/:sessionId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionSessionRevoke,
           "exam",
@@ -669,7 +669,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-sessions/recovery-requests/:requestId/approve",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionSessionReissue,
           "exam",
@@ -780,7 +780,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/roster-admission/enable",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",

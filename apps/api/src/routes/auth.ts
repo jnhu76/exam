@@ -42,13 +42,17 @@ import { createPasswordResetTokenRepo } from "@exam/db/repository/passwordResetT
 import { createEmailOutboxRepo } from "@exam/db/repository/emailOutboxRepo";
 import { executeInTransaction } from "@exam/db/types";
 import {
-  createCandidateSessionRequestContext,
   NotFoundError,
   type PublicBrandingContext,
   type RequestContext,
   type Role,
 } from "@exam/domain";
-import { AuditAction, ROLE_PRESETS } from "@exam/authz";
+import {
+  AuditAction,
+  CANDIDATE_SESSION_CAPABILITIES,
+  ROLE_PRESETS,
+  createCandidateActorId,
+} from "@exam/authz";
 import { mutateWithAuthorityInvariants } from "../authz/adminMaintainerExclusion.js";
 import {
   ADMISSION_SESSION_COOKIE,
@@ -167,22 +171,22 @@ async function logoutAdmissionSession(
   }
 
   if (session && session.revokedAt === null) {
-    const ctx: RequestContext = createCandidateSessionRequestContext({
+    // Audit subject of a roster action is the candidate namespace; the
+    // signed-in principal (if any) is a different actor.
+    const auditCtx = {
       organizationId: session.organizationId,
-      candidateId: session.candidateProfileId,
-      examId: session.examId,
-      sessionId: session.id,
-    });
+      auditActorId: createCandidateActorId(session.candidateProfileId),
+    };
     try {
       await executeInTransaction(fastify.db, async (tx) => {
         const revoked = await createAdmissionSessionRepo(tx).revokeById(
-          ctx,
+          auditCtx,
           session.id,
           fastify.now(),
         );
         // A concurrent revocation won the CAS: it owns the audit row.
         if (!revoked) return;
-        await recordAtomicHttpAudit(tx, request, ctx, {
+        await recordAtomicHttpAudit(tx, request, auditCtx, {
           action: AuditAction.AdmissionSessionRevoke,
           targetType: "admission_session",
           targetId: session.id,
@@ -283,9 +287,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
 
       const anonCtx = {
         organizationId: org.id,
-        actorId: "anonymous",
-        role: "Candidate" as const,
-        permissions: [],
+        auditActorId: "anonymous",
       };
       const user = await userRepo.findByOrganizationAndUsername(
         anonCtx,
@@ -683,11 +685,12 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/me",
     {
-      preHandler: fastify.authenticate,
+      preHandler: fastify.resolveSessionPrincipal(),
       schema: {
         security: cookieAuth,
         response: {
           200: MeResponseSchema,
+          401: ErrorResponseSchema,
           404: ErrorResponseSchema,
         },
       },
@@ -695,25 +698,64 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     /**
      * GET /me — return the currently authenticated principal's profile.
      *
-     * Requires an authenticated session: an account cookie, or — for a
-     * credential session (ADR-030 D3) — an admission-session cookie. The
-     * response shape is owned by MeResponseSchema; 404 if an account user no
-     * longer exists.
+     * Session-lifecycle endpoint (ADR-030 D9.3): an account cookie or a
+     * roster admission-session cookie both resolve here, but no
+     * `CandidateActor` is constructed — an Admin/Teacher/Proctor without a
+     * candidate profile must still be able to read `/auth/me`. The response
+     * shape is owned by MeResponseSchema; 404 if an account user no longer
+     * exists.
      */
     async (request, reply) => {
-      const ctx = getRequestContext(request);
-      // ADR-030 D3 (#645): a credential-session principal is a first-class
-      // request subject (no users row). Its /auth/me projection is the
-      // session identity: the materialized candidate profile id, a stable
-      // roster label (the session's OWN exam snapshot name when present),
-      // the fixed Candidate role and the ADR-fixed capability subset
-      // resolved at authenticate time. The SPA's session-restore probe
-      // consumes this; `principal` is what tells it this session has no
-      // account behind it (it cannot be signed into again).
-      if ("kind" in ctx && ctx.kind === "candidate_session") {
+      const principals = request.sessionPrincipals;
+      if (!principals) {
+        throw new Error("resolveSessionPrincipal preHandler missing");
+      }
+      // Account takes precedence over a residual roster cookie (login clears
+      // the roster cookies; this is the deterministic fallback).
+      const account = principals.account;
+      if (account) {
+        const ctx = account.ctx;
+        const user = await createUserRepo(fastify.db).findByOrganizationAndId(
+          ctx,
+          ctx.actorId,
+        );
+        if (!user) {
+          return reply
+            .code(404)
+            .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+        }
+        const response = MeResponseSchema.parse({
+          id: user.id,
+          username: user.username,
+          name: user.name,
+          // Role is the primary-assignment projection resolved at
+          // authentication time, NOT a fresh re-read of users.role.
+          role: ctx.role,
+          organizationId: user.organizationId,
+          // capabilities: the authoritative union resolved at authentication
+          // time from active user_role_assignments. Surfaced here (and on
+          // PATCH /me/profile) so the frontend does not have to re-derive
+          // visibility from a role preset — which would hide secondary-role
+          // capabilities from multi-role actors on session restore.
+          capabilities: ctx.capabilities,
+          principal: "user",
+        });
+        return reply.code(200).send(response);
+      }
+
+      const admission = principals.admission;
+      if (admission) {
+        const session = admission.session;
         const rosterEntry = await createExamRosterRepo(
           fastify.db,
-        ).findByCandidateProfileId(ctx, ctx.examId, ctx.candidateId);
+        ).findByCandidateProfileId(
+          {
+            organizationId: session.organizationId,
+            auditActorId: createCandidateActorId(session.candidateProfileId),
+          },
+          session.examId,
+          session.candidateProfileId,
+        );
         const snapshotName = rosterEntry?.snapshot?.name;
         const displayName =
           typeof snapshotName === "string" && snapshotName.trim() !== ""
@@ -721,51 +763,28 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             : "名册考生";
         return reply.code(200).send(
           MeResponseSchema.parse({
-            id: ctx.candidateId,
-            username: `roster-${ctx.candidateId.slice(0, 8)}`,
+            id: session.candidateProfileId,
+            username: `roster-${session.candidateProfileId.slice(0, 8)}`,
             name: displayName,
             role: "Candidate",
-            organizationId: ctx.organizationId,
-            capabilities: ctx.capabilities,
+            organizationId: session.organizationId,
+            capabilities: [...CANDIDATE_SESSION_CAPABILITIES],
             principal: "candidate_session",
           }),
         );
       }
-      const userRepo = createUserRepo(fastify.db);
-      const user = await userRepo.findByOrganizationAndId(ctx, ctx.actorId);
 
-      if (!user) {
-        return reply
-          .code(404)
-          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
-      }
-
-      const response = MeResponseSchema.parse({
-        id: user.id,
-        username: user.username,
-        name: user.name,
-        // Role is the primary-assignment projection resolved at
-        // authenticate time, NOT a fresh re-read of users.role. The two are
-        // kept in sync by syncUsersRoleFromPrimary, but the authenticated ctx
-        // is the authoritative projection for this response.
-        role: ctx.role,
-        organizationId: user.organizationId,
-        // capabilities: the authoritative union resolved at authenticate time
-        // from active user_role_assignments. Surfaced here (and on
-        // PATCH /me/profile) so the frontend does not have to re-derive
-        // visibility from presetFor(user.role) — which would hide secondary-
-        // role capabilities from multi-role actors on session restore.
-        capabilities: ctx.capabilities,
-        principal: "user",
-      });
-      return reply.code(200).send(response);
+      // resolveSessionPrincipal() (non-optional) guarantees one of the two.
+      return reply
+        .code(401)
+        .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
     },
   );
 
   fastify.patch(
     "/me/password",
     {
-      preHandler: fastify.authenticate,
+      preHandler: fastify.authenticateAccount,
       schema: {
         security: cookieAuth,
         body: ChangePasswordRequestSchema,
@@ -843,7 +862,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.patch(
     "/me/profile",
     {
-      preHandler: fastify.authenticate,
+      preHandler: fastify.authenticateAccount,
       schema: {
         security: cookieAuth,
         body: UpdateProfileRequestSchema,

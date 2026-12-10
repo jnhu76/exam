@@ -54,7 +54,7 @@ describe("permission matrix response decoding", () => {
       "/matrix-empty",
       {
         preHandler: [
-          fastify.authenticate,
+          fastify.authenticateAccount,
           fastify.requireCapability(Permission.ExamView),
         ],
       },
@@ -64,7 +64,7 @@ describe("permission matrix response decoding", () => {
       "/matrix-text",
       {
         preHandler: [
-          fastify.authenticate,
+          fastify.authenticateAccount,
           fastify.requireCapability(Permission.ExamView),
         ],
       },

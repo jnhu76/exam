@@ -286,9 +286,7 @@ describe("R-T4-1 / #1071 — deadline scanner vs held enrollment row lock", () =
       const enrollment = await enrollmentRepo.findByExamAndCandidateForUpdate(
         {
           organizationId: t.orgId,
-          actorId: t.adminUserId,
-          role: "Admin",
-          permissions: [],
+          auditActorId: t.adminUserId,
         },
         examId,
         t.candidateProfileId,

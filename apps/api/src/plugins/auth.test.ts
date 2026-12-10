@@ -112,10 +112,14 @@ async function buildAppWithAuth(): Promise<FastifyInstance> {
   await app.register(
     buildAuthPluginFp({ loadAssignmentAuthority: mockLoadAuthority() }),
   );
-  app.get("/protected", { preHandler: app.authenticate }, async (req) => ({
-    actorId: req.ctx?.actorId,
-    role: req.ctx?.role,
-  }));
+  app.get(
+    "/protected",
+    { preHandler: app.authenticateAccount },
+    async (req) => ({
+      actorId: req.ctx?.actorId,
+      role: req.ctx?.role,
+    }),
+  );
   await app.ready();
   return app;
 }
@@ -204,7 +208,7 @@ describe("auth plugin: requireCapability (RBAC runtime activation, PR #3)", () =
       "/cap",
       {
         preHandler: [
-          app.authenticate,
+          app.authenticateAccount,
           app.requireCapability(permission as never),
         ],
       },
@@ -334,10 +338,14 @@ describe("auth plugin: E14 — loader failure fails closed (503 AUTHZ_UNAVAILABL
       buildAuthPluginFp({ loadAssignmentAuthority: loader as never }),
     );
     let handlerReached = false;
-    app.get("/protected", { preHandler: app.authenticate }, async (req) => {
-      handlerReached = true;
-      return { actorId: req.ctx?.actorId };
-    });
+    app.get(
+      "/protected",
+      { preHandler: app.authenticateAccount },
+      async (req) => {
+        handlerReached = true;
+        return { actorId: req.ctx?.actorId };
+      },
+    );
     await app.ready();
     // Attach accessors so tests can inspect post-request state and the
     // captured log rows.
@@ -511,9 +519,13 @@ describe("auth plugin: user-query failure log carries requestId (#1002)", () => 
     await app.register(
       buildAuthPluginFp({ loadAssignmentAuthority: mockLoadAuthority() }),
     );
-    app.get("/protected", { preHandler: app.authenticate }, async (req) => ({
-      actorId: req.ctx?.actorId,
-    }));
+    app.get(
+      "/protected",
+      { preHandler: app.authenticateAccount },
+      async (req) => ({
+        actorId: req.ctx?.actorId,
+      }),
+    );
     await app.ready();
     Object.assign(app, { getLogLines: () => logs.parsed() });
     return app;

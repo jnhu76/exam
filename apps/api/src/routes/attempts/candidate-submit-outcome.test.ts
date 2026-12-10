@@ -30,7 +30,6 @@ import {
 import { Permission } from "@exam/authz";
 import { buildTestApp } from "../testHelpers.js";
 import { setupRequestIdHeader } from "../../plugins/requestIdHeader.js";
-import { getRequestContext } from "../helpers.js";
 import examRoutes from "../exam.js";
 import attemptRoutes from "../attempts.js";
 import { submitAndGradeAttempt } from "../../orchestrators/submitAndGradeAttempt.js";
@@ -40,7 +39,6 @@ import {
   createInterruptionEpisodeRepoAdapter,
   createInterruptionEventRepoAdapter,
 } from "../../adapters/repoAdapters.js";
-import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import {
   buildExamPayload,
   enrollCandidateForExam,
@@ -147,25 +145,21 @@ describe("candidate submit outcome — attempt.submit.completed (#1007)", () => 
         "/attempts/:attemptId/submit-postcommit-fault",
         {
           preHandler: [
-            fastify.authenticate,
+            fastify.authenticateCandidateRuntime,
             fastify.requireOwnAttempt(Permission.AttemptSubmit, "attemptId"),
           ],
         },
         async (request) => {
-          const reqCtx = getRequestContext(request);
-          const { attemptId } = request.params as { attemptId: string };
-          const profile = await createCandidateRepo(fastify.db).findByUserId(
-            reqCtx,
-            reqCtx.actorId,
-          );
-          if (!profile) {
-            throw new NotFoundError("Candidate profile not found");
+          const actor = request.candidateActor;
+          if (!actor) {
+            throw new NotFoundError("Candidate actor not available");
           }
+          const { attemptId } = request.params as { attemptId: string };
           await submitAndGradeAttempt(
             fastify.db,
-            reqCtx,
+            actor,
             attemptId,
-            profile.id,
+            actor.candidateId,
             fastify.now(),
             { request },
           );

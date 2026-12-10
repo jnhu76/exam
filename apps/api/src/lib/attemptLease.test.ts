@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Exam, RequestContext } from "@exam/domain";
+import type { Exam } from "@exam/domain";
+import type { CandidateActor } from "../types/candidateActor.js";
 import type { Database } from "@exam/db/types";
 import { createAttemptLeaseGuard } from "./attemptLease.js";
 
@@ -18,14 +19,15 @@ function makeExam(flags: Partial<Exam["controlFlags"]> = {}): Exam {
   } as Exam;
 }
 
-function accountContext(sessionId = "session-1"): RequestContext {
+function accountActor(sessionId = "session-1"): CandidateActor {
   return {
-    kind: "user",
     organizationId: "org-1",
-    actorId: "user-1",
-    role: "Candidate",
-    permissions: [],
-    sessionId,
+    candidateId: "candidate-1",
+    examScope: { kind: "all" },
+    eligibilityMode: "enrollment",
+    sessionRef: { kind: "account_session", id: sessionId },
+    auditActorId: "user-1",
+    capabilities: [],
   };
 }
 
@@ -56,7 +58,7 @@ function policyOffGuard(sessionId?: string) {
   const recorded = recordingDatabase();
   const guard = createAttemptLeaseGuard({
     db: recorded.db,
-    ctx: accountContext(sessionId),
+    actor: accountActor(sessionId),
     exam: makeExam(),
     now: NOW,
     presentedToken: null,
@@ -110,7 +112,7 @@ describe("attempt lease guard — single-device policy on", () => {
       const { db, operations } = recordingDatabase();
       const guard = createAttemptLeaseGuard({
         db,
-        ctx: accountContext(),
+        actor: accountActor(),
         exam: makeExam(flags),
         now: NOW,
         presentedToken: null,
@@ -129,7 +131,7 @@ describe("attempt lease guard — single-device policy on", () => {
     expect(() =>
       createAttemptLeaseGuard({
         db,
-        ctx: accountContext(""),
+        actor: accountActor(""),
         exam: makeExam({ requireSingleActiveDevice: true }),
         now: NOW,
         presentedToken: null,

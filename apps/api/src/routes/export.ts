@@ -34,7 +34,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/export/scores",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ScoreExport),
       ],
       schema: {

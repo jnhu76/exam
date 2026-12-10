@@ -284,9 +284,7 @@ export async function seedDemo(
 
   const demoSeedCtx: TenantContext = {
     organizationId: ids.orgId,
-    actorId: "demo-seed",
-    role: "Admin",
-    permissions: [],
+    auditActorId: "demo-seed",
   };
   const assignableRoleSet = new Set<string>(ASSIGNABLE_ROLES);
 

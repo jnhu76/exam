@@ -42,7 +42,7 @@ function resolved(ownerUserId: string | null, candidateId = "cand-1") {
       { type: "exam", id: "exam-1" },
       { type: "course", id: "course-1" },
     ],
-    ownership: { candidateId, ownerUserId },
+    ownership: { candidateId, ownerUserId, examId: "exam-1" },
   };
 }
 
@@ -66,7 +66,7 @@ function capabilitiesFor(role: string): readonly PermissionKey[] {
 
 /** Request-scoped predicate that reads ctx.capabilities. */
 function allows(request: FastifyRequest, perm: PermissionKey): boolean {
-  return (request.ctx?.capabilities ?? []).includes(perm);
+  return (request.candidateActor?.capabilities ?? []).includes(perm);
 }
 
 function makeReq(
@@ -87,6 +87,15 @@ function makeReq(
             capabilities: capabilitiesFor(role),
             permissions: [],
             sessionId: "s",
+          },
+          candidateActor: {
+            organizationId: "org-1",
+            candidateId: "cand-1",
+            examScope: { kind: "all" as const },
+            eligibilityMode: "enrollment" as const,
+            sessionRef: { kind: "account_session" as const, id: "s" },
+            auditActorId: actorId,
+            capabilities: capabilitiesFor(role),
           },
         }
       : {}),
@@ -137,10 +146,8 @@ describe("own-attempt capability preHandler", () => {
     expect(reply.sent).toEqual([]);
   });
 
-  it("returns 404 when the attempt owner is unbound (ownerUserId null)", async () => {
-    // ADR-030 D2: an unbound candidate profile has no user link, so no
-    // account actor can ever prove ownership — fail closed, never allow.
-    nextResolution = resolved(null);
+  it("returns 404 (anti-enumeration, NOT 403) when the capability holder is not the candidate", async () => {
+    nextResolution = resolved("actor-1", "cand-2");
     const req = makeReq("Candidate");
     const reply = makeReply();
     await build()(req, reply as unknown as FastifyReply);
@@ -151,16 +158,19 @@ describe("own-attempt capability preHandler", () => {
     });
   });
 
-  it("returns 404 (anti-enumeration, NOT 403) when the capability holder is not the owner", async () => {
-    nextResolution = resolved("someone-else");
+  it("returns 404 for a single-exam session reaching another exam (anti-enumeration)", async () => {
+    nextResolution = resolved("actor-1", "cand-1");
     const req = makeReq("Candidate");
+    (
+      req as unknown as { candidateActor: { examScope: unknown } }
+    ).candidateActor = {
+      ...(req as unknown as { candidateActor: object }).candidateActor,
+      examScope: { kind: "single", examId: "exam-2" },
+    };
     const reply = makeReply();
     await build()(req, reply as unknown as FastifyReply);
     expect(reply.sent).toHaveLength(1);
     expect(reply.sent[0]?.code).toBe(404);
-    expect(reply.sent[0]?.body).toMatchObject({
-      error: { code: "RESOURCE_NOT_FOUND" },
-    });
   });
 
   it("returns 403 when the preset lacks the permission (non-Candidate role)", async () => {

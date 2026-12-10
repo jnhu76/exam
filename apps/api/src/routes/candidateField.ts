@@ -80,7 +80,7 @@ const candidateFieldRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidate-fields",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateFieldView),
       ],
       schema: {
@@ -109,7 +109,7 @@ const candidateFieldRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidate-fields",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateFieldCreate),
       ],
       schema: {
@@ -193,7 +193,7 @@ const candidateFieldRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidate-fields/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateFieldUpdate),
       ],
       schema: {
@@ -317,7 +317,7 @@ const candidateFieldRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidate-fields/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateFieldDelete),
       ],
       schema: {
@@ -391,7 +391,7 @@ const candidateFieldRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidate-fields/template",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateFieldView),
       ],
       schema: {

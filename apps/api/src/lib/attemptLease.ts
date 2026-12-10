@@ -1,5 +1,5 @@
 import type { FastifyRequest } from "fastify";
-import type { Exam, RequestContext } from "@exam/domain";
+import type { Exam } from "@exam/domain";
 import {
   LeaseRevokedError,
   NotFoundError,
@@ -10,6 +10,7 @@ import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
 import type { Database } from "@exam/db/types";
 import type { RestoreHolderGeneration } from "@exam/exam-engine";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
+import type { CandidateActor } from "../types/candidateActor.js";
 
 /**
  * Answer-lease delivery, issuance and per-entry holder proof (ADR-030 D8,
@@ -65,20 +66,21 @@ export function attemptLeaseExpiry(exam: Exam, now: Date): Date {
   return new Date(now.getTime() + LEASE_UNTIMED_HYGIENE_MS);
 }
 
-/** The holder identity carried by the current authenticated principal. */
-function holderOf(ctx: RequestContext): {
+/**
+ * The holder identity carried by the authenticated principal. The entrance
+ * difference is already collapsed into `sessionRef` at the authentication
+ * boundary (ADR-030 D9.2); the lease guard never inspects a principal kind.
+ */
+function holderOf(actor: CandidateActor): {
   kind: "account_session" | "admission_session";
   sessionId: string;
 } {
-  if (ctx.sessionId.length === 0) {
+  if (actor.sessionRef.id.length === 0) {
     // A candidate runtime request always has a server-derived session id;
     // an empty one means a broken composition, not a client condition.
     throw new Error("Attempt lease issuance requires a non-empty session id");
   }
-  if ("kind" in ctx && ctx.kind === "candidate_session") {
-    return { kind: "admission_session", sessionId: ctx.sessionId };
-  }
-  return { kind: "account_session", sessionId: ctx.sessionId };
+  return { kind: actor.sessionRef.kind, sessionId: actor.sessionRef.id };
 }
 
 export interface AttemptLeaseGuard {
@@ -143,12 +145,15 @@ interface LeaseDecision {
  */
 export function createAttemptLeaseGuard(input: {
   db: Database;
-  ctx: RequestContext;
+  actor: CandidateActor;
   exam: Exam;
   now: Date;
   presentedToken: string | null;
 }): AttemptLeaseGuard {
-  const { db, ctx, exam, now, presentedToken } = input;
+  const { db, actor, exam, now, presentedToken } = input;
+  // Repositories only need the org anchor (the actor's audit projection is
+  // irrelevant to lease rows).
+  const ctx = actor;
   if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
     return LEASE_POLICY_OFF_GUARD;
   }

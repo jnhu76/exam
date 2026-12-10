@@ -61,6 +61,18 @@ function ctxAllows(
   return !!ctx && ctx.capabilities.includes(permission);
 }
 
+/**
+ * Candidate-runtime capability predicate (ADR-030 D9.2). Reads the converged
+ * `CandidateActor.capabilities` — the only principal candidate runtime routes
+ * carry. Account-only scoped/score gates keep reading `ctx`.
+ */
+function candidateRuntimeAllows(
+  request: FastifyRequest,
+  permission: PermissionKey,
+): boolean {
+  return !!request.candidateActor?.capabilities.includes(permission);
+}
+
 const authzScopedPlugin: FastifyPluginAsync = async (fastify) => {
   // Resolver registry: one DB-backed resolver per resource family the flipped
   // routes reference. Add families here as more routes adopt scoped capability.
@@ -232,7 +244,8 @@ const authzScopedPlugin: FastifyPluginAsync = async (fastify) => {
   // Preset-only gate for `GET /candidate/exams`; the handler scopes the list to
   // the candidate profile (defense-in-depth, directive §6.6). No DB resolver.
   const candidateContextHandler = buildCandidateContextCapabilityPreHandler(
-    (request: FastifyRequest, perm: PermissionKey) => ctxAllows(request, perm),
+    (request: FastifyRequest, perm: PermissionKey) =>
+      candidateRuntimeAllows(request, perm),
   );
   fastify.decorate("requireCandidateContext", (permission: PermissionKey) => {
     const handler = candidateContextHandler(permission);
@@ -250,7 +263,7 @@ const authzScopedPlugin: FastifyPluginAsync = async (fastify) => {
     db: fastify.db,
     logger: fastify.log,
     allows: (request: FastifyRequest, perm: PermissionKey) =>
-      ctxAllows(request, perm),
+      candidateRuntimeAllows(request, perm),
   });
   fastify.decorate(
     "requireExamEligibility",
@@ -285,7 +298,7 @@ const authzScopedPlugin: FastifyPluginAsync = async (fastify) => {
     db: fastify.db,
     logger: fastify.log,
     allows: (request: FastifyRequest, perm: PermissionKey) =>
-      ctxAllows(request, perm),
+      candidateRuntimeAllows(request, perm),
   });
   fastify.decorate(
     "requireOwnAttempt",

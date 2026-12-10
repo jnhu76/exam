@@ -2,7 +2,11 @@ import "fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { RequestContext, Role } from "@exam/domain";
 import type { PermissionKey, ResourceResolverKey } from "@exam/authz";
-import type { RuntimeRequestContext } from "./requestContext.js";
+import type {
+  RuntimeRequestContext,
+  SessionPrincipals,
+} from "./requestContext.js";
+import type { CandidateActor } from "./candidateActor.js";
 
 /**
  * Route-specific eligibility denial policy for exam-eligibility routes.
@@ -81,6 +85,19 @@ declare module "fastify" {
      */
     ctx?: RuntimeRequestContext;
     /**
+     * The converged candidate-runtime principal (ADR-030 D9.2). Set ONLY by
+     * `authenticateCandidateRuntime`; undefined on account-only and
+     * session-lifecycle routes. Candidate runtime handlers read this, never
+     * `ctx.kind`.
+     */
+    candidateActor?: CandidateActor;
+    /**
+     * Both presented session families, resolved by
+     * `resolveSessionPrincipal` for `/auth/me` and `/auth/logout`. The
+     * effective principal is `account ?? admission`.
+     */
+    sessionPrincipals?: SessionPrincipals;
+    /**
      * Score preHandler's authoritative own/all decision. Set
      * ONLY by `requireScoreCapability`'s preHandler after it arbitrates
      * ScoreAllView vs ScoreOwnView+ownership. Consumed by the score
@@ -91,10 +108,34 @@ declare module "fastify" {
   }
 
   interface FastifyInstance {
-    authenticate: (
+    /**
+     * Account-only authentication boundary (ADR-030 D9.3). Accepts only the
+     * `auth-token` cookie and produces `AccountRequestContext`. An
+     * `admission-session` cookie is never authenticated here; when presented
+     * without an account token the 401 carries `ADMISSION_SESSION_ENDED`.
+     */
+    authenticateAccount: (
       request: FastifyRequest,
       reply: FastifyReply,
     ) => Promise<void>;
+    /**
+     * Candidate-runtime authentication boundary (ADR-030 D9.3). Accepts an
+     * account with a candidate profile or a roster admission session and
+     * produces the single `CandidateActor`. Mounted only on candidate
+     * runtime routes.
+     */
+    authenticateCandidateRuntime: (
+      request: FastifyRequest,
+      reply: FastifyReply,
+    ) => Promise<void>;
+    /**
+     * Session-lifecycle principal resolver for `/auth/me` and `/auth/logout`
+     * (ADR-030 D9.3). `optional: true` makes absent/invalid credentials a
+     * non-failure (logout still returns 204 and clears cookies).
+     */
+    resolveSessionPrincipal: (options?: {
+      optional?: boolean;
+    }) => (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     requireRole: (
       roles: Role[],
     ) => (request: FastifyRequest, reply: FastifyReply) => Promise<void>;

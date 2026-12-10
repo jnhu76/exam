@@ -147,7 +147,7 @@ const auditRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/audit-logs",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.AuditLogView),
       ],
       schema: {
@@ -225,7 +225,7 @@ const auditRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/audit-logs/export",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.AuditLogView),
       ],
       schema: {
@@ -298,7 +298,7 @@ const auditRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/audit-log/actions",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.AuditLogView),
       ],
       schema: {

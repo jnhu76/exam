@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { RequestContext, UserRequestContext } from "@exam/domain";
+import type { AccountRequestContext, RequestContext } from "@exam/domain";
 import {
   createExamRepoAdapter,
   createAttemptRepoAdapter,
@@ -8,7 +8,7 @@ import {
   createExamEngineRepos,
 } from "./repoAdapters.js";
 
-function createCtx(overrides?: Partial<UserRequestContext>): RequestContext {
+function createCtx(overrides?: Partial<AccountRequestContext>): RequestContext {
   return {
     kind: "user" as const,
     actorId: randomUUID(),

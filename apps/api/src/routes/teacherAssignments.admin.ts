@@ -144,7 +144,7 @@ export async function registerAdminTeacherAssignmentRoutes(
     "/admin/users/:userId/course-assignments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CourseTeacherAssignmentManage),
       ],
       schema: {
@@ -222,7 +222,7 @@ export async function registerAdminTeacherAssignmentRoutes(
     "/admin/users/:userId/course-assignments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CourseTeacherAssignmentView),
       ],
       schema: {
@@ -270,7 +270,7 @@ export async function registerAdminTeacherAssignmentRoutes(
     "/admin/users/:userId/course-assignments/:courseId/revoke",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CourseTeacherAssignmentManage),
       ],
       schema: {

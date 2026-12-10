@@ -269,9 +269,14 @@ describe("logout of a credential session", () => {
     });
 
     // The replayed cookie is refused: the session was revoked server-side.
+    // ADR-030 D3 zero-oracle split: a presented admission cookie without an
+    // auth-token yields ADMISSION_SESSION_ENDED, never the existence-shaped
+    // generic code.
     const replay = await me(sessionCookie);
     expect(replay.statusCode).toBe(401);
-    expect(replay.json()).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(replay.json()).toMatchObject({
+      error: { code: "ADMISSION_SESSION_ENDED" },
+    });
 
     // One revocation, one atomic audit row; the actor is the candidate.
     const revocations = await ctx.db

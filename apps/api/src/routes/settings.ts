@@ -118,7 +118,7 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/settings",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.SettingsView),
       ],
       schema: {
@@ -147,7 +147,7 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/settings/branding",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.SettingsView),
       ],
       schema: {
@@ -178,7 +178,7 @@ const settingsRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/settings/branding",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.SettingsUpdate),
       ],
       schema: {

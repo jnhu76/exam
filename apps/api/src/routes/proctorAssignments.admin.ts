@@ -177,7 +177,7 @@ export async function registerAdminProctorAssignmentRoutes(
     "/admin/exams/:examId/proctors",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamProctorAssignmentManage,
           "exam",
@@ -280,7 +280,7 @@ export async function registerAdminProctorAssignmentRoutes(
     "/admin/exams/:examId/proctors",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamProctorAssignmentView,
           "exam",
@@ -326,7 +326,7 @@ export async function registerAdminProctorAssignmentRoutes(
     "/admin/exams/:examId/proctors/:proctorUserId/revoke",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamProctorAssignmentManage,
           "exam",

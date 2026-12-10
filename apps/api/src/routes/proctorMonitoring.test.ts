@@ -22,7 +22,7 @@ import { createAuditLogRepo } from "@exam/db/repository/auditLogRepo";
  * admin/candidate sessions; the monitoring routes are the system under test.
  */
 const combinedPlugin: FastifyPluginAsync = async (fastify) => {
-  // Note: buildTestApp registers authPlugin (fastify.authenticate/requireRole)
+  // Note: buildTestApp registers authPlugin (fastify.authenticateAccount/requireRole)
   // automatically. We only need business routes here.
   await fastify.register(courseRoutes);
   await fastify.register(questionRoutes);

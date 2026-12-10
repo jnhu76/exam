@@ -73,7 +73,7 @@ const questionRoutes: FastifyPluginAsync = async (fastify) => {
     "/questions",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.QuestionView),
       ],
       schema: {
@@ -171,7 +171,7 @@ const questionRoutes: FastifyPluginAsync = async (fastify) => {
     "/questions/tags",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.QuestionView),
       ],
       schema: {
@@ -198,7 +198,7 @@ const questionRoutes: FastifyPluginAsync = async (fastify) => {
     "/questions/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.QuestionView,
           "question",
@@ -253,7 +253,7 @@ const questionRoutes: FastifyPluginAsync = async (fastify) => {
     "/questions",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // Create-style route: the parent course id arrives in the BODY
         // (resourceIdSource), so the resolver + teacher gate validate the
         // target course (existence, org, active assignment) BEFORE creation.
@@ -375,7 +375,7 @@ const questionRoutes: FastifyPluginAsync = async (fastify) => {
     "/questions/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.QuestionUpdate,
           "question",
@@ -537,7 +537,7 @@ const questionRoutes: FastifyPluginAsync = async (fastify) => {
     "/questions/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.QuestionDelete,
           "question",
@@ -580,7 +580,7 @@ const questionRoutes: FastifyPluginAsync = async (fastify) => {
     "/questions/import",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // Create-style route: the target course id arrives in the BODY.
         fastify.requireScopedCapability(
           Permission.QuestionImport,

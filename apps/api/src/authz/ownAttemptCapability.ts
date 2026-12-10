@@ -33,6 +33,7 @@ import type { Database } from "@exam/db/types";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { type PermissionKey, type ResolverContext } from "@exam/authz";
 import { routeTemplateOf } from "../lib/logRedaction.js";
+import { examScopeAllows } from "../types/candidateActor.js";
 import {
   resolveOwnAttemptScope,
   isOwnAttemptDenied,
@@ -76,8 +77,8 @@ export function buildOwnAttemptCapabilityPreHandler(
 ) => (request: FastifyRequest, reply: FastifyReply) => Promise<void> {
   const { db, logger, allows } = input;
   return (permission, resourceIdKey) => async (request, reply) => {
-    const ctx = request.ctx;
-    if (!ctx) {
+    const actor = request.candidateActor;
+    if (!actor) {
       return reply
         .code(401)
         .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
@@ -96,8 +97,8 @@ export function buildOwnAttemptCapabilityPreHandler(
     }
 
     const resolverCtx: ResolverContext = {
-      actorId: ctx.actorId,
-      organizationId: ctx.organizationId,
+      actorId: actor.auditActorId,
+      organizationId: actor.organizationId,
     };
     const resolution: OwnAttemptResolution = await resolveOwnAttemptScope(
       db,
@@ -135,35 +136,22 @@ export function buildOwnAttemptCapabilityPreHandler(
     }
 
     // Resolved under the org anchor. Capability + ownership arbitration: the
-    // authoritative ctx.capabilities union must grant the route permission AND
-    // the attempt owner must be the actor. No ctx.role === "..." branch.
+    // principal's capability set must grant the route permission AND the
+    // attempt must belong to this candidate inside the principal's exam
+    // scope. No role-name or principal-kind branch.
     if (!allows(request, permission)) {
       return reply
         .code(403)
         .send(buildErrorResponse(request.id, "PERMISSION_DENIED"));
     }
-    // ADR-030 D2:363-366 / D3:449-455 (#645): the credential-session
-    // principal's ownership criterion is `attempt.candidateId ===
-    // principal.candidateId` AND `attempt.examId === principal.examId` —
-    // never the account binding (a roster profile is unbound). The session
-    // capability set already limits WHICH actions are reachable; this is the
-    // per-attempt resource check on top of it.
-    if ("kind" in ctx && ctx.kind === "candidate_session") {
-      const ownership = resolution.ownership;
-      if (
-        ownership.candidateId === ctx.candidateId &&
-        ownership.examId === ctx.examId
-      ) {
-        return;
-      }
-      // Anti-enumeration: any attempt outside the session's own candidate +
-      // exam is the same 404 as a nonexistent attempt.
-      return reply
-        .code(404)
-        .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
-    }
-    const ownerUserId = resolution.ownership.ownerUserId;
-    if (ownerUserId !== null && ownerUserId === ctx.actorId) {
+    // ADR-030 D9.2: ONE ownership predicate for both entrances —
+    // `attempt.candidateId === actor.candidateId` AND
+    // `examScopeAllows(actor.examScope, attempt.examId)`.
+    const ownership = resolution.ownership;
+    if (
+      ownership.candidateId === actor.candidateId &&
+      examScopeAllows(actor.examScope, ownership.examId)
+    ) {
       return;
     }
     // Capability holder but not the owner. Anti-enumeration: return 404 (not

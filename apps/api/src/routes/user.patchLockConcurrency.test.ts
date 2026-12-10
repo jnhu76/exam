@@ -253,9 +253,7 @@ describe("PATCH /users/:id — change facts computed inside the authority adviso
       });
       const ctx: TenantContext = {
         organizationId: orgId,
-        actorId: "setup",
-        role: "Admin",
-        permissions: [],
+        auditActorId: "setup",
       };
       const mkUser = async (role: AssignableRole, name: string) => {
         const user = await createUserRepo(dbMain).create(ctx, {

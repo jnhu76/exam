@@ -486,15 +486,17 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     });
     expect(rescan.statusCode, rescan.body).toBe(409);
 
-    // Q11-c regression: the admission-session principal has no client-events.
+    // Q11-c regression: client-events is an ACCOUNT-only route, so the
+    // roster principal is unauthenticated there. The zero-oracle 401 carries
+    // ADMISSION_SESSION_ENDED because the admission cookie was presented.
     const telemetry = await ctx.app.inject({
       method: "POST",
       url: "/api/client-events",
       payload: { events: [] },
       cookies: { "admission-session": newSessionCookie },
     });
-    expect(telemetry.statusCode, telemetry.body).toBe(403);
-    expect(telemetry.json().error.code).toBe("PERMISSION_DENIED");
+    expect(telemetry.statusCode, telemetry.body).toBe(401);
+    expect(telemetry.json().error.code).toBe("ADMISSION_SESSION_ENDED");
   });
 
   it("C2: session revoke blocks the old device but does not submit; recovery via reissue + takeover + claim", async () => {

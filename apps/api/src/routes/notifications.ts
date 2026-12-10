@@ -65,7 +65,7 @@ const notificationRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/notifications",
     {
-      preHandler: fastify.authenticate,
+      preHandler: fastify.authenticateAccount,
       schema: {
         querystring: NotificationListQuerySchema,
         security: cookieAuth,
@@ -105,7 +105,7 @@ const notificationRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/notifications/unread-count",
     {
-      preHandler: fastify.authenticate,
+      preHandler: fastify.authenticateAccount,
       schema: {
         security: cookieAuth,
         response: { 200: UnreadCountResponseSchema },
@@ -127,7 +127,7 @@ const notificationRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post(
     "/notifications/:id/read",
     {
-      preHandler: fastify.authenticate,
+      preHandler: fastify.authenticateAccount,
       schema: {
         params: idParamsSchema,
         security: cookieAuth,
@@ -161,7 +161,7 @@ const notificationRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post(
     "/notifications/read-all",
     {
-      preHandler: fastify.authenticate,
+      preHandler: fastify.authenticateAccount,
       schema: {
         security: cookieAuth,
         response: {

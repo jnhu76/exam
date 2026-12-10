@@ -57,7 +57,7 @@ const roleAssignmentRoutes: FastifyPluginAsync = async (fastify) => {
     "/roles/assignable",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserRoleAssign),
       ],
       schema: {
@@ -80,7 +80,7 @@ const roleAssignmentRoutes: FastifyPluginAsync = async (fastify) => {
     "/users/:id/role-assignments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserView),
       ],
       schema: {
@@ -122,7 +122,7 @@ const roleAssignmentRoutes: FastifyPluginAsync = async (fastify) => {
     "/users/:id/role-assignments",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserRoleAssign),
       ],
       schema: {
@@ -193,7 +193,7 @@ const roleAssignmentRoutes: FastifyPluginAsync = async (fastify) => {
     "/role-assignments/:assignmentId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserRoleAssign),
       ],
       schema: {
@@ -357,7 +357,7 @@ const roleAssignmentRoutes: FastifyPluginAsync = async (fastify) => {
     "/role-assignments/:assignmentId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserRoleAssign),
       ],
       schema: {

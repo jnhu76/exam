@@ -700,11 +700,23 @@ describe("assignment-backed runtime authority (E1–E16 HTTP)", () => {
       isPrimary: false,
       isActive: true,
     });
+    // ADR-030 D9.3: the candidate-runtime boundary requires a non-empty
+    // candidateId for account actors, so the multi-role actor must also have
+    // a candidate profile. The profile carries no enrollment.
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: crypto.randomUUID(),
+      organizationId: ctx.org.id,
+      userId: user.id,
+      fields: {},
+      source: "account",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
 
     // GET /api/candidate/exams is gated by requireCandidateContext(ExamTake).
     // The union includes ExamTake (from Candidate), so 200 is expected
-    // (empty list — no candidate profile or enrollments). Under Mutation F
-    // the gate would check ctx.role === "Candidate" → false → 403.
+    // (empty list — no enrollments). Under Mutation F the gate would check
+    // ctx.role === "Candidate" → false → 403.
     const res = await ctx.app.inject({
       method: "GET",
       url: "/api/candidate/exams",

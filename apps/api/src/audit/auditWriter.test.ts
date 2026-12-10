@@ -58,7 +58,7 @@ describe("owned audit writer boundary", () => {
     ctx = await buildTestApp(async (fastify) => {
       fastify.post(
         "/audit-writer/atomic",
-        { preHandler: fastify.authenticate },
+        { preHandler: fastify.authenticateAccount },
         async (request) => {
           const tenant = ensureTargetOrg(getRequestContext(request));
           const body = atomicBodySchema.parse(request.body);
@@ -76,7 +76,7 @@ describe("owned audit writer boundary", () => {
 
       fastify.post(
         "/audit-writer/best-effort",
-        { preHandler: fastify.authenticate },
+        { preHandler: fastify.authenticateAccount },
         async (request) => {
           const tenant = ensureTargetOrg(getRequestContext(request));
           const body = changedFieldsBodySchema.parse(request.body);
@@ -92,7 +92,7 @@ describe("owned audit writer boundary", () => {
 
       fastify.post(
         "/audit-writer/user-agent",
-        { preHandler: fastify.authenticate },
+        { preHandler: fastify.authenticateAccount },
         async (request) => {
           const tenant = ensureTargetOrg(getRequestContext(request));
           recordBestEffortAudit(fastify, request, tenant, {
@@ -111,7 +111,7 @@ describe("owned audit writer boundary", () => {
       // transaction, optional operation identity, no HTTP request).
       fastify.post(
         "/audit-writer/system-atomic",
-        { preHandler: fastify.authenticate },
+        { preHandler: fastify.authenticateAccount },
         async (request) => {
           const tenant = ensureTargetOrg(getRequestContext(request));
           const body = systemAtomicBodySchema.parse(request.body);
@@ -145,7 +145,7 @@ describe("owned audit writer boundary", () => {
       // operationId.
       fastify.post(
         "/audit-writer/system-atomic-force-submit",
-        { preHandler: fastify.authenticate },
+        { preHandler: fastify.authenticateAccount },
         async (request) => {
           const tenant = ensureTargetOrg(getRequestContext(request));
           const body = forceSubmitBodySchema.parse(request.body);

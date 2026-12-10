@@ -7,6 +7,7 @@ import type {
   InterruptionTimePolicy,
   RequestContext,
 } from "@exam/domain";
+import type { TenantContext } from "@exam/db/types";
 import type { createExamRepo } from "@exam/db/repository/examRepo";
 import type { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
 import type { ExamAdmissionRepository } from "@exam/exam-engine";
@@ -35,7 +36,7 @@ import { canonicalAnswerIdentity } from "@exam/exam-engine";
  */
 export function createExamRepoAdapter(
   repo: ReturnType<typeof createExamRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): ExamRepository {
   return {
     findById: async (examId) =>
@@ -121,7 +122,7 @@ function hydrateAttemptFromDb(row: unknown): ExamAttempt {
  */
 export function createAttemptRepoAdapter(
   repo: ReturnType<typeof createAttemptRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): AttemptRepository {
   return {
     findById: async (id) => {
@@ -204,7 +205,7 @@ export function createAttemptRepoAdapter(
  * by the exam-engine command functions, binding the request context. */
 export function createEnrollmentRepoAdapter(
   repo: ReturnType<typeof createEnrollmentRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): EnrollmentRepository {
   return {
     findByExamAndCandidate: async (examId, candidateId) =>
@@ -246,7 +247,7 @@ export interface ExamEngineRepos {
  * engine-facing {@link InterruptionEpisodeRepository}, binding ctx. */
 export function createInterruptionEpisodeRepoAdapter(
   repo: ReturnType<typeof createAttemptInterruptionRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): InterruptionEpisodeRepository {
   return {
     create: async (attemptId) =>
@@ -276,7 +277,7 @@ export function createInterruptionEpisodeRepoAdapter(
  * {@link InterruptionEventRepository}, binding ctx. */
 export function createInterruptionEventRepoAdapter(
   repo: ReturnType<typeof createAttemptInterruptionEventRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): InterruptionEventRepository {
   return {
     insert: async (input) =>
@@ -303,7 +304,7 @@ export function createInterruptionEventRepoAdapter(
  * {@link TimeAdjustmentRepository}, binding ctx. */
 export function createTimeAdjustmentRepoAdapter(
   repo: ReturnType<typeof createAttemptTimeAdjustmentRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): TimeAdjustmentRepository {
   return {
     insert: async (input) =>
@@ -333,7 +334,7 @@ export function createTimeAdjustmentRepoAdapter(
  * `gradeQuestion` functions, binding the request context. */
 export function createGradingWorksetRepoAdapter(
   repo: ReturnType<typeof createAttemptGradingEntryRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): GradingWorksetRepository {
   return {
     findByAttempt: async (attemptId) =>
@@ -369,7 +370,7 @@ export function createGradingWorksetRepoAdapter(
  */
 export function createIncidentGrantValidatorAdapter(
   repo: ReturnType<typeof createIncidentRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): IncidentGrantValidator {
   return {
     findForGrantValidation: async (incidentId) => {
@@ -393,7 +394,7 @@ export function createExamEngineRepos(
     attemptRepo: ReturnType<typeof createAttemptRepo>;
     enrollmentRepo: ReturnType<typeof createEnrollmentRepo>;
   },
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): ExamEngineRepos {
   return {
     exams: createExamRepoAdapter(repos.examRepo, ctx),
@@ -424,7 +425,7 @@ export function createRestoreEngineRepos(
     >;
     timeAdjustmentRepo: ReturnType<typeof createAttemptTimeAdjustmentRepo>;
   },
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): RestoreEngineRepos {
   return {
     ...createExamEngineRepos(
@@ -453,7 +454,7 @@ export function createRestoreEngineRepos(
  */
 export function createExamAdmissionRepoAdapter(
   repo: ReturnType<typeof createExamAdmissionRepo>,
-  ctx: RequestContext,
+  ctx: TenantContext | RequestContext,
 ): ExamAdmissionRepository {
   return {
     joinActive: (input) => repo.joinActive(ctx, input),

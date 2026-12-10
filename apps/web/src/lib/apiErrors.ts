@@ -81,6 +81,8 @@ const ERROR_CODE_KEYS: Record<ErrorCode, keyof typeof zhCN.errors.codes> = {
   RATE_LIMIT_UNAVAILABLE: "rateLimitUnavailable",
   LEASE_REVOKED: "leaseRevoked",
   LEASE_CONFLICT: "leaseConflict",
+  ADMISSION_SESSION_ENDED: "admissionSessionEnded",
+  ACCOUNT_SESSION_ACTIVE: "accountSessionActive",
 };
 
 /**

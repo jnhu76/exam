@@ -67,7 +67,7 @@ const invitationRoutes: FastifyPluginAsync = async (fastify) => {
     "/invitations",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserCreate),
       ],
       config: { rateLimit: { max: 20, timeWindow: 60 * 1000 } },
@@ -149,7 +149,7 @@ const invitationRoutes: FastifyPluginAsync = async (fastify) => {
     "/invitations",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserView),
       ],
       schema: {
@@ -181,7 +181,7 @@ const invitationRoutes: FastifyPluginAsync = async (fastify) => {
     "/invitations/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserCreate),
       ],
       schema: {
