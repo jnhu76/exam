@@ -21,6 +21,7 @@
  */
 import type { FastifyBaseLogger } from "fastify";
 import type { Database, TenantContext } from "@exam/db/types";
+import type { Exam } from "@exam/domain";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import {
   Scope,
@@ -47,6 +48,12 @@ export interface OwnAttemptOwnership {
    * `attempt.examId === principal.examId`).
    */
   examId: string;
+  /**
+   * Frozen exam execution policy, loaded with the authorization chain so the
+   * attempt execution gate never needs a second exams read (ADR-030 D8).
+   */
+  examControlFlags: Exam["controlFlags"];
+  examCloseAt: Date | null;
 }
 
 /**
@@ -84,6 +91,8 @@ interface LoadedOwnAttemptChain {
   resourceId: string;
   resourceOrganizationId: string;
   examId: string;
+  examControlFlags: Exam["controlFlags"];
+  examCloseAt: Date | null;
   candidateId: string | null;
   ownerUserId: string | null;
   candidateProfileOrganizationId: string | null;
@@ -136,12 +145,19 @@ export async function resolveOwnAttemptScope(
     if (!row) {
       return { denied: true, reason: "resource_not_found" };
     }
+    if (row.examControlFlags === null) {
+      // A published exam cannot carry NULL control flags (NOT NULL column);
+      // treat it as a broken parent chain rather than guessing a policy.
+      return { denied: true, reason: "broken_parent_chain" };
+    }
     const loaded: LoadedOwnAttemptChain = {
       resourceId: row.attemptId,
       resourceOrganizationId: row.attemptOrganizationId,
       // The attempt's own exam FK (NOT NULL); the chain-consistency check
       // below pins it against the joined exam row (linkedId === examId).
       examId: row.linkedExamId,
+      examControlFlags: row.examControlFlags,
+      examCloseAt: row.examCloseAt,
       candidateId: row.candidateId,
       ownerUserId: row.ownerUserId,
       candidateProfileOrganizationId: row.candidateProfileOrganizationId,
@@ -223,6 +239,8 @@ export async function resolveOwnAttemptScope(
         candidateId: loaded.candidateId,
         ownerUserId: loaded.ownerUserId,
         examId: loaded.examId,
+        examControlFlags: loaded.examControlFlags,
+        examCloseAt: loaded.examCloseAt,
       },
     };
   } catch (err) {

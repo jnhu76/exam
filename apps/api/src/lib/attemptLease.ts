@@ -54,7 +54,10 @@ const LEASE_UNTIMED_HYGIENE_MS = 365 * 24 * 60 * 60 * 1_000;
  * bound. For windowed exams it sits a day past `closeAt`; untimed exams get a
  * year. It must never be a short TTL that could evict an answering candidate.
  */
-export function attemptLeaseExpiry(exam: Exam, now: Date): Date {
+export function attemptLeaseExpiry(
+  exam: Pick<Exam, "closeAt">,
+  now: Date,
+): Date {
   if (exam.closeAt) {
     return new Date(
       Math.max(
@@ -146,7 +149,7 @@ interface LeaseDecision {
 export function createAttemptLeaseGuard(input: {
   db: Database;
   actor: CandidateActor;
-  exam: Exam;
+  exam: Pick<Exam, "controlFlags" | "closeAt">;
   now: Date;
   presentedToken: string | null;
 }): AttemptLeaseGuard {

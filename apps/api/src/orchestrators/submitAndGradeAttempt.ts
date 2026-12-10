@@ -22,7 +22,10 @@ import {
   createInterruptionEpisodeRepoAdapter,
   createInterruptionEventRepoAdapter,
 } from "../adapters/repoAdapters.js";
-import { createAttemptLeaseGuard } from "../lib/attemptLease.js";
+import {
+  createAttemptExecutionGate,
+  type AttemptExecutionPolicy,
+} from "../lib/attemptExecutionGate.js";
 import type { CandidateActor } from "../types/candidateActor.js";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 
@@ -148,7 +151,11 @@ export async function submitAndGradeAttempt(
   candidateProfileId: string,
   now: Date,
   audit?: { request: FastifyRequest },
-  lease?: { presentedToken: string | null; actor: CandidateActor },
+  lease?: {
+    presentedToken: string | null;
+    actor: CandidateActor;
+    examPolicy: AttemptExecutionPolicy;
+  },
 ): Promise<SubmitAndGradeResult> {
   const run = await executeInTransaction(db, async (tx) => {
     // EA lock-order protocol: build the engine repo pair ONCE, mint the
@@ -198,19 +205,21 @@ export async function submitAndGradeAttempt(
       // D8: every non-graded status below performs writes (reconciliation,
       // submit/freeze, or crash-recovery grading). The holder proof runs
       // BEFORE the first of those writes; `submitted` is NOT exempt because
-      // finalizeGrading writes the scoring workset.
+      // finalizeGrading writes the scoring workset. The frozen exam policy
+      // comes from the caller (already loaded), so the policy-off path adds
+      // NO exams read and no lease statement.
       if (lease) {
-        const examRow = await exams.findById(lockedAttempt.examId);
-        if (!examRow) throw new NotFoundError("Exam not found");
-        const guard = createAttemptLeaseGuard({
+        const gate = createAttemptExecutionGate({
           db: tx,
           actor: lease.actor,
-          exam: examRow,
-          now,
+          attempt: lockedAttempt,
+          examPolicy: lease.examPolicy,
+          entry: "submit",
           presentedToken: lease.presentedToken,
+          now,
         });
-        await guard.assertHolder(attemptId);
-        leaseToken = guard.takeToken();
+        await gate.assertHolder(attemptId);
+        leaseToken = gate.takeToken();
       }
 
       const gradingWorksetRepo = createGradingWorksetRepoAdapter(

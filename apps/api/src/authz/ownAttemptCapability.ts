@@ -152,6 +152,13 @@ export function buildOwnAttemptCapabilityPreHandler(
       ownership.candidateId === actor.candidateId &&
       examScopeAllows(actor.examScope, ownership.examId)
     ) {
+      // The same authorization query already selected the frozen execution
+      // policy; publish it for the attempt execution gate (ADR-030 D8).
+      request.attemptExecutionPolicy = {
+        examId: ownership.examId,
+        controlFlags: ownership.examControlFlags,
+        closeAt: ownership.examCloseAt,
+      };
       return;
     }
     // Capability holder but not the owner. Anti-enumeration: return 404 (not

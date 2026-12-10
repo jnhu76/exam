@@ -35,7 +35,6 @@ import type {
 import {
   LeaseRevokedError,
   NotFoundError,
-  requiresSingleDeviceAnswering,
   ValidationError,
   isTerminalAttemptStatus,
   InvalidStateTransitionError,
@@ -53,8 +52,6 @@ import {
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
-import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
-import { hashToken } from "@exam/auth/tokens";
 import { Permission } from "@exam/authz";
 import { executeInTransaction, type Database } from "@exam/db/types";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
@@ -106,9 +103,9 @@ import {
 import {
   ATTEMPT_LEASE_COOKIE,
   attemptLeaseCookieOptions,
-  createAttemptLeaseGuard,
   readPresentedAttemptLease,
 } from "../lib/attemptLease.js";
+import { createAttemptExecutionGate } from "../lib/attemptExecutionGate.js";
 
 // Wire response schemas (Zod) — single source of truth for serialization +
 // OpenAPI. SaveAnswer is an accepted/rejected union.
@@ -235,7 +232,19 @@ async function readCandidateExamAttempts(
     active: rows.find((a) => a.status === "in_progress") ?? null,
     resumable: rows.find((a) => a.status === "disrupted") ?? null,
   });
-  if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
+  // Policy-off short-circuit: the probe constructs no guard and issues no
+  // statement, so the rows are read directly with no transaction and nothing
+  // is withheld.
+  const gateProbe = createAttemptExecutionGate({
+    db,
+    actor,
+    attempt: null,
+    examPolicy: exam,
+    entry: "load",
+    presentedToken,
+    now,
+  });
+  if (!gateProbe.active) {
     const rows = (await createAttemptRepo(db).findByExamAndCandidate(
       actor,
       exam.id,
@@ -250,24 +259,27 @@ async function readCandidateExamAttempts(
       candidateId,
     )) as ExamAttempt[];
     const { active, resumable } = splitActive(rows);
-    const guard = createAttemptLeaseGuard({
-      db: tx,
-      actor,
-      exam,
-      now,
-      presentedToken,
-    });
+    const isHolder = async (attempt: ExamAttempt) =>
+      createAttemptExecutionGate({
+        db: tx,
+        actor,
+        attempt,
+        examPolicy: exam,
+        entry: "load",
+        presentedToken,
+        now,
+      }).isHolder(attempt.id);
     let hidden: ExamAttempt | null = null;
     if (
       active &&
       !isTerminalAttemptStatus(active.status) &&
-      !(await guard.isHolder(active.id))
+      !(await isHolder(active))
     ) {
       hidden = active;
     } else if (
       resumable &&
       !isTerminalAttemptStatus(resumable.status) &&
-      !(await guard.isHolder(resumable.id))
+      !(await isHolder(resumable))
     ) {
       hidden = resumable;
     }
@@ -831,14 +843,17 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               actor,
             );
 
-            // ADR-030 D8: the lease guard is built per transaction attempt
-            // (a rolled-back/retried transaction must never leak a token).
-            const lease = createAttemptLeaseGuard({
+            // ADR-030 D8/D9: the execution gate is built per transaction
+            // attempt (a rolled-back/retried transaction must never leak a
+            // token). `attempt: null` because start may create one.
+            const gate = createAttemptExecutionGate({
               db: tx,
               actor,
-              exam,
-              now,
+              attempt: null,
+              examPolicy: exam,
+              entry: "start",
               presentedToken: presentedLease,
+              now,
             });
             const result = await startOrRestoreAttempt(
               exams,
@@ -862,22 +877,23 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                 },
                 // D8: the in_progress resume and disrupted restore branches
                 // validate (or mint for a pre-lease attempt) under the A lock.
-                lease: { assertHolder: (id) => lease.assertHolder(id) },
+                lease: { assertHolder: (id) => gate.assertHolder(id) },
               },
             );
             // NEW attempt (the engine has no active row to guard): mint the
             // holder lease inside the SAME create transaction. Resume/restore
             // already ran assertHolder; issueIfAbsent is a no-op there.
-            if (!isTerminalAttemptStatus(result.attempt.status)) {
-              await lease.issueIfAbsent(result.attempt.id);
-            }
+            await gate.afterAttemptCreated(
+              result.attempt.id,
+              result.attempt.status,
+            );
             // ADR-030 D9.2: the roster adapter's mandatory hook binds the
             // session to the attempt this start actually returned, in the SAME
             // transaction as create + lease mint. Account adapters have no
             // hook. The bound repo lives behind the adapter — candidate
             // runtime never imports it.
             await actor.onAttemptCreated?.(tx, result.attempt.id);
-            return { ...result, leaseToken: lease.takeToken() };
+            return { ...result, leaseToken: gate.takeToken() };
           },
           { isolationLevel: "read committed" },
         );
@@ -980,42 +996,47 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!exam) {
         throw new NotFoundError("Exam not found");
       }
-      const loaded =
-        !isTerminalAttemptStatus(attempt.status) &&
-        requiresSingleDeviceAnswering(exam.controlFlags)
-          ? await executeInTransaction(fastify.db, async (tx) => {
-              const snapshot = (await createAttemptRepo(
-                tx,
-              ).findByIdAndCandidate(
-                actor,
-                parsed.data.id,
-                actor.candidateId,
-              )) as ExamAttempt | null;
-              if (!snapshot) {
-                throw new NotFoundError("Attempt not found");
-              }
-              const txExam = (await createExamRepo(tx).findById(
-                actor,
-                snapshot.examId,
-              )) as Exam | null;
-              if (!txExam) {
-                throw new NotFoundError("Exam not found");
-              }
-              if (!isTerminalAttemptStatus(snapshot.status)) {
-                const lease = createAttemptLeaseGuard({
-                  db: tx,
-                  actor,
-                  exam: txExam,
-                  now,
-                  presentedToken: presentedLease,
-                });
-                if (!(await lease.isHolder(snapshot.id))) {
-                  throw new LeaseRevokedError();
-                }
-              }
-              return { attempt: snapshot, exam: txExam };
-            })
-          : { attempt, exam };
+      const outerGate = createAttemptExecutionGate({
+        db: fastify.db,
+        actor,
+        attempt,
+        examPolicy: exam,
+        entry: "load",
+        presentedToken: presentedLease,
+        now,
+      });
+      const loaded = outerGate.requiresSnapshotRead
+        ? await executeInTransaction(fastify.db, async (tx) => {
+            const snapshot = (await createAttemptRepo(tx).findByIdAndCandidate(
+              actor,
+              parsed.data.id,
+              actor.candidateId,
+            )) as ExamAttempt | null;
+            if (!snapshot) {
+              throw new NotFoundError("Attempt not found");
+            }
+            const txExam = (await createExamRepo(tx).findById(
+              actor,
+              snapshot.examId,
+            )) as Exam | null;
+            if (!txExam) {
+              throw new NotFoundError("Exam not found");
+            }
+            const gate = createAttemptExecutionGate({
+              db: tx,
+              actor,
+              attempt: snapshot,
+              examPolicy: txExam,
+              entry: "load",
+              presentedToken: presentedLease,
+              now,
+            });
+            if (!(await gate.isHolder(snapshot.id))) {
+              throw new LeaseRevokedError();
+            }
+            return { attempt: snapshot, exam: txExam };
+          })
+        : { attempt, exam };
 
       reply.header("Cache-Control", "no-store");
       return LoadAttemptResponseSchema.parse(
@@ -1093,16 +1114,16 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         // D8: the holder proof is checked under the A lock BEFORE deadline
         // reconciliation — a non-holder must not trigger a reconciliation
         // write. A pre-lease attempt mints its first lease here.
-        const lease = createAttemptLeaseGuard({
+        const gate = createAttemptExecutionGate({
           db: tx,
           actor,
-          exam: txExam,
-          now,
+          attempt: preRead,
+          examPolicy: txExam,
+          entry: "take",
           presentedToken: presentedLease,
+          now,
         });
-        if (!isTerminalAttemptStatus(preRead.status)) {
-          await lease.assertHolder(preRead.id);
-        }
+        await gate.assertHolder(preRead.id);
         const episodeRepo = createInterruptionEpisodeRepoAdapter(
           createAttemptInterruptionRepo(tx),
           actor,
@@ -1142,7 +1163,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         if (reconciled.candidateId !== actor.candidateId) {
           throw new NotFoundError("Attempt not found");
         }
-        return { attempt: reconciled, leaseToken: lease.takeToken() };
+        return { attempt: reconciled, leaseToken: gate.takeToken() };
       })) as { attempt: ExamAttempt; leaseToken: string | null };
       const attempt = taken.attempt;
 
@@ -1298,29 +1319,30 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                     episodeRepo: saveEpisodeRepo,
                     eventRepo: saveEventRepo,
                   };
-            // D8: the write-authorization witness is a lazy closure because the
-            // exam policy is only needed at the persistence boundary. It runs
-            // exactly once inside saveAnswer, after replay recognition and all
-            // protocol rejections, immediately before answers/receipt writes.
-            const leaseState: {
-              guard: ReturnType<typeof createAttemptLeaseGuard> | null;
-            } = { guard: null };
-            const assertWriteAuthorized = async (): Promise<void> => {
-              if (!leaseState.guard) {
-                const attemptRow = await attempts.findById(attemptId);
-                if (!attemptRow) throw new NotFoundError("Attempt not found");
-                const examRow = await exams.findById(attemptRow.examId);
-                if (!examRow) throw new NotFoundError("Exam not found");
-                leaseState.guard = createAttemptLeaseGuard({
-                  db: tx,
-                  actor,
-                  exam: examRow,
-                  now,
-                  presentedToken: presentedLease,
-                });
-              }
-              await leaseState.guard.assertHolder(attemptId);
-            };
+            // D8: the write-authorization witness is lazy so replay
+            // recognition and every protocol rejection are decided before any
+            // holder query. The frozen exam policy arrives from the
+            // own-attempt authorization chain (no second exams read); with the
+            // policy off the witness issues no statement at all.
+            const executionPolicy = request.attemptExecutionPolicy;
+            if (!executionPolicy) {
+              throw new Error(
+                "Attempt execution policy missing — requireOwnAttempt preHandler missing?",
+              );
+            }
+            const gate = createAttemptExecutionGate({
+              db: tx,
+              actor,
+              attempt: preAttempt,
+              examPolicy: {
+                controlFlags: executionPolicy.controlFlags,
+                closeAt: executionPolicy.closeAt,
+              },
+              entry: "save",
+              presentedToken: presentedLease,
+              now,
+            });
+            const assertWriteAuthorized = gate.createWriteWitness(attemptId);
             const { attempt: currentAttempt, mutationContext } =
               await prepareReconciledAttemptMutation(
                 exams,
@@ -1369,7 +1391,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             );
             return {
               saved: saveResult,
-              leaseToken: leaseState.guard?.takeToken() ?? null,
+              leaseToken: gate.takeToken(),
             };
           },
           {
@@ -1506,6 +1528,12 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       const now = fastify.now();
       const presentedLease = readPresentedAttemptLease(request);
+      const executionPolicy = request.attemptExecutionPolicy;
+      if (!executionPolicy) {
+        throw new Error(
+          "Attempt execution policy missing — requireOwnAttempt preHandler missing?",
+        );
+      }
       const { attempt, leaseToken } = await submitAndGradeAttempt(
         fastify.db,
         actor,
@@ -1513,7 +1541,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         actor.candidateId,
         now,
         { request },
-        { presentedToken: presentedLease, actor },
+        {
+          presentedToken: presentedLease,
+          actor,
+          examPolicy: {
+            controlFlags: executionPolicy.controlFlags,
+            closeAt: executionPolicy.closeAt,
+          },
+        },
       );
       const exam = (await createExamRepo(fastify.db).findById(
         actor,
@@ -1574,19 +1609,39 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // Ownership gate FIRST (authenticate → capability/ownership → holder).
       // The actual write below is a single conditional UPDATE.
       const owned = await getOwnedAttempt(fastify, actor, attemptId);
-      const exam = (await createExamRepo(fastify.db).findById(
-        actor,
-        owned.examId,
-      )) as Exam | null;
-      if (!exam) throw new NotFoundError("Exam not found");
+      const executionPolicy = request.attemptExecutionPolicy;
+      if (!executionPolicy) {
+        throw new Error(
+          "Attempt execution policy missing — requireOwnAttempt preHandler missing?",
+        );
+      }
 
       const heartbeatError = () =>
         new InvalidStateTransitionError(
           "Cannot heartbeat attempt: status changed or attempt not found",
         );
 
-      // Policy off: the existing status-qualified write, unchanged.
-      if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
+      if (isTerminalAttemptStatus(owned.status)) {
+        throw heartbeatError();
+      }
+
+      const examPolicy = {
+        controlFlags: executionPolicy.controlFlags,
+        closeAt: executionPolicy.closeAt,
+      };
+      const gate = createAttemptExecutionGate({
+        db: fastify.db,
+        actor,
+        attempt: owned,
+        examPolicy,
+        entry: "heartbeat",
+        presentedToken: presentedLease,
+        now,
+      });
+
+      // Policy off (or terminal): the status-qualified write, unchanged and
+      // with ZERO lease statements.
+      if (!gate.active) {
         const updated = await attemptRepo.refreshLastActivityIfInProgress(
           actor,
           attemptId,
@@ -1596,37 +1651,11 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         return { ok: true as const, serverNow: now.toISOString() };
       }
 
-      if (isTerminalAttemptStatus(owned.status)) {
-        throw heartbeatError();
-      }
-
-      // Presented token: ONE conditional UPDATE carrying the active lease's
-      // token digest + the attempt's current generation in the same WHERE as
-      // org/id/status. No pre-read decides this path.
-      if (presentedLease !== null) {
-        const updated =
-          await attemptRepo.refreshLastActivityIfInProgressAndHolder(
-            actor,
-            attemptId,
-            now,
-            hashToken(presentedLease),
-          );
-        if (updated) {
-          return { ok: true as const, serverNow: now.toISOString() };
-        }
-      }
-
-      // Zero rows (or no token): classify the already-passed ownership premise
-      // before any recovery write. A terminal status is not a lease issue.
-      const current = await attemptRepo.findById(actor, attemptId);
-      if (!current || isTerminalAttemptStatus(current.status)) {
-        throw heartbeatError();
-      }
-
-      // Recovery path ONLY: the Attempt row lock serializes the gossip-free
-      // first-request mint / generation-0 same-session bootstrap. The update
-      // still carries the generation in its WHERE (no read-then-write
-      // heartbeat decision).
+      // Policy on: the Attempt row lock serializes the first-request mint /
+      // generation-0 bootstrap. The gate's AttemptLeaseGuard is the ONLY
+      // holder decision; the conditional UPDATE merely carries the generation
+      // it proved, so a concurrent takeover makes the old decision unable to
+      // write (no SQL EXISTS copy lives in attemptRepo).
       const recovered = await executeInTransaction(
         fastify.db,
         async (tx) => {
@@ -1634,34 +1663,29 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           const locked = await txAttempts.findByIdForUpdate(actor, attemptId);
           if (!locked) throw new NotFoundError("Attempt not found");
           if (isTerminalAttemptStatus(locked.status)) throw heartbeatError();
-          const txExam = (await createExamRepo(tx).findById(
-            actor,
-            locked.examId,
-          )) as Exam | null;
-          if (!txExam) throw new NotFoundError("Exam not found");
-          const generation = await createAttemptLeaseRepo(tx).readGeneration(
-            actor,
-            attemptId,
-          );
-          if (generation === null) throw new NotFoundError("Attempt not found");
-          const lease = createAttemptLeaseGuard({
+          const txGate = createAttemptExecutionGate({
             db: tx,
             actor,
-            exam: txExam,
-            now,
+            attempt: locked,
+            examPolicy,
+            entry: "heartbeat",
             presentedToken: presentedLease,
+            now,
           });
-          await lease.assertHolder(attemptId);
+          const holder = await txGate.assertHolder(attemptId);
+          if (!holder) {
+            throw new LeaseRevokedError();
+          }
           const updated =
             await txAttempts.refreshLastActivityIfInProgressAtGeneration(
               actor,
               attemptId,
               now,
-              generation,
+              holder.generation,
             );
           return {
             updated,
-            leaseToken: lease.takeToken(),
+            leaseToken: txGate.takeToken(),
             status: locked.status,
           };
         },
@@ -1764,16 +1788,16 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         if (!lockedAttempt) throw new NotFoundError("Attempt not found");
         const txExam = await exams.findById(lockedAttempt.examId);
         if (!txExam) throw new NotFoundError("Exam not found");
-        const lease = createAttemptLeaseGuard({
+        const gate = createAttemptExecutionGate({
           db: tx,
           actor,
-          exam: txExam,
-          now,
+          attempt: lockedAttempt,
+          examPolicy: txExam,
+          entry: "restore",
           presentedToken: presentedLease,
+          now,
         });
-        const holder = isTerminalAttemptStatus(lockedAttempt.status)
-          ? null
-          : await lease.assertHolder(attemptId);
+        const holder = await gate.assertHolder(attemptId);
 
         // Build interruption repos (R12: restore uses EA seam, these are
         // the additional repos needed by restoreInterruptedAttempt).
@@ -1812,7 +1836,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               : {}),
           },
         );
-        return { restoreResult, leaseToken: lease.takeToken() };
+        return { restoreResult, leaseToken: gate.takeToken() };
       });
       const restoreResult = restored.restoreResult;
 

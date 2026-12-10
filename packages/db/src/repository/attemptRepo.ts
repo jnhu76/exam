@@ -361,6 +361,11 @@ export function createAttemptRepo(db: Database) {
           linkedExamId: examAttempts.examId,
           examId: exams.id,
           examOrganizationId: exams.organizationId,
+          // The frozen per-exam execution policy needed by the attempt
+          // execution gate. Selected HERE so no protected entry needs a
+          // second exams read just to learn "is the lease regime on?".
+          examControlFlags: exams.controlFlags,
+          examCloseAt: exams.closeAt,
           linkedCourseId: exams.courseId,
           courseId: courses.id,
           courseOrganizationId: courses.organizationId,
@@ -404,6 +409,11 @@ export function createAttemptRepo(db: Database) {
           linkedExamId: examAttempts.examId,
           examId: exams.id,
           examOrganizationId: exams.organizationId,
+          // The frozen per-exam execution policy needed by the attempt
+          // execution gate. Selected HERE so no protected entry needs a
+          // second exams read just to learn "is the lease regime on?".
+          examControlFlags: exams.controlFlags,
+          examCloseAt: exams.closeAt,
           linkedCourseId: exams.courseId,
           courseId: courses.id,
           courseOrganizationId: courses.organizationId,
@@ -455,6 +465,11 @@ export function createAttemptRepo(db: Database) {
           linkedExamId: examAttempts.examId,
           examId: exams.id,
           examOrganizationId: exams.organizationId,
+          // The frozen per-exam execution policy needed by the attempt
+          // execution gate. Selected HERE so no protected entry needs a
+          // second exams read just to learn "is the lease regime on?".
+          examControlFlags: exams.controlFlags,
+          examCloseAt: exams.closeAt,
           linkedCourseId: exams.courseId,
           courseId: courses.id,
           courseOrganizationId: courses.organizationId,
@@ -523,41 +538,6 @@ export function createAttemptRepo(db: Database) {
       now: Date,
     ): Promise<AttemptSelect | null> {
       return refreshLastActivityWhere(ctx, attemptId, now);
-    },
-    /**
-     * Heartbeat under the CURRENT answer-lease holder proof (ADR-030 D8).
-     * ONE conditional UPDATE: the generation predicate lives in the SAME
-     * statement as org/id/status, and the active lease row must carry the
-     * presented token digest, the attempt's current generation AND be
-     * unexpired at this operation's `now` — the same liveness definition the
-     * lease guard's holder decision uses (`expiresAt > now`), so an expired
-     * lease cannot keep the activity clock running past its own boundary.
-     * Zero rows means terminal status, a stale/superseded/expired token, or
-     * a generation move — the caller classifies those from an already-passed
-     * ownership premise; it never issues a read-then-write pair to decide
-     * the heartbeat.
-     */
-    async refreshLastActivityIfInProgressAndHolder(
-      ctx: TenantContext | RequestContext,
-      attemptId: string,
-      now: Date,
-      tokenDigest: string,
-    ): Promise<AttemptSelect | null> {
-      return refreshLastActivityWhere(
-        ctx,
-        attemptId,
-        now,
-        sql`EXISTS (
-          SELECT 1 FROM "attempt_leases" l
-          WHERE l."organization_id" = ${examAttempts.organizationId}
-            AND l."attempt_id" = ${examAttempts.id}
-            AND l."revoked_at" IS NULL
-            AND l."superseded_at" IS NULL
-            AND l."token_digest" = ${tokenDigest}
-            AND l."generation" = ${examAttempts.leaseGeneration}
-            AND l."expires_at" > ${now.toISOString()}::timestamptz
-        )`,
-      );
     },
     /**
      * Heartbeat at an explicit generation with no token predicate. Reserved

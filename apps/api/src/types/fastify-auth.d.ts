@@ -1,6 +1,6 @@
 import "fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { RequestContext, Role } from "@exam/domain";
+import type { Exam, RequestContext, Role } from "@exam/domain";
 import type { PermissionKey, ResourceResolverKey } from "@exam/authz";
 import type {
   RuntimeRequestContext,
@@ -97,6 +97,17 @@ declare module "fastify" {
      * effective principal is `account ?? admission`.
      */
     sessionPrincipals?: SessionPrincipals;
+    /**
+     * Frozen exam execution policy loaded by the own-attempt authorization
+     * chain (same query as the ownership resolution). Candidate-runtime
+     * entries use it to construct the attempt execution gate WITHOUT a second
+     * exams read (ADR-030 D8 zero-overhead short-circuit).
+     */
+    attemptExecutionPolicy?: {
+      examId: string;
+      controlFlags: Exam["controlFlags"];
+      closeAt: Date | null;
+    };
     /**
      * Score preHandler's authoritative own/all decision. Set
      * ONLY by `requireScoreCapability`'s preHandler after it arbitrates
