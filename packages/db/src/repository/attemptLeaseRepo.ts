@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AttemptLeaseHolderKind, RequestContext } from "@exam/domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import {
   attemptLeaseHandoffs,
   attemptLeases,
@@ -256,6 +256,50 @@ export function createAttemptLeaseRepo(db: Database) {
     return (rows[0] as AttemptLeaseRow | undefined) ?? null;
   }
 
+  /**
+   * Exam-scoped read model for the admission console (ADR-030 D6): every
+   * lease row whose attempt belongs to the exam, with the attempt's CURRENT
+   * `lease_generation`. The route maps this to a DTO without token digests.
+   */
+  async function listByExam(
+    ctx: TenantContext | RequestContext,
+    examId: string,
+  ): Promise<
+    Array<
+      AttemptLeaseRow & {
+        attemptStatus: string;
+        leaseGeneration: number;
+      }
+    >
+  > {
+    const rows = await db
+      .select({
+        lease: attemptLeases,
+        attemptStatus: examAttempts.status,
+        leaseGeneration: examAttempts.leaseGeneration,
+      })
+      .from(attemptLeases)
+      .innerJoin(
+        examAttempts,
+        and(
+          eq(attemptLeases.organizationId, examAttempts.organizationId),
+          eq(attemptLeases.attemptId, examAttempts.id),
+        ),
+      )
+      .where(
+        and(
+          eq(attemptLeases.organizationId, resolveOrganizationId(ctx)),
+          eq(examAttempts.examId, examId),
+        ),
+      )
+      .orderBy(asc(attemptLeases.issuedAt), asc(attemptLeases.id));
+    return rows.map((row) => ({
+      ...row.lease,
+      attemptStatus: row.attemptStatus,
+      leaseGeneration: row.leaseGeneration,
+    }));
+  }
+
   /** Creates the operator-facing (non-bearer) takeover request record. */
   async function createTakeoverRequest(
     ctx: TenantContext | RequestContext,
@@ -377,6 +421,7 @@ export function createAttemptLeaseRepo(db: Database) {
   return {
     findActiveByAttempt,
     findById,
+    listByExam,
     readGeneration,
     advanceGeneration,
     revokeExpiredActive,

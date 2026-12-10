@@ -10,6 +10,7 @@ import { generateCSV } from "@exam/import-export";
 import { Permission } from "@exam/authz";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { recordSensitiveReadAudit } from "../audit/auditWriter.js";
+import { createCandidateDisplayProjector } from "../lib/candidateDisplay.js";
 
 /**
  * Zod schema for route parameters that expect a UUID `id`.
@@ -156,22 +157,29 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
       // i18n-copy-allow: data-format — CSV export header/value data contract
       const notPassedLabel = "不及格";
 
-      const rows = results.map((r) => ({
-        // Unbound roster profiles have no account name (ADR-030 D2); the
-        // delivery row must still be exported with the placeholder.
-        考生姓名: r.candidateUser?.name ?? "-",
-        ...fieldPairs.reduce(
-          (acc, fp) => {
-            acc[fp.label] = r.candidateProfile.fields[fp.key] ?? "";
-            return acc;
-          },
-          {} as Record<string, unknown>,
-        ),
-        成绩: r.attempt.score,
-        及格状态: r.attempt.passed ? passedLabel : notPassedLabel,
-        尝试次数: r.attempt.attemptNo,
-        提交时间: r.attempt.submittedAt?.toISOString() ?? "",
-      }));
+      // ADR-030 D6: ONE display projection (account name -> frozen roster
+      // snapshot -> explicit placeholder); never a bare "-" or a dropped row.
+      const candidateDisplay = createCandidateDisplayProjector(fastify.db, ctx);
+      const rows = await Promise.all(
+        results.map(async (r) => ({
+          考生姓名: await candidateDisplay.nameFor(
+            examId,
+            r.attempt.candidateId,
+            r.candidateUser?.name,
+          ),
+          ...fieldPairs.reduce(
+            (acc, fp) => {
+              acc[fp.label] = r.candidateProfile.fields[fp.key] ?? "";
+              return acc;
+            },
+            {} as Record<string, unknown>,
+          ),
+          成绩: r.attempt.score,
+          及格状态: r.attempt.passed ? passedLabel : notPassedLabel,
+          尝试次数: r.attempt.attemptNo,
+          提交时间: r.attempt.submittedAt?.toISOString() ?? "",
+        })),
+      );
 
       const csv = "\uFEFF" + generateCSV(headers, rows);
 

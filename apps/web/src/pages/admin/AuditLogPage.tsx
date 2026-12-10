@@ -552,7 +552,10 @@ export function AuditLogPage() {
                   {formatDateTime(item.createdAt)}
                 </DataTableCell>
                 <DataTableCell role="primary-text">
-                  {item.actorName ?? item.actorId}
+                  {item.actorName ??
+                    (item.actorId.startsWith("candidate:")
+                      ? t("admin.audit.rosterCandidate")
+                      : item.actorId)}
                 </DataTableCell>
                 <DataTableCell role="action-label">
                   {/* Two presenter paths, one semantic column: a declared

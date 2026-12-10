@@ -1774,6 +1774,60 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
     // credential IS the proof; ADR-030 D3) — its legacy gate is public and
     // it carries no capability (the token's CAS is the authority).
     {
+      // ADR-030 D6 (#645): AdmissionConsole read model — roster entries with
+      // their current credential/session summaries.
+      method: "GET",
+      path: "/exams/:examId/roster",
+      legacyGate: "Admin",
+      permission: Permission.ExamRosterManage,
+      scope: Scope.Exam,
+      resolver: "exam",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // ADR-030 D6 (#645): outbound credential state (never token/digest).
+      method: "GET",
+      path: "/exams/:examId/admission-credentials",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionCredentialRevoke,
+      scope: Scope.Exam,
+      resolver: "exam",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // ADR-030 D6 (#645): admission-session state (never token/digest).
+      method: "GET",
+      path: "/exams/:examId/admission-sessions",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionRevoke,
+      scope: Scope.Exam,
+      resolver: "exam",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // ADR-030 D6 (#645): active-lease read model; exposes
+      // lease_generation as the authoritative expectedGeneration.
+      method: "GET",
+      path: "/exams/:examId/attempt-leases",
+      legacyGate: "Admin",
+      permission: Permission.AttemptDeviceTakeover,
+      scope: Scope.Exam,
+      resolver: "exam",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
       // ADR-030 D3/D4 (#645): staff approval half of the session-reissue
       // delivery. It revokes the old session and marks the pending request
       // approved; it never creates a session or returns/sets a token.

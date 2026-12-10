@@ -18,6 +18,7 @@ import {
 } from "@exam/db/repository/auditLogRepo";
 import { ensureTargetOrg, getRequestContext } from "./helpers.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
+import { resolveCandidateActorNames } from "../lib/candidateDisplay.js";
 import { generateCSV } from "@exam/import-export";
 import { recordSensitiveReadAudit } from "../audit/auditWriter.js";
 import { AUDIT_ACTION_DEFINITIONS } from "../audit/auditPolicy.js";
@@ -130,6 +131,29 @@ function toExportRow(row: AuditLogRowWithActor): Record<string, unknown> {
 }
 
 /**
+ * Hydrates the display name of `candidate:<id>` actors from their frozen
+ * roster snapshot (ADR-030 D6). Account/system actors are untouched; a
+ * candidate with no snapshot renders the explicit placeholder.
+ */
+async function withCandidateActorNames(
+  fastify: Parameters<FastifyPluginAsync>[0],
+  ctx: Parameters<typeof resolveCandidateActorNames>[1],
+  items: AuditLogRowWithActor[],
+): Promise<AuditLogRowWithActor[]> {
+  if (items.every((item) => item.actorName !== null)) return items;
+  const names = await resolveCandidateActorNames(
+    fastify.db,
+    ctx,
+    items.map((item) => item.auditLog.actorId),
+  );
+  return items.map((item) =>
+    item.actorName === null && names.has(item.auditLog.actorId)
+      ? { ...item, actorName: names.get(item.auditLog.actorId)! }
+      : item,
+  );
+}
+
+/**
  * Fastify plugin that registers the audit read surfaces. The CSV export is a
  * second serialization of the SAME search query; the action list projects the
  * active audit policy vocabulary.
@@ -199,8 +223,10 @@ const auditRoutes: FastifyPluginAsync = async (fastify) => {
           ? encodeAuditCursor(snapshotTo, last.sortKeyUs, last.auditLog.id)
           : null;
 
+      const displayItems = await withCandidateActorNames(fastify, ctx, items);
+
       return {
-        items: items.map(toAuditLogResponse),
+        items: displayItems.map(toAuditLogResponse),
         nextCursor,
         snapshotTo: snapshotTo.toISOString(),
       };
@@ -265,8 +291,10 @@ const auditRoutes: FastifyPluginAsync = async (fastify) => {
         );
       }
 
+      const displayItems = await withCandidateActorNames(fastify, ctx, items);
       const csv =
-        "\uFEFF" + generateCSV([...EXPORT_HEADERS], items.map(toExportRow));
+        "\uFEFF" +
+        generateCSV([...EXPORT_HEADERS], displayItems.map(toExportRow));
 
       reply.header("Content-Type", "text/csv; charset=utf-8");
       reply.header(

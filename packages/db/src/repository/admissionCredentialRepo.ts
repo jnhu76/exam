@@ -1,7 +1,7 @@
 import type { Database } from "../types.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, isNull } from "drizzle-orm";
 import { admissionCredentials } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -133,6 +133,32 @@ export function createAdmissionCredentialRepo(db: Database) {
      * judges revoked/consumed/expired uniformly for the same-shape
      * rejection.
      */
+    /**
+     * Exam-scoped read model for the admission console (ADR-030 D6). The
+     * returned rows include `tokenDigest`; the ROUTE maps them to a wire DTO
+     * that never exposes it. Ordered oldest-first so credential history reads
+     * chronologically.
+     */
+    async listByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+    ): Promise<AdmissionCredentialRow[]> {
+      const rows = await db
+        .select()
+        .from(admissionCredentials)
+        .where(
+          and(
+            eq(admissionCredentials.organizationId, orgId(ctx)),
+            eq(admissionCredentials.examId, examId),
+          ),
+        )
+        .orderBy(
+          asc(admissionCredentials.issuedAt),
+          asc(admissionCredentials.id),
+        );
+      return rows.map(toRow);
+    },
+
     async findByTokenDigest(
       tokenDigest: string,
     ): Promise<AdmissionCredentialRow | null> {

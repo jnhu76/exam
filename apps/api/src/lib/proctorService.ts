@@ -5,6 +5,7 @@ import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createUserRepo } from "@exam/db/repository/userRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import { createCandidateDisplayProjector } from "./candidateDisplay.js";
 
 type AttemptRow = Awaited<
   ReturnType<ReturnType<typeof createAttemptRepo>["listByExam"]>
@@ -25,6 +26,7 @@ export async function buildCandidateStatusItems(
   const candidateRepo = createCandidateRepo(db);
   const userRepo = createUserRepo(db);
   const attemptRepo = createAttemptRepo(db);
+  const candidateDisplay = createCandidateDisplayProjector(db, ctx);
 
   const enrollments = (await enrollmentRepo.list(ctx)).filter(
     (e) => e.examId === examId,
@@ -53,7 +55,11 @@ export async function buildCandidateStatusItems(
 
       return {
         candidateId: enrollment.candidateId,
-        name: user?.name ?? "-",
+        name: await candidateDisplay.nameFor(
+          examId,
+          enrollment.candidateId,
+          user?.name,
+        ),
         attemptId: attempt?.id ?? null,
         status: (attempt?.status ??
           "not_started") as CandidateStatusItem["status"],

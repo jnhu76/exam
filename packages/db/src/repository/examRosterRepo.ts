@@ -1,7 +1,7 @@
 import type { Database } from "../types.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, asc, eq, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { candidateProfiles, examRosterEntries } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -172,6 +172,27 @@ export function createExamRosterRepo(db: Database) {
         .orderBy(
           asc(examRosterEntries.registrationKey),
           asc(examRosterEntries.id),
+        );
+      return rows.map(toRow);
+    },
+
+    /**
+     * Batch lookup by candidate profile id (audit log display projection,
+     * ADR-030 D6). Org-scoped; one roster row per materialized profile.
+     */
+    async listByCandidateProfileIds(
+      ctx: TenantContext | RequestContext,
+      candidateProfileIds: string[],
+    ): Promise<RosterEntryRow[]> {
+      if (candidateProfileIds.length === 0) return [];
+      const rows = await db
+        .select()
+        .from(examRosterEntries)
+        .where(
+          and(
+            eq(examRosterEntries.organizationId, orgId(ctx)),
+            inArray(examRosterEntries.candidateProfileId, candidateProfileIds),
+          ),
         );
       return rows.map(toRow);
     },

@@ -5,7 +5,7 @@ import {
   NotFoundError,
   type RequestContext,
 } from "@exam/domain";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { admissionSessions } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -139,6 +139,28 @@ export function createAdmissionSessionRepo(db: Database) {
         .where(eq(admissionSessions.tokenDigest, tokenDigest))
         .limit(1);
       return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Exam-scoped read model for the admission console (ADR-030 D6). The
+     * returned rows include `tokenDigest`; the ROUTE maps them to a wire DTO
+     * that never exposes it.
+     */
+    async listByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+    ): Promise<AdmissionSessionRow[]> {
+      const rows = await db
+        .select()
+        .from(admissionSessions)
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.examId, examId),
+          ),
+        )
+        .orderBy(asc(admissionSessions.createdAt), asc(admissionSessions.id));
+      return rows.map(toRow);
     },
 
     /**

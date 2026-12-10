@@ -1237,6 +1237,8 @@ const zhCN = {
       empty: "暂无审计日志",
       emptyDescription: "系统操作将自动记录在此",
       loadFailed: "加载审计日志失败",
+      /** Display fallback for `candidate:<id>` actors (ADR-030 D6). */
+      rosterCandidate: "名册考生",
       ipAddress: "IP: {{address}}",
       clearFilter: "清空筛选",
       startDate: "开始日期",

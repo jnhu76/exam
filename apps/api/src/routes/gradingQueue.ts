@@ -12,6 +12,7 @@ import type { RequestContext } from "@exam/domain";
 import { NotFoundError } from "@exam/domain";
 import { gradeQuestion, lockEnrollmentAndAttempt } from "@exam/exam-engine";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import { createCandidateDisplayProjector } from "../lib/candidateDisplay.js";
 import { createAttemptGradingEntryRepo } from "@exam/db/repository/attemptGradingEntryRepo";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
@@ -125,20 +126,26 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
       // Presentation projection: each attempt-level row carries its
       // authoritative pending-manual entry count (count(attempt_grading_entries.id)
       // from the repo). No questionSnapshot rescan, no standardAnswer heuristic.
-      const items = rows.map((r) => ({
-        attemptId: r.attempt.id,
-        examId: r.exam.id,
-        examTitle: r.exam.title,
-        candidateId: r.candidateProfile.id,
-        // Unbound roster profiles have no account name (ADR-030 D2); the
-        // pending work item still appears with the established placeholder.
-        candidateName: r.candidateUser?.name ?? "-",
-        submittedAt: r.attempt.submittedAt
-          ? r.attempt.submittedAt.toISOString()
-          : null,
-        gradingStatus: r.attempt.gradingStatus ?? "auto_graded",
-        pendingQuestionCount: r.pendingCount,
-      }));
+      // ADR-030 D6: single display projection.
+      const candidateDisplay = createCandidateDisplayProjector(fastify.db, ctx);
+      const items = await Promise.all(
+        rows.map(async (r) => ({
+          attemptId: r.attempt.id,
+          examId: r.exam.id,
+          examTitle: r.exam.title,
+          candidateId: r.candidateProfile.id,
+          candidateName: await candidateDisplay.nameFor(
+            r.exam.id,
+            r.candidateProfile.id,
+            r.candidateUser?.name,
+          ),
+          submittedAt: r.attempt.submittedAt
+            ? r.attempt.submittedAt.toISOString()
+            : null,
+          gradingStatus: r.attempt.gradingStatus ?? "auto_graded",
+          pendingQuestionCount: r.pendingCount,
+        })),
+      );
 
       return reply.send({ items, total, page, pageSize });
     },
@@ -277,12 +284,17 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
         },
       });
 
+      const candidateDisplay = createCandidateDisplayProjector(fastify.db, ctx);
       return reply.send({
         attemptId: attempt.id,
         examId: attempt.examId,
         examTitle: exam.title,
         candidateId: candidate.profile.id,
-        candidateName: candidate.user?.name ?? "-",
+        candidateName: await candidateDisplay.nameFor(
+          attempt.examId,
+          candidate.profile.id,
+          candidate.user?.name,
+        ),
         gradingStatus: attempt.gradingStatus ?? "auto_graded",
         questions,
       });

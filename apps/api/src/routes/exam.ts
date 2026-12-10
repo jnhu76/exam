@@ -4,6 +4,7 @@ import {
   type FastifyReply,
 } from "fastify";
 import { z, ZodError } from "zod";
+import { createCandidateDisplayProjector } from "../lib/candidateDisplay.js";
 import {
   CreateExamRequestSchema,
   CreateExamRequestBaseSchema,
@@ -2165,6 +2166,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
       const enrollments = await enrollmentRepo.listByExam(ctx, examId);
       const candidateRepo = createCandidateRepo(fastify.db);
       const userRepo = createUserRepo(fastify.db);
+      const candidateDisplay = createCandidateDisplayProjector(fastify.db, ctx);
 
       return Promise.all(
         enrollments.map(async (enrollment) => {
@@ -2180,7 +2182,11 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
             id: enrollment.id,
             examId: enrollment.examId,
             candidateId: enrollment.candidateId,
-            candidateDisplayName: user?.name ?? "-",
+            candidateDisplayName: await candidateDisplay.nameFor(
+              examId,
+              enrollment.candidateId,
+              user?.name,
+            ),
             candidateIdentity:
               Object.values(candidate?.fields ?? {})
                 .map(String)
@@ -2248,6 +2254,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
 
       const enrollmentRepo = createEnrollmentRepo(fastify.db);
       const candidateRepo = createCandidateRepo(fastify.db);
+      const candidateDisplay = createCandidateDisplayProjector(fastify.db, ctx);
       const existing = await enrollmentRepo.listByExam(ctx, examId);
       const existingIds = new Set(existing.map((e) => e.candidateId));
       const config = getRuntimeConfig();
@@ -2336,7 +2343,11 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
           id: enrollment.id,
           examId: enrollment.examId,
           candidateId: enrollment.candidateId,
-          candidateDisplayName: recipientUser?.name ?? "-",
+          candidateDisplayName: await candidateDisplay.nameFor(
+            examId,
+            candidateId,
+            recipientUser?.name,
+          ),
           status: enrollment.status,
           attemptCount: enrollment.attemptCount,
           finalScore: enrollment.finalScore ?? null,

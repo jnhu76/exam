@@ -475,9 +475,11 @@ describe("staff score-delivery export publication gate (roster exams)", () => {
     expect(accountRow?.[scoreIndex]).toBe("100");
     expect(accountRow?.[passedIndex]).toBe("及格");
 
-    // Roster candidate: the "-" placeholder is formula-escaped to "'-"
-    // (escapeCSVValue DANGEROUS_PREFIXES), zero score + fail.
-    const rosterRow = rows.find((row) => row[nameIndex] === "'-");
+    // Roster candidate: the frozen enrollment snapshot name (ADR-030 D6),
+    // zero score + fail.
+    const rosterRow = rows.find(
+      (row) => row[nameIndex] === "Roster Delivery Candidate",
+    );
     expect(rosterRow).toBeDefined();
     expect(rosterRow?.[scoreIndex]).toBe("0");
     expect(rosterRow?.[passedIndex]).toBe("不及格");
