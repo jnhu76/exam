@@ -1,9 +1,10 @@
 name: CI
 
 on:
+  # Run on every pull request, not only those targeting master: stacked PRs
+  # base on a parent feature branch and must get CI on each pushed commit
+  # before the stack reaches master.
   pull_request:
-    branches:
-      - master
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
