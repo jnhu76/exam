@@ -387,6 +387,20 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
         .statusCode,
     ).toBe(409);
 
+    // ADR-030 D3 dual-principal exclusion: a VALID account session blocks the
+    // claim (409 ACCOUNT_SESSION_ACTIVE) without consuming the request.
+    const blockedClaim = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-claim",
+      payload: { requestId },
+      cookies: {
+        "recovery-device": recoveryDevice!,
+        "auth-token": ctx.adminToken,
+      },
+    });
+    expect(blockedClaim.statusCode, blockedClaim.body).toBe(409);
+    expect(blockedClaim.json().error.code).toBe("ACCOUNT_SESSION_ACTIVE");
+
     // Correct device + request: exactly one new session, cookie-only delivery.
     const claimed = await claim(requestId, recoveryDevice);
     expect(claimed.statusCode, claimed.body).toBe(200);

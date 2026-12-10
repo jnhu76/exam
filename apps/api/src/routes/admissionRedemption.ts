@@ -15,6 +15,8 @@ import {
   admissionSessionCookieOptions,
 } from "../lib/admissionSession.js";
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
+import { accountSessionTokenStatus } from "../plugins/auth.js";
+import { buildErrorResponse } from "../lib/errorResponse.js";
 
 /**
  * Credential redemption — the CANDIDATE-facing admission entry (ADR-030
@@ -73,6 +75,7 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           200: redeemResponseSchema,
           400: ErrorResponseSchema,
           409: ErrorResponseSchema,
+          503: ErrorResponseSchema,
         },
       },
     },
@@ -87,6 +90,29 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           },
         });
       }
+      // ADR-030 D3 (2026-12-10 revision): no silent dual-principal
+      // coexistence. A VALID account session blocks roster entry (409
+      // ACCOUNT_SESSION_ACTIVE); an invalid/expired token counts as absent;
+      // an operational failure fails closed.
+      const accountToken = request.cookies["auth-token"];
+      if (typeof accountToken === "string" && accountToken.length > 0) {
+        const accountStatus = await accountSessionTokenStatus(
+          { db: fastify.db },
+          accountToken,
+          request,
+        );
+        if (accountStatus === "unavailable") {
+          return reply
+            .code(503)
+            .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+        }
+        if (accountStatus === "valid") {
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
+        }
+      }
+
       const token = parsed.data.token;
       const now = fastify.now();
       const tokenDigest = hashToken(token);

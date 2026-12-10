@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setSessionPrincipal } from "./sessionPrincipal";
+import { getSessionPrincipal, setSessionPrincipal } from "./sessionPrincipal";
 
 /**
- * A full page reload re-creates every module, so a registry that lives only
- * in memory forgets which lifecycle the tab's session had at exactly the
- * wrong moment: the first request after the reload is the one that learns
- * the session was revoked or expired server-side (ADR-030 D3). These cases
- * re-instantiate the modules the way a reload does.
+ * ADR-030 D3 (2026-12-10 revision): the landing of an unauthenticated tab is
+ * derived from the SERVER's 401 code, not from a tab-scoped storage marker.
+ * A reloaded credential session gets `ADMISSION_SESSION_ENDED` on its first
+ * request, which is sufficient to land on `/admission/ended`; the in-memory
+ * principal only serves same-page decisions (client-events suppression and
+ * the logout navigation race).
  */
-describe("session principal registry across a page reload (#645)", () => {
+describe("session principal registry (no storage guessing)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -17,7 +18,6 @@ describe("session principal registry across a page reload (#645)", () => {
     setSessionPrincipal(null);
   });
 
-  /** The registry as a reload re-creates it (fresh module, same tab). */
   async function reloadedRegistry(): Promise<
     typeof import("./sessionPrincipal")
   > {
@@ -25,88 +25,76 @@ describe("session principal registry across a page reload (#645)", () => {
     return import("./sessionPrincipal");
   }
 
-  /** The api client as a reload re-creates it (fresh module, same tab). */
   async function reloadedApi(): Promise<typeof import("./api")> {
     vi.resetModules();
     return import("./api");
   }
 
-  it("keeps the tab's last known principal", async () => {
+  it("keeps the tab's last known principal in memory", () => {
     setSessionPrincipal("candidate_session");
-
-    const registry = await reloadedRegistry();
-
-    expect(registry.getSessionPrincipal()).toBe("candidate_session");
-  });
-
-  // The next known session replaces it: after an account signs in in the
-  // same tab, a reload must land an unauthenticated request on the account's
-  // page again — the credential marker is gone.
-  it("is replaced by the next known session", async () => {
-    setSessionPrincipal("candidate_session");
+    expect(getSessionPrincipal()).toBe("candidate_session");
     setSessionPrincipal("user");
-
-    const registry = await reloadedRegistry();
-
-    expect(registry.unauthenticatedLanding()).toBe("/login");
-  });
-
-  it("names the landing of each lifecycle", async () => {
-    setSessionPrincipal("candidate_session");
-    const credential = await reloadedRegistry();
-
-    setSessionPrincipal("user");
-    const account = await reloadedRegistry();
+    expect(getSessionPrincipal()).toBe("user");
     setSessionPrincipal(null);
-    const anonymous = await reloadedRegistry();
-
-    expect(credential.unauthenticatedLanding()).toBe("/admission/ended");
-    expect(account.unauthenticatedLanding()).toBe("/login");
-    expect(anonymous.unauthenticatedLanding()).toBe("/login");
+    expect(getSessionPrincipal()).toBeNull();
   });
 
-  // Only the non-default fact is persisted. An account's landing is the
-  // default one, so an account tab leaves the tab's session storage
-  // untouched — other features key that storage by name and own their key
-  // count.
-  it("persists exactly the credential marker and nothing for an account", () => {
+  it("writes nothing to sessionStorage", () => {
     setSessionPrincipal("candidate_session");
-    expect(window.sessionStorage.length).toBe(1);
-
+    expect(window.sessionStorage.length).toBe(0);
     setSessionPrincipal("user");
     expect(window.sessionStorage.length).toBe(0);
   });
 
-  it("ignores a stored marker outside the principal vocabulary", async () => {
-    window.sessionStorage.setItem("exam.credentialSession", "superadmin");
-
-    const registry = await reloadedRegistry();
-
-    expect(registry.getSessionPrincipal()).toBeNull();
-  });
-
-  it("stays a plain in-memory registry while the tab's session storage is blocked", async () => {
-    const blocked = () => {
-      throw new DOMException("blocked", "SecurityError");
-    };
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(blocked);
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked);
-    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(blocked);
-
-    const registry = await reloadedRegistry();
-    registry.setSessionPrincipal("user");
-
-    expect(registry.getSessionPrincipal()).toBe("user");
-    expect(() => registry.setSessionPrincipal(null)).not.toThrow();
-    expect(registry.getSessionPrincipal()).toBeNull();
-  });
-
-  // The regression itself: a credential session ended server-side (staff
-  // recovery approval, expiry) comes back as a 401 on the first request
-  // after the reload — the api layer's redirect must still know which page
-  // that lifecycle ends on.
-  it("lands a reloaded credential session's 401 on the session-ended page, not the account login", async () => {
+  it("derives the landing from the server code, surviving a reload", async () => {
     setSessionPrincipal("candidate_session");
+    const registry = await reloadedRegistry();
+
+    // The fresh module has no memory, but the code is sufficient.
+    expect(registry.getSessionPrincipal()).toBeNull();
+    expect(registry.unauthenticatedLanding("ADMISSION_SESSION_ENDED")).toBe(
+      "/admission/ended",
+    );
+    expect(registry.unauthenticatedLanding("AUTH_REQUIRED")).toBe("/login");
+  });
+
+  it("uses the in-memory principal when no code exists (logout race)", async () => {
+    setSessionPrincipal("candidate_session");
+    const registry = await reloadedRegistry();
+    registry.setSessionPrincipal("candidate_session");
+    expect(registry.unauthenticatedLanding()).toBe("/admission/ended");
+
+    registry.setSessionPrincipal("user");
+    expect(registry.unauthenticatedLanding()).toBe("/login");
+  });
+
+  it("lands a reloaded credential session's coded 401 on the ended page", async () => {
+    setSessionPrincipal("candidate_session");
+    const { api, setNavigate } = await reloadedApi();
+    const navigateMock = vi.fn();
+    setNavigate(navigateMock);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "ADMISSION_SESSION_ENDED",
+              message: "ended",
+              requestId: "r1",
+            },
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    await expect(api.get("/api/auth/me")).rejects.toThrow();
+
+    expect(navigateMock).toHaveBeenCalledWith("/admission/ended");
+  });
+
+  it("keeps an account 401 on the login page", async () => {
     const { api, setNavigate } = await reloadedApi();
     const navigateMock = vi.fn();
     setNavigate(navigateMock);
@@ -115,8 +103,33 @@ describe("session principal registry across a page reload (#645)", () => {
       vi.fn().mockResolvedValue(new Response(null, { status: 401 })),
     );
 
-    await expect(api.get("/api/auth/me")).rejects.toThrow("401");
+    await expect(api.get("/api/me")).rejects.toThrow();
+    expect(navigateMock).toHaveBeenCalledWith("/login");
+  });
 
-    expect(navigateMock).toHaveBeenCalledWith("/admission/ended");
+  it("never navigates on the account-only client-events 401", async () => {
+    const { api, setNavigate } = await reloadedApi();
+    const navigateMock = vi.fn();
+    setNavigate(navigateMock);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "ADMISSION_SESSION_ENDED",
+              message: "ended",
+              requestId: "r1",
+            },
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    await expect(
+      api.post("/api/client-events", { events: [] }),
+    ).rejects.toThrow();
+    expect(navigateMock).not.toHaveBeenCalled();
   });
 });

@@ -342,6 +342,36 @@ function buildAdmissionCandidateActor(
   };
 }
 
+/**
+ * Account-session probe for the UNAUTHENTICATED admission entries (ADR-030
+ * D3 dual-principal exclusion). Runs the FULL account chain; a valid account
+ * session means the browser is already logged in, so redeem/recovery-claim
+ * must fail closed instead of silently stacking two principals.
+ *
+ * Invalid/expired tokens are treated as absent (they must not block roster
+ * entry). Operational failures are reported separately so the caller can
+ * fail closed.
+ */
+export async function accountSessionTokenStatus(
+  deps: {
+    db: Parameters<typeof createUserRepo>[0];
+    loadAuthority?: LoadAssignmentAuthorityFn;
+  },
+  token: string,
+  request: FastifyRequest,
+): Promise<"valid" | "invalid" | "unavailable"> {
+  const resolved = await resolveAccountContext(
+    {
+      db: deps.db,
+      loadAuthority: deps.loadAuthority ?? loadAssignmentAuthority,
+    },
+    token,
+    request,
+  );
+  if (resolved.ok) return "valid";
+  return resolved.failure.statusCode === 401 ? "invalid" : "unavailable";
+}
+
 function sendFailure(
   request: FastifyRequest,
   reply: FastifyReply,

@@ -27,6 +27,7 @@ import {
 } from "../lib/admissionSession.js";
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
+import { accountSessionTokenStatus } from "../plugins/auth.js";
 import { formatZodError } from "./helpers.js";
 
 /**
@@ -150,6 +151,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           200: AdmissionRecoveryClaimResponseSchema,
           400: ErrorResponseSchema,
           409: ErrorResponseSchema,
+          503: ErrorResponseSchema,
         },
       },
     },
@@ -159,6 +161,26 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
       );
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
+      }
+      // ADR-030 D3 (2026-12-10 revision): dual-principal exclusion applies
+      // to the claim delivery too.
+      const accountToken = request.cookies?.["auth-token"];
+      if (typeof accountToken === "string" && accountToken.length > 0) {
+        const accountStatus = await accountSessionTokenStatus(
+          { db: fastify.db },
+          accountToken,
+          request,
+        );
+        if (accountStatus === "unavailable") {
+          return reply
+            .code(503)
+            .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+        }
+        if (accountStatus === "valid") {
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
+        }
       }
       const rawDeviceToken = request.cookies?.[RECOVERY_DEVICE_COOKIE];
       const reject = () =>

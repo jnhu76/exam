@@ -34,7 +34,10 @@ import { generateToken, hashToken } from "@exam/auth/tokens";
 import { signJWT, verifyJWT } from "@exam/auth/session";
 import { createUserRepo } from "@exam/db/repository/userRepo";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
-import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import {
+  createAdmissionSessionRepo,
+  type AdmissionSessionRow,
+} from "@exam/db/repository/admissionSessionRepo";
 import { createUserRoleAssignmentRepo } from "@exam/db/repository/userRoleAssignmentRepo";
 import { createOrganizationRepo } from "@exam/db/repository/organizationRepo";
 import { createStaffInvitationRepo } from "@exam/db/repository/staffInvitationRepo";
@@ -117,96 +120,58 @@ type PasswordResetRequestRejection =
   | "cooldown";
 
 /**
- * Logout of a credential session (ADR-030 D3, #645).
+ * Durable revocation of the presented roster admission session (ADR-030 D3,
+ * 2026-12-10 revision).
  *
- * A roster candidate has no account and no epoch: the HttpOnly
- * `admission-session` cookie is the WHOLE principal. Logout must therefore
- * revoke that row durably before the cookie is cleared — the same
- * revoke-first / fail-closed contract as the account path (#1079 WP-01). A
- * logout that only navigated away would leave the next person on a shared
- * device inside the previous candidate's exam.
+ * The session row is revoked with the same CAS/atomic-audit contract as the
+ * account epoch: a concurrent revocation wins and owns the audit row. The
+ * helper does NOT touch cookies — `/auth/logout` clears all three only after
+ * BOTH revocations succeeded, so a partial failure cannot claim success.
  *
- * INVARIANT: this revokes the session only. It is not a submission — the
- * attempt, its confirmed answers and its deadline are untouched — and it
- * does not cancel a queued admission (that is the operator's explicit C2
- * command). Re-entry needs the staff-verified reissue flow.
- *
- * An unknown, expired or already-revoked session is an idempotent no-op (the
- * browser cookies are still cleared). Only a revocation that cannot be
- * durably written fails closed: the returned 503 reply is sent as-is and
- * nothing is cleared. On success the device's credential cookies are
- * cleared here and the caller completes the shared logout tail.
+ * An already-revoked session is an idempotent success. A revocation that
+ * cannot be durably written returns `false`; the caller answers 503 and
+ * clears nothing.
  */
-async function logoutAdmissionSession(
+async function revokeAdmissionSession(
   fastify: FastifyInstance,
   request: FastifyRequest,
-  reply: FastifyReply,
-): Promise<FastifyReply | null> {
-  const failClosed = (err: unknown) => {
+  session: AdmissionSessionRow,
+): Promise<boolean> {
+  if (session.revokedAt !== null) return true;
+  // Audit subject of a roster action is the candidate namespace; the
+  // signed-in principal (if any) is a different actor.
+  const auditCtx = {
+    organizationId: session.organizationId,
+    auditActorId: createCandidateActorId(session.candidateProfileId),
+  };
+  try {
+    await executeInTransaction(fastify.db, async (tx) => {
+      const revoked = await createAdmissionSessionRepo(tx).revokeById(
+        auditCtx,
+        session.id,
+        fastify.now(),
+      );
+      // A concurrent revocation won the CAS: it owns the audit row.
+      if (!revoked) return;
+      await recordAtomicHttpAudit(tx, request, auditCtx, {
+        action: AuditAction.AdmissionSessionRevoke,
+        targetType: "admission_session",
+        targetId: session.id,
+        metadata: {
+          examId: session.examId,
+          sessionId: session.id,
+          terminatedAdmissionId: null,
+        },
+      });
+    });
+    return true;
+  } catch (err) {
     fastify.log.error(
       { err, requestId: request.id, event: "logout.session_revocation_failed" },
       "logout: admission-session revocation failed — failing closed with 503",
     );
-    return reply
-      .code(503)
-      .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
-  };
-
-  const presented = request.cookies[ADMISSION_SESSION_COOKIE];
-  let session: Awaited<
-    ReturnType<
-      ReturnType<typeof createAdmissionSessionRepo>["findByIdByTokenDigest"]
-    >
-  >;
-  try {
-    // Digest lookup (never the raw token); the row's own organization is the
-    // tenant anchor for the revocation, exactly as at authentication time.
-    session = presented
-      ? await createAdmissionSessionRepo(fastify.db).findByIdByTokenDigest(
-          hashToken(presented),
-        )
-      : null;
-  } catch (err) {
-    return failClosed(err);
+    return false;
   }
-
-  if (session && session.revokedAt === null) {
-    // Audit subject of a roster action is the candidate namespace; the
-    // signed-in principal (if any) is a different actor.
-    const auditCtx = {
-      organizationId: session.organizationId,
-      auditActorId: createCandidateActorId(session.candidateProfileId),
-    };
-    try {
-      await executeInTransaction(fastify.db, async (tx) => {
-        const revoked = await createAdmissionSessionRepo(tx).revokeById(
-          auditCtx,
-          session.id,
-          fastify.now(),
-        );
-        // A concurrent revocation won the CAS: it owns the audit row.
-        if (!revoked) return;
-        await recordAtomicHttpAudit(tx, request, auditCtx, {
-          action: AuditAction.AdmissionSessionRevoke,
-          targetType: "admission_session",
-          targetId: session.id,
-          metadata: {
-            examId: session.examId,
-            sessionId: session.id,
-            terminatedAdmissionId: null,
-          },
-        });
-      });
-    } catch (err) {
-      return failClosed(err);
-    }
-  }
-
-  reply.clearCookie(ADMISSION_SESSION_COOKIE, admissionSessionCookieOptions());
-  // The device forgets its lease token too: it is useless without the
-  // session and must not be presented on a later, different session.
-  reply.clearCookie(ATTEMPT_LEASE_COOKIE, attemptLeaseCookieOptions());
-  return null;
 }
 
 const authRoutes: FastifyPluginAsync = async (fastify) => {
@@ -549,6 +514,16 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         maxAge: 24 * 60 * 60,
         path: "/",
       });
+      // ADR-030 D3 (2026-12-11 Owner ruling): login CLEARS any residual
+      // roster cookies on this browser. This is clear-only — no roster
+      // session is revoked server-side and the login path takes no roster
+      // table dependency. The browser cannot silently fall back to the
+      // previous roster candidate in the same tab.
+      reply.clearCookie(
+        ADMISSION_SESSION_COOKIE,
+        admissionSessionCookieOptions(),
+      );
+      reply.clearCookie(ATTEMPT_LEASE_COOKIE, attemptLeaseCookieOptions());
 
       const response = LoginResponseSchema.parse({
         id: user.id,
@@ -567,6 +542,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post(
     "/logout",
     {
+      preHandler: fastify.resolveSessionPrincipal({ optional: true }),
       schema: {
         response: {
           204: z.null(),
@@ -575,95 +551,56 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     /**
-     * POST /logout — revoke the presented credential epoch, then clear the
-     * auth-token cookie (#325).
+     * POST /logout — end EVERY principal this browser presents (#325,
+     * ADR-030 D3 2026-12-10/11 revisions).
      *
-     * Logout is intentionally callable with an absent/invalid/expired cookie
-     * so the browser cookie can always be cleared: 204 in every such path.
-     * Only a VALID token performs durable revocation, and revocation is a CAS
-     * on `users.auth_epoch` — a stale already-revoked token cannot advance
-     * the authority over a newer login session. Revocation is all-tab /
-     * all-device: every JWT sharing the revoked epoch becomes invalid.
+     * Sign-out is dual-principal: a valid `auth-token` has its
+     * `users.auth_epoch` CAS-advanced, and a valid `admission-session` has
+     * its `revoked_at` CAS-stamped. Both revocations are durable and
+     * idempotent; if EITHER cannot be written the route answers 503 and
+     * clears NO cookie (revoke-first / fail-closed, #1079 WP-01). The
+     * `attempt-lease` cookie is clear-only: the lease token is useless
+     * without its session, and advancing the lease generation here would
+     * couple account-session logout into the attempt-lease write path and
+     * force account candidates to request a takeover after re-login.
      *
-     * INVARIANT (revoke-first / fail-closed, #1079 WP-01): when the epoch
-     * CAS cannot be durably written (PG error, timeout, connection loss),
-     * the route answers 503 and does NOT clear the cookie. Claiming success
-     * (204 + cleared cookie) while the server-side credential is still
-     * valid would misrepresent the security state; the client must surface
-     * the failure and let the user retry.
-     *
-     * Audit records the event best-effort (valid-token paths); audit
-     * availability never blocks the logout outcome, and `revoked` in the
-     * audit metadata always reflects whether the CAS actually advanced.
-     *
-     * Credential sessions (ADR-030 D3, #645): when NO account cookie is
-     * presented, an `admission-session` cookie is the credential being
-     * logged out — same precedence as authentication — and is revoked
-     * durably by {@link logoutAdmissionSession} under the same contract.
+     * Logout is intentionally callable with absent/invalid/expired cookies:
+     * the optional session resolver reports no principal, nothing is
+     * revoked, and the browser cookies are still cleared (204). This is not
+     * a submission: the attempt, confirmed answers and deadline are
+     * untouched.
      */
     async (request, reply) => {
-      if (request.cookies["auth-token"] === undefined) {
-        // Fail-closed: the 503 reply goes out untouched and no cookie is
-        // cleared below.
-        const failed = await logoutAdmissionSession(fastify, request, reply);
-        if (failed) return failed;
+      const principals = request.sessionPrincipals;
+      if (!principals) {
+        throw new Error("resolveSessionPrincipal preHandler missing");
       }
-      // Phase 1 — credential validation. Failures (absent/invalid/expired
-      // token) are idempotent 204: the browser cookie still gets cleared.
-      // INVARIANT: the revocation phase below deliberately lives OUTSIDE
-      // this try, so no revocation failure can ever be re-interpreted by
-      // this catch into a fail-open 204 (#1079 WP-01).
-      let payload: ReturnType<typeof verifyJWT> | null = null;
-      const token = request.cookies["auth-token"];
-      if (token) {
-        try {
-          payload = verifyJWT(token, getRuntimeConfig().authSecret.jwtSecret);
-        } catch (err) {
-          fastify.log.warn(
-            { err, event: "logout.invalid_token" },
-            "logout: invalid or expired token",
-          );
-        }
-      }
-      if (payload) {
-        const ctx: RequestContext = {
-          kind: "user" as const,
-          actorId: payload.actorId,
-          organizationId: payload.organizationId,
-          targetOrganizationId: payload.organizationId,
-          role: payload.role,
-          permissions: [],
-          sessionId: "logout",
-        };
-        // Phase 2 — durable revocation. Conditional mutation: only a
-        // credential that is CURRENT at this instant may advance the
-        // authority (stale-token replay against /logout must not
-        // invalidate a newer session).
+
+      // Phase 1 — account epoch CAS. A stale already-revoked token cannot
+      // advance the authority over a newer login session.
+      const account = principals.account;
+      if (account) {
+        const ctx = account.ctx;
         let revokedEpoch: number | null;
         try {
           revokedEpoch = await createUserRepo(
             fastify.db,
-          ).advanceAuthEpochIfCurrent(ctx, payload.actorId, payload.authEpoch);
+          ).advanceAuthEpochIfCurrent(ctx, ctx.actorId, account.authEpoch);
         } catch (err) {
-          // Fail closed: the revocation state is unknown-to-unwritten, so
-          // no success is claimed and the cookie survives for the retry.
           fastify.log.error(
             {
               err,
               requestId: request.id,
               event: "logout.revocation_failed",
-              actorId: payload.actorId,
-              organizationId: payload.organizationId,
+              actorId: ctx.actorId,
+              organizationId: ctx.organizationId,
             },
             "logout: epoch revocation failed — failing closed with 503",
           );
-          // Audit vocabulary is strict ({revoked} only, auditPolicy #325):
-          // the failure reason travels on the error log event above, never
-          // as an ad-hoc audit metadata key.
           recordBestEffortAudit(fastify, request, ctx, {
             action: "logout",
             targetType: "user",
-            targetId: payload.actorId,
+            targetId: ctx.actorId,
             metadata: { revoked: false },
           });
           return reply
@@ -673,11 +610,35 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         recordBestEffortAudit(fastify, request, ctx, {
           action: "logout",
           targetType: "user",
-          targetId: payload.actorId,
+          targetId: ctx.actorId,
           metadata: { revoked: revokedEpoch !== null },
         });
       }
+
+      // Phase 2 — roster session revocation (absent/invalid/expired session
+      // is an idempotent no-op).
+      const admission = principals.admission;
+      if (admission) {
+        const revoked = await revokeAdmissionSession(
+          fastify,
+          request,
+          admission.session,
+        );
+        if (!revoked) {
+          return reply
+            .code(503)
+            .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+        }
+      }
+
+      // Phase 3 — clear every cookie this browser may still carry. Only
+      // reached when every attempted revocation succeeded.
       reply.clearCookie("auth-token", { path: "/" });
+      reply.clearCookie(
+        ADMISSION_SESSION_COOKIE,
+        admissionSessionCookieOptions(),
+      );
+      reply.clearCookie(ATTEMPT_LEASE_COOKIE, attemptLeaseCookieOptions());
       return reply.code(204).send();
     },
   );
