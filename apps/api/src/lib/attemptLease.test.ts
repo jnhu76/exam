@@ -124,18 +124,4 @@ describe("attempt lease guard — single-device policy on", () => {
       expect(operations).toContain("select");
     },
   );
-
-  it("still refuses to issue a lease without a session id", () => {
-    const { db } = recordingDatabase();
-
-    expect(() =>
-      createAttemptLeaseGuard({
-        db,
-        actor: accountActor(""),
-        exam: makeExam({ requireSingleActiveDevice: true }),
-        now: NOW,
-        presentedToken: null,
-      }),
-    ).toThrow("requires a non-empty session id");
-  });
 });

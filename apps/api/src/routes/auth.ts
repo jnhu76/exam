@@ -282,7 +282,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           "Login denied",
         );
         const failureCtx: RequestContext = {
-          kind: "user" as const,
           actorId: user?.id ?? "anonymous",
           organizationId: org.id,
           targetOrganizationId: org.id,
@@ -310,7 +309,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       const authority = await loadAssignmentAuthority(
         fastify.db,
         {
-          kind: "user" as const,
           actorId: user.id,
           organizationId: user.organizationId,
           role: user.role as Role,
@@ -324,7 +322,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           // Record the login failure for audit. The response stays generic so
           // it does not leak the no-assignment reason to the client.
           const noAssignmentCtx: RequestContext = {
-            kind: "user" as const,
             actorId: user.id,
             organizationId: user.organizationId,
             targetOrganizationId: user.organizationId,
@@ -363,7 +360,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           // otherwise grant the full Admin capability set to a Maintainer
           // account). The response stays generic so it does not leak the reason.
           const excludedCtx: RequestContext = {
-            kind: "user" as const,
             actorId: user.id,
             organizationId: user.organizationId,
             targetOrganizationId: user.organizationId,
@@ -427,7 +423,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       // primaryRole, not users.role.
       if (!ASSIGNABLE_LOGIN_ROLES.has(primaryRole)) {
         const blockedCtx: RequestContext = {
-          kind: "user" as const,
           actorId: user.id,
           organizationId: user.organizationId,
           targetOrganizationId: user.organizationId,
@@ -477,7 +472,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       );
 
       const successCtx: RequestContext = {
-        kind: "user" as const,
         actorId: user.id,
         organizationId: user.organizationId,
         targetOrganizationId: user.organizationId,
@@ -956,7 +950,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           .send(buildErrorResponse(request.id, "INVITATION_INVALID"));
       }
       const anonCtx = {
-        kind: "user" as const,
         organizationId: org.id,
         actorId: "anonymous",
         role: "Candidate" as Role,
@@ -1063,7 +1056,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       const org = await resolveDefaultOrgForIdentity();
       if (!org) return uniform();
       const anonCtx = {
-        kind: "user" as const,
         organizationId: org.id,
         actorId: "anonymous",
         role: "Candidate" as Role,
@@ -1201,7 +1193,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           .send(buildErrorResponse(request.id, "PASSWORD_RESET_INVALID"));
       }
       const anonCtx = {
-        kind: "user" as const,
         organizationId: org.id,
         actorId: "anonymous",
         role: "Candidate" as Role,
@@ -1242,7 +1233,6 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             );
           if (!consumed) return null;
           const tokenCtx = {
-            kind: "user" as const,
             organizationId: consumed.organizationId,
             actorId: consumed.userId,
             role: "Candidate" as Role,

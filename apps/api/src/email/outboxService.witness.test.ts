@@ -33,7 +33,6 @@ const permissions: RequestContext["permissions"] = [];
 
 function createContext(organizationId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -105,7 +104,6 @@ describe("EmailOutboxService — #1012 RED witnesses (real PostgreSQL)", () => {
     const organizationRepo = createOrganizationRepo(db);
     const org = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -268,7 +266,6 @@ describe("EmailOutboxService — #1012 RED witnesses (real PostgreSQL)", () => {
     const organizationRepo = createOrganizationRepo(db);
     const orgA = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -283,7 +280,6 @@ describe("EmailOutboxService — #1012 RED witnesses (real PostgreSQL)", () => {
     );
     const orgB = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -356,7 +352,6 @@ describe("EmailOutboxService — #1012 RED witnesses (real PostgreSQL)", () => {
     const organizationRepo = createOrganizationRepo(db);
     const org = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",

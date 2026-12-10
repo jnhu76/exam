@@ -1,4 +1,4 @@
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Exam } from "@exam/domain";
 import {
   LeaseRevokedError,
@@ -32,6 +32,19 @@ export function attemptLeaseCookieOptions() {
     secure: getRuntimeConfig().publicWebOrigin.isSecure,
     path: "/",
   };
+}
+
+/** Writes the lease token back to the response cookie when one was minted. */
+export function applyAttemptLeaseCookie(
+  reply: FastifyReply,
+  leaseToken: string | null,
+): void {
+  if (leaseToken === null) return;
+  reply.setCookie(
+    ATTEMPT_LEASE_COOKIE,
+    leaseToken,
+    attemptLeaseCookieOptions(),
+  );
 }
 
 /** Reads the presented lease token (cookie first, then explicit kiosk header). */
@@ -78,11 +91,6 @@ function holderOf(actor: CandidateActor): {
   kind: "account_session" | "admission_session";
   sessionId: string;
 } {
-  if (actor.sessionRef.id.length === 0) {
-    // A candidate runtime request always has a server-derived session id;
-    // an empty one means a broken composition, not a client condition.
-    throw new Error("Attempt lease issuance requires a non-empty session id");
-  }
   return { kind: actor.sessionRef.kind, sessionId: actor.sessionRef.id };
 }
 

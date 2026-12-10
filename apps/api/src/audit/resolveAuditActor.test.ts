@@ -11,7 +11,6 @@ const CANDIDATE_ID = "6f0c1d3e-8a2b-4c5d-9e7f-102132435465";
 describe("resolveAuditActor — single audit-actor projection (ADR-030 D4/D9.3)", () => {
   it("projects an account principal to actorId", () => {
     const ctx: AccountRequestContext = {
-      kind: "user",
       actorId: "user-1",
       organizationId: ORG_ID,
       role: "Admin",

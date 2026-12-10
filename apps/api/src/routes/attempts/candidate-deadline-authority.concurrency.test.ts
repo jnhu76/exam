@@ -353,7 +353,6 @@ async function setupFixture(
   )[0];
 
   const candidateCtx: RequestContext = {
-    kind: "user" as const,
     actorId: candidateUserId,
     organizationId: org.id,
     role: "Candidate",

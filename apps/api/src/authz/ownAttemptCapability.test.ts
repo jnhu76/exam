@@ -79,7 +79,6 @@ function makeReq(
     ...(hasCtx
       ? {
           ctx: {
-            kind: "user" as const,
             actorId,
             organizationId: "org-1",
             role,

@@ -10,7 +10,6 @@ import {
 
 function createCtx(overrides?: Partial<AccountRequestContext>): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId: randomUUID(),
     role: "Admin",

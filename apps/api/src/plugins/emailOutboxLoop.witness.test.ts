@@ -67,7 +67,6 @@ class LogCapture extends Writable {
 
 function createContext(organizationId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -272,7 +271,6 @@ describe("emailOutboxLoop plugin — #1012 RED witnesses (real Pino bytes)", () 
     const organizationRepo = createOrganizationRepo(db);
     const org = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",

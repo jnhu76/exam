@@ -138,7 +138,6 @@ async function resolveAccountContext(
   // user_role_assignments. users.role / JWT role are compatibility
   // projections only — never authority.
   const lookupCtx: AccountRequestContext = {
-    kind: "user" as const,
     actorId: user.id,
     organizationId: user.organizationId,
     role: user.role as Role,
@@ -186,7 +185,6 @@ async function resolveAccountContext(
   }
 
   const ctx: RuntimeRequestContext = {
-    kind: "user" as const,
     actorId: user.id,
     organizationId: user.organizationId,
     role: authority.authority.primaryRole as Role,

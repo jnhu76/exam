@@ -1,5 +1,6 @@
 import type { TransactionDatabase, TenantContext } from "@exam/db/types";
 import type { PermissionKey } from "@exam/authz";
+import type { FastifyRequest } from "fastify";
 
 /**
  * Runtime convergence interface for the candidate exam surface (ADR-030
@@ -68,4 +69,19 @@ export function candidateActorToTenantContext(
     organizationId: actor.organizationId,
     auditActorId: actor.auditActorId,
   };
+}
+
+/**
+ * Reads the converged candidate-runtime principal. The authentication boundary
+ * (`authenticateCandidateRuntime`) is the ONLY producer; a missing actor is a
+ * wiring bug, not a client condition.
+ */
+export function getCandidateActor(request: FastifyRequest): CandidateActor {
+  const actor = request.candidateActor;
+  if (!actor) {
+    throw new Error(
+      "Candidate actor not available — authenticateCandidateRuntime missing?",
+    );
+  }
+  return actor;
 }

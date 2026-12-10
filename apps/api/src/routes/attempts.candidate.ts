@@ -1,8 +1,4 @@
-import type {
-  FastifyInstance,
-  FastifyPluginAsync,
-  FastifyRequest,
-} from "fastify";
+import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
   CandidateExamDetailResponseSchema,
@@ -83,9 +79,10 @@ import {
   createTimeAdjustmentRepoAdapter,
 } from "../adapters/repoAdapters.js";
 import { submitAndGradeAttempt } from "../orchestrators/submitAndGradeAttempt.js";
-import { formatZodError } from "./helpers.js";
+import { formatZodError, getAttemptExecutionPolicy } from "./helpers.js";
 import {
   examScopeAllows,
+  getCandidateActor,
   type CandidateActor,
 } from "../types/candidateActor.js";
 import { reconcileExamForRead } from "./reconciliation.js";
@@ -101,8 +98,7 @@ import {
   buildCandidateTakeSnapshot,
 } from "./attempts.shared.js";
 import {
-  ATTEMPT_LEASE_COOKIE,
-  attemptLeaseCookieOptions,
+  applyAttemptLeaseCookie,
   readPresentedAttemptLease,
 } from "../lib/attemptLease.js";
 import { createAttemptExecutionGate } from "../lib/attemptExecutionGate.js";
@@ -131,21 +127,6 @@ function toQueueStatusResponse(
     waitCount: view.waitCount,
     estimatedWaitSeconds: view.estimatedWaitSeconds,
   });
-}
-
-/**
- * Reads the converged candidate-runtime principal. The authentication boundary
- * (`authenticateCandidateRuntime`) is the ONLY producer; a missing actor is a
- * wiring bug, not a client condition.
- */
-function getCandidateActor(request: FastifyRequest): CandidateActor {
-  const actor = request.candidateActor;
-  if (!actor) {
-    throw new Error(
-      "Candidate actor not available — authenticateCandidateRuntime missing?",
-    );
-  }
-  return actor;
 }
 
 /**
@@ -915,13 +896,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw error;
       }
 
-      if (issuedLeaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          issuedLeaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, issuedLeaseToken);
       reply.header("Cache-Control", "no-store");
       if (isNew) {
         return reply
@@ -1197,13 +1172,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // Cache-Control: no-store — GET may trigger deadline reconciliation
       reply.header("Cache-Control", "no-store");
-      if (taken.leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          taken.leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, taken.leaseToken);
 
       return CandidateTakeSnapshotSchema.parse(snapshot);
     },
@@ -1324,12 +1293,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             // holder query. The frozen exam policy arrives from the
             // own-attempt authorization chain (no second exams read); with the
             // policy off the witness issues no statement at all.
-            const executionPolicy = request.attemptExecutionPolicy;
-            if (!executionPolicy) {
-              throw new Error(
-                "Attempt execution policy missing — requireOwnAttempt preHandler missing?",
-              );
-            }
+            const executionPolicy = getAttemptExecutionPolicy(request);
             const gate = createAttemptExecutionGate({
               db: tx,
               actor,
@@ -1439,13 +1403,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw err;
       }
 
-      if (leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, leaseToken);
 
       if (saved.accepted) {
         return SaveAnswerAcceptedSchema.parse({
@@ -1528,12 +1486,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       const now = fastify.now();
       const presentedLease = readPresentedAttemptLease(request);
-      const executionPolicy = request.attemptExecutionPolicy;
-      if (!executionPolicy) {
-        throw new Error(
-          "Attempt execution policy missing — requireOwnAttempt preHandler missing?",
-        );
-      }
+      const executionPolicy = getAttemptExecutionPolicy(request);
       const { attempt, leaseToken } = await submitAndGradeAttempt(
         fastify.db,
         actor,
@@ -1559,13 +1512,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       }
 
       reply.header("Cache-Control", "no-store");
-      if (leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, leaseToken);
       return LoadAttemptResponseSchema.parse(
         toCandidateAttemptResponse(attempt, now, exam),
       );
@@ -1609,12 +1556,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // Ownership gate FIRST (authenticate → capability/ownership → holder).
       // The actual write below is a single conditional UPDATE.
       const owned = await getOwnedAttempt(fastify, actor, attemptId);
-      const executionPolicy = request.attemptExecutionPolicy;
-      if (!executionPolicy) {
-        throw new Error(
-          "Attempt execution policy missing — requireOwnAttempt preHandler missing?",
-        );
-      }
+      const executionPolicy = getAttemptExecutionPolicy(request);
 
       const heartbeatError = () =>
         new InvalidStateTransitionError(
@@ -1700,13 +1642,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         }
         throw new LeaseRevokedError();
       }
-      if (recovered.leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          recovered.leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, recovered.leaseToken);
       return { ok: true as const, serverNow: now.toISOString() };
     },
   );
@@ -1853,13 +1789,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw new NotFoundError("Exam not found");
       }
       reply.header("Cache-Control", "no-store");
-      if (restored.leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          restored.leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, restored.leaseToken);
       return RestoreAttemptResponseSchema.parse({
         lifecycle: restoreResult.lifecycle,
         compensation: {

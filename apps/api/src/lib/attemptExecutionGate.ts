@@ -61,9 +61,7 @@ export interface AttemptExecutionGate {
   /** True when a same-snapshot read is required for read linearization. */
   readonly requiresSnapshotRead: boolean;
   /** Holder proof at an entry's documented seam. */
-  assertHolder(
-    attemptId?: string,
-  ): Promise<RestoreHolderGeneration | undefined>;
+  assertHolder(attemptId: string): Promise<RestoreHolderGeneration | undefined>;
   /**
    * Read-only holder decision for status-derivation surfaces (never mints).
    * Inactive gates answer `true` (nothing is withheld).
@@ -138,15 +136,7 @@ export function createAttemptExecutionGate(
   return {
     active: true,
     requiresSnapshotRead: true,
-    async assertHolder(attemptId?: string) {
-      const id = attemptId ?? attempt?.id;
-      if (!id) {
-        throw new Error(
-          "Attempt execution gate requires an attempt id for the holder proof",
-        );
-      }
-      return guard.assertHolder(id);
-    },
+    assertHolder: (attemptId: string) => guard.assertHolder(attemptId),
     isHolder: (attemptId: string) => guard.isHolder(attemptId),
     createWriteWitness(attemptId: string) {
       return async () => {

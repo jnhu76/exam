@@ -8,7 +8,6 @@ import { createGraderExamAssignmentRepo } from "./graderExamAssignmentRepo.js";
 
 function context(organizationId: string, actorId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId,
     organizationId,
     role: "Admin",

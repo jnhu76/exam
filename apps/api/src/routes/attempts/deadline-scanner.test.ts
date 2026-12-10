@@ -179,7 +179,6 @@ describe("attempt routes", () => {
       );
       await backdateDeadline(attemptId);
       const scannerCtx = {
-        kind: "user" as const,
         actorId: "system:deadline-scanner",
         organizationId: t.orgId,
         role: "System" as const,
@@ -393,7 +392,6 @@ describe("attempt routes", () => {
         .where(eq(schema.examAttempts.id, attemptId));
 
       const scannerCtx = {
-        kind: "user" as const,
         actorId: "system:deadline-scanner",
         organizationId: t.orgId,
         role: "System" as const,
@@ -561,7 +559,6 @@ describe("attempt routes", () => {
         .where(eq(schema.exams.id, attempt!.examId));
 
       const scannerCtx = {
-        kind: "user" as const,
         actorId: "system:deadline-scanner",
         organizationId: t.orgId,
         role: "System" as const,

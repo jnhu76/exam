@@ -396,7 +396,6 @@ describe("audit log baseline (S06-lite)", () => {
       await writeTransactionalAudit(
         fakeReq,
         {
-          kind: "user" as const,
           actorId: adminId,
           organizationId: orgId,
           role: "Admin",
@@ -410,7 +409,6 @@ describe("audit log baseline (S06-lite)", () => {
       await writeTransactionalAudit(
         fakeReq,
         {
-          kind: "user" as const,
           actorId: adminId,
           organizationId: orgId,
           role: "Admin",
@@ -758,7 +756,6 @@ describe("audit log baseline (S06-lite)", () => {
       await writeTransactionalAudit(
         fakeReq,
         {
-          kind: "user" as const,
           actorId: adminId,
           organizationId: orgId,
           role: "Admin",
@@ -1016,7 +1013,6 @@ describe("audit log baseline (S06-lite)", () => {
         await writeTransactionalAudit(
           fakeRequest,
           {
-            kind: "user" as const,
             actorId: adminId,
             organizationId: orgId,
             targetOrganizationId: otherOrgId,
@@ -1067,7 +1063,6 @@ describe("audit log baseline (S06-lite)", () => {
       await writeTransactionalAudit(
         fakeRequest,
         {
-          kind: "user" as const,
           actorId: adminId,
           organizationId: orgId,
           targetOrganizationId: orgId,
@@ -1104,7 +1099,6 @@ describe("audit log baseline (S06-lite)", () => {
       await writeTransactionalAudit(
         fakeRequest,
         {
-          kind: "user" as const,
           actorId: adminId,
           organizationId: orgId,
           targetOrganizationId: orgId,

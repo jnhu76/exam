@@ -236,7 +236,6 @@ function cookieFrom(
 /** RequestContext for direct repo CAS probes in these tests. */
 function adminCtx(): RequestContext {
   return {
-    kind: "user",
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     role: "Admin",

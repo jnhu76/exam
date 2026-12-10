@@ -63,7 +63,6 @@ const ACTOR_ID = `actor-${randomUUID().slice(0, 8)}`;
 
 function makeCtx(): RequestContext {
   return {
-    kind: "user" as const,
     actorId: ACTOR_ID,
     organizationId: ORG_ID,
     role: "Admin",

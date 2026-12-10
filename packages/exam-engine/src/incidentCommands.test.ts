@@ -38,7 +38,6 @@ const CANDIDATE_ID = "candidate-1";
 
 function ctx(): RequestContext {
   return {
-    kind: "user" as const,
     actorId: ACTOR_ID,
     organizationId: ORG_ID,
     role: "Admin",

@@ -47,7 +47,6 @@ const CUTOFF = retentionCutoff(NOW);
 
 function createContext(organizationId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -587,7 +586,6 @@ describe("legacy route rows at rest (§5.4)", () => {
 
   function createContext(organizationId: string): RequestContext {
     return {
-      kind: "user" as const,
       actorId: randomUUID(),
       organizationId,
       role: "Admin",

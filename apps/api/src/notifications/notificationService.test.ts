@@ -28,7 +28,6 @@ import {
 
 function createContext(organizationId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -50,7 +49,6 @@ describe("dispatchResultPublishedToRecipient (transaction integration)", () => {
   async function createTestUser(organizationId: string): Promise<string> {
     const userRepo = createUserRepo(db);
     const ctx: RequestContext = {
-      kind: "user" as const,
       actorId: "system",
       organizationId,
       role: "Admin",
@@ -74,7 +72,6 @@ describe("dispatchResultPublishedToRecipient (transaction integration)", () => {
     userCounter = 0;
     const org = await createOrganizationRepo(db).create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -298,7 +295,6 @@ describe("dispatchResultPublishedFanOut", () => {
   async function createFanOutUser(organizationId: string): Promise<string> {
     const userRepo = createUserRepo(db);
     const ctx: RequestContext = {
-      kind: "user" as const,
       actorId: "system",
       organizationId,
       role: "Admin",
@@ -322,7 +318,6 @@ describe("dispatchResultPublishedFanOut", () => {
     fanOutUserCounter = 0;
     const org = await createOrganizationRepo(db).create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -410,7 +405,6 @@ describe("dispatchExamAssigned (transaction integration, #299)", () => {
   async function createTestUser(organizationId: string): Promise<string> {
     const userRepo = createUserRepo(db);
     const ctx: RequestContext = {
-      kind: "user" as const,
       actorId: "system",
       organizationId,
       role: "Admin",
@@ -434,7 +428,6 @@ describe("dispatchExamAssigned (transaction integration, #299)", () => {
     userCounter = 0;
     const org = await createOrganizationRepo(db).create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",

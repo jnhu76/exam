@@ -204,7 +204,6 @@ async function seedFixture(db: Database, suffix: string): Promise<Fixture> {
     candidateId,
     detectorCtx: createSystemRequestContext(organizationId, DETECTOR_ACTOR_ID),
     humanCtx: {
-      kind: "user" as const,
       actorId: `human-admin-${suffix}`,
       organizationId,
       role: "Admin",

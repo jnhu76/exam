@@ -25,7 +25,6 @@ const EPISODE_ID = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
 
 function systemCtx(actorId = "system:incident-detector"): RequestContext {
   return {
-    kind: "user" as const,
     actorId,
     organizationId: ORG_ID,
     role: "System",
@@ -158,7 +157,6 @@ describe("systemIncidentCommands — internal-only seam (F9 anti-spoofing)", () 
   it("rejects a human context", async () => {
     const { deps } = makeDeps();
     const human: RequestContext = {
-      kind: "user" as const,
       actorId: "admin-1",
       organizationId: ORG_ID,
       role: "Admin",

@@ -8,7 +8,6 @@ import { sql } from "drizzle-orm";
 
 function createContext(organizationId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",

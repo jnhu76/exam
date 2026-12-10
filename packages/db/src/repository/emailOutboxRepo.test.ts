@@ -21,7 +21,6 @@ const permissions: RequestContext["permissions"] = [];
 
 function createContext(organizationId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -150,7 +149,6 @@ describe("emailOutboxRepo", () => {
     emailRepo = createEmailOutboxRepo(db);
     const org = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -376,7 +374,6 @@ describe("emailOutboxRepo", () => {
     // A context for a different org must not see it.
     const otherOrg = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -409,7 +406,6 @@ describe("emailOutboxRepo", () => {
   it("countByStatus is scoped to the caller's organization", async () => {
     const otherOrg = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -437,7 +433,6 @@ describe("emailOutboxRepo", () => {
     // Use a separate org to avoid interference from other tests
     const claimOrg = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -469,7 +464,6 @@ describe("emailOutboxRepo", () => {
   it("claimDue skips rows already locked by another worker", async () => {
     const claimOrg = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -498,7 +492,6 @@ describe("emailOutboxRepo", () => {
   it("claimDue handles retry_wait rows that are due", async () => {
     const claimOrg = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -536,7 +529,6 @@ describe("emailOutboxRepo", () => {
   it("claimDue does not claim terminal rows (sent, dead)", async () => {
     const claimOrg = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -563,7 +555,6 @@ describe("emailOutboxRepo", () => {
     // Use a separate org to avoid interference from other tests
     const isoOrg = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -632,7 +623,6 @@ describe("emailOutboxRepo", () => {
     beforeAll(async () => {
       const org = await organizationRepo.create(
         {
-          kind: "user" as const,
           actorId: "system",
           organizationId: "system",
           role: "Admin",
@@ -649,7 +639,6 @@ describe("emailOutboxRepo", () => {
 
       const other = await organizationRepo.create(
         {
-          kind: "user" as const,
           actorId: "system",
           organizationId: "system",
           role: "Admin",
@@ -793,7 +782,6 @@ describe("emailOutboxRepo — SKIP LOCKED with independent connections", () => {
     const orgRepoA = createOrganizationRepo(connA.db);
     const org = await orgRepoA.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -842,7 +830,6 @@ describe("emailOutboxRepo — SKIP LOCKED with independent connections", () => {
     const orgRepoA = createOrganizationRepo(connA.db);
     const org = await orgRepoA.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -914,7 +901,6 @@ describe("emailOutboxRepo — SKIP LOCKED with independent connections", () => {
     const orgRepoA = createOrganizationRepo(connA.db);
     const org = await orgRepoA.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",

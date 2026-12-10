@@ -34,7 +34,7 @@ import {
 import { takeoverAttemptLease } from "../orchestrators/leaseTakeoverExecution.js";
 import { receiptRowToWireResponse } from "../orchestrators/attemptCommandReceiptExecution.js";
 import { formatZodError, getRequestContext } from "./helpers.js";
-import type { CandidateActor } from "../types/candidateActor.js";
+import { getCandidateActor } from "../types/candidateActor.js";
 import { cookieAuth } from "./attempts.shared.js";
 
 const attemptParamsSchema = AttemptIdParamsSchema;
@@ -306,16 +306,3 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
 }
 
 export default registerAttemptLeaseRoutes;
-
-/** Reads the converged candidate-runtime principal (auth boundary producer). */
-function getCandidateActor(
-  request: import("fastify").FastifyRequest,
-): CandidateActor {
-  const actor = request.candidateActor;
-  if (!actor) {
-    throw new Error(
-      "Candidate actor not available — authenticateCandidateRuntime missing?",
-    );
-  }
-  return actor;
-}

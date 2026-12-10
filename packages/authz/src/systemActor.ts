@@ -50,7 +50,6 @@ export function createSystemRequestContext(
     );
   }
   return {
-    kind: "user" as const,
     actorId,
     organizationId,
     role: Role.System,

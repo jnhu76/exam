@@ -136,7 +136,6 @@ describe("candidate routes", () => {
 
     const fieldRepo = createCandidateFieldRepo(ctx.db);
     const repoCtx = {
-      kind: "user" as const,
       actorId: adminId,
       organizationId,
       targetOrganizationId: organizationId,
@@ -855,7 +854,6 @@ describe("candidate routes", () => {
       // The persisted import log must be equally clean.
       expect(body.logId).toEqual(expect.any(String));
       const repoCtx = {
-        kind: "user" as const,
         actorId: crypto.randomUUID(),
         organizationId,
         targetOrganizationId: organizationId,

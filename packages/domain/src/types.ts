@@ -736,7 +736,6 @@ export interface RequestContextBase {
  * exists in production.
  */
 export interface AccountRequestContext extends RequestContextBase {
-  kind: "user";
   /** The `users.id` of the authenticated account, or the synthetic system id. */
   actorId: string;
 }

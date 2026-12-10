@@ -32,7 +32,6 @@ import type { Database } from "../types.js";
 
 function createContext(orgId: string): RequestContext {
   return {
-    kind: "user",
     actorId: randomUUID(),
     organizationId: orgId,
     role: "Admin",
