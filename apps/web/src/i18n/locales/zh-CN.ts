@@ -1371,6 +1371,7 @@ const zhCN = {
         "admission.roster.revoke": "撤销名册",
         "admission.credential.issue": "发放准考凭证",
         "admission.credential.revoke": "撤销准考凭证",
+        "admission.credential.redeem": "兑换准考凭证",
         "admission.session.revoke": "撤销准入会话",
         "admission.session.reissue": "重建准入会话",
         "candidate.binding.bind": "绑定考生账号",

@@ -202,6 +202,14 @@ export const candidateProfiles = pgTable(
       table.organizationId,
       table.userId,
     ),
+    // Org-bound binding (ADR-030 D2): the single-column users FK proves the
+    // account exists; this composite FK proves it belongs to the PROFILE's
+    // organization. Matched via users_org_id_unique.
+    foreignKey({
+      columns: [table.organizationId, table.userId],
+      foreignColumns: [users.organizationId, users.id],
+      name: "candidate_profiles_org_user_fk",
+    }),
     check(
       "candidate_profiles_source_check",
       sql`${table.source} IN ('account', 'roster')`,

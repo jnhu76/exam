@@ -59,13 +59,21 @@ function readMigrationStatements(tag: string): string[] {
 
 type SqlDriver = Awaited<ReturnType<typeof createDatabase>>["sql"];
 
-async function applyAllMigrations(
+/**
+ * Applies the migration history up to and including 0028. The 0028 rollback
+ * owns `users_org_id_unique`; a newer migration (0054's candidate_profiles
+ * composite FK) legitimately depends on that index, so the rollback script
+ * correctly refuses to drop an index with newer dependents. The rollback path
+ * is tested on the historical schema it applies to.
+ */
+async function applyMigrationsThrough0028(
   sql: SqlDriver,
   lockUrl: string,
 ): Promise<void> {
   await withTestInfraLifecycleLock(lockUrl, async () => {
     const journal = readJournal();
     for (const entry of journal.entries) {
+      if (entry.idx > 28) break;
       const statements = readMigrationStatements(entry.tag);
       await sql.begin(async (tx) => {
         for (const stmt of statements) {
@@ -169,7 +177,7 @@ describe("0028 guarded rollback", { timeout: 90_000 }, () => {
     iso = await setupIsolatedTestDb({ namespace: "mig0028rb-empty" });
     conn = await createDatabase(iso.databaseUrl, iso.schemaName);
     try {
-      await applyAllMigrations(conn.sql, iso.databaseUrl);
+      await applyMigrationsThrough0028(conn.sql, iso.databaseUrl);
       expect(await tableExists(conn.sql, "attempt_command_receipts")).toBe(
         true,
       );
@@ -198,7 +206,7 @@ describe("0028 guarded rollback", { timeout: 90_000 }, () => {
     iso = await setupIsolatedTestDb({ namespace: "mig0028rb-rerun" });
     conn = await createDatabase(iso.databaseUrl, iso.schemaName);
     try {
-      await applyAllMigrations(conn.sql, iso.databaseUrl);
+      await applyMigrationsThrough0028(conn.sql, iso.databaseUrl);
       const result = await rollbackAttemptCommandReceipts(conn.db);
       expect(result.dropped).toBe(true);
       expect(result.indexDropped).toBe(true);
@@ -223,7 +231,10 @@ describe("0028 guarded rollback", { timeout: 90_000 }, () => {
       nonEmptyIso.schemaName,
     );
     try {
-      await applyAllMigrations(nonEmptyConn.sql, nonEmptyIso.databaseUrl);
+      await applyMigrationsThrough0028(
+        nonEmptyConn.sql,
+        nonEmptyIso.databaseUrl,
+      );
       const fix = await seedOrgAttempt(nonEmptyConn.sql, "full");
       // Insert one receipt row — activation has occurred.
       const opId = randomUUID();
@@ -271,7 +282,7 @@ describe("0028 guarded rollback", { timeout: 90_000 }, () => {
       absentIso.schemaName,
     );
     try {
-      await applyAllMigrations(absentConn.sql, absentIso.databaseUrl);
+      await applyMigrationsThrough0028(absentConn.sql, absentIso.databaseUrl);
       // Manually drop the table to simulate the absent case. The
       // users_org_id_unique index survives the table drop (it is on `users`).
       await absentConn.sql.unsafe(
@@ -310,7 +321,7 @@ describe("0028 guarded rollback", { timeout: 90_000 }, () => {
       incompatibleIso.schemaName,
     );
     try {
-      await applyAllMigrations(
+      await applyMigrationsThrough0028(
         incompatibleConn.sql,
         incompatibleIso.databaseUrl,
       );
@@ -364,7 +375,7 @@ describe("0028 guarded rollback", { timeout: 90_000 }, () => {
       inUseIso.schemaName,
     );
     try {
-      await applyAllMigrations(inUseConn.sql, inUseIso.databaseUrl);
+      await applyMigrationsThrough0028(inUseConn.sql, inUseIso.databaseUrl);
 
       // Create a NEWER table with a composite FK targeting
       // users(organization_id, id) — exactly what a future migration might
@@ -477,7 +488,7 @@ describe(
       connA = await createDatabase(iso.databaseUrl, iso.schemaName);
       connB = await createDatabase(iso.databaseUrl, iso.schemaName);
       connC = await createDatabase(iso.databaseUrl, iso.schemaName);
-      await applyAllMigrations(connA.sql, iso.databaseUrl);
+      await applyMigrationsThrough0028(connA.sql, iso.databaseUrl);
       fix = await seedOrgAttempt(connA.sql, "conc");
     }, 120_000);
 

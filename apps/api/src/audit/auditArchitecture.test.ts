@@ -191,6 +191,18 @@ describe("audit architecture", () => {
       AuditAction.IncidentAttemptLinked,
       AuditAction.IncidentInterruptionLinked,
     ];
+    // ADR-030 D3/D4 (#645): credential consumption/issue/revocation and the
+    // admission-session lifecycle are authority-grade credential facts. They
+    // are pinned exactly, like the incident block, so the atomic set cannot
+    // grow through this surface without a deliberate policy change.
+    const ADMISSION_ATOMIC: AuditActionKey[] = [
+      AuditAction.AdmissionCredentialIssue,
+      AuditAction.AdmissionCredentialRevoke,
+      AuditAction.AdmissionCredentialRedeem,
+      AuditAction.AdmissionSessionRevoke,
+      AuditAction.AdmissionSessionReissue,
+    ];
+    const CONTRACT_ATOMIC = [...INCIDENT_ATOMIC, ...ADMISSION_ATOMIC];
     const atomic = Object.entries(AUDIT_ACTION_DEFINITIONS)
       .filter(([, value]) => value.durability === "atomic")
       .map(([action]) => action as AuditActionKey);
@@ -198,10 +210,14 @@ describe("audit architecture", () => {
       atomic.filter((action) => INCIDENT_ATOMIC.includes(action)).sort(),
       "REC-I6 incident atomic block must match the pinned contract set",
     ).toEqual([...INCIDENT_ATOMIC].sort());
-    const nonIncidentAtomic = atomic.filter(
-      (action) => !INCIDENT_ATOMIC.includes(action),
+    expect(
+      atomic.filter((action) => ADMISSION_ATOMIC.includes(action)).sort(),
+      "ADR-030 admission atomic block must match the pinned contract set",
+    ).toEqual([...ADMISSION_ATOMIC].sort());
+    const nonContractAtomic = atomic.filter(
+      (action) => !CONTRACT_ATOMIC.includes(action),
     );
-    expect(nonIncidentAtomic.length).toBeLessThan(
+    expect(nonContractAtomic.length).toBeLessThan(
       Object.keys(AuditAction).length / 2,
     );
     for (const action of [

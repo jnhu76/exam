@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { ErrorResponseSchema } from "@exam/contracts";
+import { AuditAction, createCandidateActorId } from "@exam/authz";
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { executeInTransaction } from "@exam/db/types";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
@@ -17,6 +18,7 @@ import {
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
 import { accountSessionTokenStatus } from "../plugins/auth.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
+import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 
 /**
  * Credential redemption — the CANDIDATE-facing admission entry (ADR-030
@@ -232,15 +234,42 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           });
           // 5. Create the pre-attempt session (token digest only).
           const rawSessionToken = generateToken();
-          await createAdmissionSessionRepo(tx).create(anchorCtx, {
-            examId: consumed.examId,
-            rosterEntryId: consumed.rosterEntryId,
-            candidateProfileId,
-            tokenDigest: hashToken(rawSessionToken),
-            issuedAt: now,
-            expiresAt: admissionSessionExpiry(exam, now),
-            createdByCredentialId: consumed.id,
-          });
+          const session = await createAdmissionSessionRepo(tx).create(
+            anchorCtx,
+            {
+              examId: consumed.examId,
+              rosterEntryId: consumed.rosterEntryId,
+              candidateProfileId,
+              tokenDigest: hashToken(rawSessionToken),
+              issuedAt: now,
+              expiresAt: admissionSessionExpiry(exam, now),
+              createdByCredentialId: consumed.id,
+            },
+          );
+          // 6. Redemption is an authority event (ADR-030 D4/D5): the audit
+          // row commits with the consumption/materialization/session, so a
+          // failed write rolls the whole redemption back. The actor is the
+          // roster candidate projected at this boundary — the request itself
+          // is anonymous.
+          await recordAtomicHttpAudit(
+            tx,
+            request,
+            {
+              organizationId: consumed.organizationId,
+              auditActorId: createCandidateActorId(candidateProfileId),
+            },
+            {
+              action: AuditAction.AdmissionCredentialRedeem,
+              targetType: "admission_credential",
+              targetId: consumed.id,
+              metadata: {
+                credentialId: consumed.id,
+                rosterEntryId: consumed.rosterEntryId,
+                examId: consumed.examId,
+                sessionId: session.id,
+              },
+            },
+          );
           return rawSessionToken;
         });
       } catch (err) {

@@ -343,6 +343,7 @@ describe("S4-c roster journey (published queue exam)", () => {
     });
     expect(issue.statusCode, issue.body).toBe(201);
     const token = issue.json().token as string;
+    const credentialId = issue.json().credentialId as string;
     expect(typeof token).toBe("string");
 
     const redeem = await ctx.app.inject({
@@ -394,6 +395,28 @@ describe("S4-c roster journey (published queue exam)", () => {
     expect(sessions[0]!.boundAttemptId).toBeNull();
     expect(sessions[0]!.tokenDigest).toHaveLength(64);
     expect(sessions[0]!.tokenDigest).not.toBe(token);
+
+    // ADR-030 D4/D5: redemption is an authority event — the audit row commits
+    // in the SAME transaction as the credential consumption and the session
+    // creation, attributed to the roster candidate (never the anonymous HTTP
+    // caller). Token material is unrepresentable in the payload.
+    const redemptionAudits = await ctx.db
+      .select()
+      .from(schema.auditLogs)
+      .where(eq(schema.auditLogs.action, "admission.credential.redeem"));
+    expect(redemptionAudits).toHaveLength(1);
+    const redemptionAudit = redemptionAudits[0]!;
+    expect(redemptionAudit.actorId).toBe(`candidate:${candidateProfileId}`);
+    expect(redemptionAudit.targetType).toBe("admission_credential");
+    expect(redemptionAudit.targetId).toBe(credentialId);
+    expect(redemptionAudit.metadata).toMatchObject({
+      credentialId,
+      rosterEntryId,
+      examId,
+      sessionId: sessions[0]!.id,
+    });
+    expect(redemptionAudit.metadata).not.toHaveProperty("token");
+    expect(redemptionAudit.metadata).not.toHaveProperty("tokenDigest");
 
     // Consumed credential and unknown token: IDENTICAL rejection shape.
     const reRedeem = await ctx.app.inject({
