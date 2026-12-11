@@ -27,7 +27,10 @@ import {
 } from "../lib/admissionSession.js";
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
-import { accountSessionTokenStatus } from "../plugins/auth.js";
+import {
+  accountSessionTokenStatus,
+  admissionSessionCookieStatus,
+} from "../plugins/auth.js";
 import { formatZodError } from "./helpers.js";
 
 /**
@@ -77,25 +80,40 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
       const requestId = randomUUID();
       const expiresAt = new Date(now.getTime() + RECOVERY_REQUEST_TTL_MS);
       // The device token is minted BEFORE the lookup so the response shape and
-      // cookie are identical for every selector outcome.
+      // cookie are identical for every selector outcome. A device that already
+      // presents a recovery-device token keeps it: a retried request returns
+      // the same pending locator instead of rotating the proof and orphaning
+      // the prior row.
       const deviceToken = generateToken();
-      reply.setCookie(
-        RECOVERY_DEVICE_COOKIE,
-        deviceToken,
-        recoveryDeviceCookieOptions(),
-      );
+      const presentedDeviceToken = request.cookies?.[RECOVERY_DEVICE_COOKIE];
+      const presentation =
+        typeof presentedDeviceToken === "string" &&
+        presentedDeviceToken.length > 0
+          ? {
+              token: presentedDeviceToken,
+              digest: hashToken(presentedDeviceToken),
+            }
+          : null;
       const shape = { requestId, expiresAt: expiresAt.toISOString() };
+      const freshDeviceShape = () => {
+        reply.setCookie(
+          RECOVERY_DEVICE_COOKIE,
+          deviceToken,
+          recoveryDeviceCookieOptions(),
+        );
+        return shape;
+      };
 
       const examRow = await createExamRepo(fastify.db).findByIdUnanchored(
         examId,
       );
-      if (!examRow) return shape;
+      if (!examRow) return freshDeviceShape();
       const anchorCtx = {
         organizationId: examRow.organizationId,
         auditActorId: "anonymous:admission-recovery-request",
       } as const;
       const exam = examRow as unknown as Exam;
-      if (!exam.controlFlags.requireRosterAdmission) return shape;
+      if (!exam.controlFlags.requireRosterAdmission) return freshDeviceShape();
 
       let registrationKey: string;
       try {
@@ -104,7 +122,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
         );
       } catch {
         // Structurally unusable selector: same shape, no row.
-        return shape;
+        return freshDeviceShape();
       }
       const rosterEntry = await createExamRosterRepo(
         fastify.db,
@@ -114,7 +132,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
         rosterEntry.status !== "claimed" ||
         rosterEntry.candidateProfileId === null
       ) {
-        return shape;
+        return freshDeviceShape();
       }
       const sessionRepo = createAdmissionSessionRepo(fastify.db);
       const previous = await sessionRepo.findLatestByCandidateExam(
@@ -125,19 +143,71 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
       if (!previous) {
         // Never redeemed: the correct action is credential redemption, not a
         // session reissue. Same shape, no row.
-        return shape;
+        return freshDeviceShape();
       }
-      await createAdmissionRecoveryRepo(fastify.db).create(anchorCtx, {
-        id: requestId,
-        examId,
-        rosterEntryId: rosterEntry.id,
-        candidateProfileId: rosterEntry.candidateProfileId,
-        previousSessionId: previous.id,
-        deviceTokenDigest: hashToken(deviceToken),
-        now,
-        expiresAt,
-      });
-      return shape;
+
+      // Serialize duplicate requests for the same roster entry so a concurrent
+      // retry observes the winner's committed row (READ COMMITTED; the lock
+      // alone under REPEATABLE READ would keep the pre-insert snapshot).
+      const created = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const lockedEntry = await createExamRosterRepo(tx).findByIdForUpdate(
+            anchorCtx,
+            rosterEntry.id,
+          );
+          if (
+            !lockedEntry ||
+            lockedEntry.status !== "claimed" ||
+            lockedEntry.candidateProfileId === null
+          ) {
+            return { kind: "unavailable" as const };
+          }
+          const recoveryRepo = createAdmissionRecoveryRepo(tx);
+          if (presentation) {
+            const pending = await recoveryRepo.findPendingByDeviceDigest(
+              anchorCtx,
+              {
+                examId,
+                candidateProfileId: lockedEntry.candidateProfileId,
+                previousSessionId: previous.id,
+                deviceTokenDigest: presentation.digest,
+                now,
+              },
+            );
+            if (pending) {
+              return {
+                kind: "pending" as const,
+                row: pending,
+                token: presentation.token,
+              };
+            }
+          }
+          const token = presentation?.token ?? deviceToken;
+          const row = await recoveryRepo.create(anchorCtx, {
+            id: requestId,
+            examId,
+            rosterEntryId: lockedEntry.id,
+            candidateProfileId: lockedEntry.candidateProfileId,
+            previousSessionId: previous.id,
+            deviceTokenDigest: hashToken(token),
+            now,
+            expiresAt,
+          });
+          return { kind: "created" as const, row, token };
+        },
+        { isolationLevel: "read committed" },
+      );
+      if (created.kind === "unavailable") return freshDeviceShape();
+      reply.setCookie(
+        RECOVERY_DEVICE_COOKIE,
+        created.token,
+        recoveryDeviceCookieOptions(),
+      );
+      return {
+        requestId: created.row.id,
+        expiresAt: created.row.expiresAt.toISOString(),
+      };
     },
   );
 
@@ -181,6 +251,22 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             .code(409)
             .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
         }
+      }
+      // ADR-030 D3 single-slot gate: a valid admission session presented by
+      // this browser must not be overwritten by the recovery delivery.
+      const admissionStatus = await admissionSessionCookieStatus(
+        { db: fastify.db, now: fastify.now },
+        request,
+      );
+      if (admissionStatus === "unavailable") {
+        return reply
+          .code(503)
+          .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+      }
+      if (admissionStatus === "valid") {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "ADMISSION_SESSION_ACTIVE"));
       }
       const rawDeviceToken = request.cookies?.[RECOVERY_DEVICE_COOKIE];
       const reject = () =>

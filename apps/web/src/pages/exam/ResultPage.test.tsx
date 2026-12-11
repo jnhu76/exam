@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ResultPage } from "./ResultPage";
 
@@ -978,12 +978,16 @@ describe("ResultPage", () => {
 
 describe("ResultPage — credential-session candidates have no self-service result (Q8-a, #645)", () => {
   it("shows the submission confirmation instead of a load error when the principal has no score capability", async () => {
-    getMock.mockRejectedValueOnce(new Error("PERMISSION_DENIED"));
+    // The production refusal for a credential-session candidate is the
+    // account-only 401 (ADMISSION_SESSION_ENDED), not a generic error.
+    getMock.mockRejectedValueOnce(
+      new ApiError(401, "ADMISSION_SESSION_ENDED", "ADMISSION_SESSION_ENDED"),
+    );
     render(
       <MemoryRouter initialEntries={["/exam/attempt-1/result"]}>
         <AuthProvider
           initialUser={{
-            principal: "user",
+            principal: "candidate_session",
             id: "11111111-1111-4111-8111-111111111111",
             username: "roster-1111",
             name: "名册考生",
@@ -1002,5 +1006,78 @@ describe("ResultPage — credential-session candidates have no self-service resu
       await screen.findByTestId("result-no-self-service"),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("result-total-score")).toBeNull();
+  });
+});
+
+describe("ResultPage — a failed load never becomes submission proof (#645 L3)", () => {
+  beforeEach(() => {
+    getMock.mockReset();
+  });
+
+  function renderCredentialSessionPage() {
+    render(
+      <MemoryRouter initialEntries={["/exam/attempt-1/result"]}>
+        <AuthProvider
+          initialUser={{
+            principal: "candidate_session",
+            id: "11111111-1111-4111-8111-111111111111",
+            username: "roster-1111",
+            name: "名册考生",
+            role: "Candidate",
+            organizationId: "22222222-2222-4222-8222-222222222222",
+            capabilities: ["exam.take", "attempt.start"],
+          }}
+        >
+          <Routes>
+            <Route path="/exam/:attemptId/result" element={<ResultPage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  // A credential-session candidate has no self-service result surface, but an
+  // UNKNOWN load failure (transport loss or a server fault) is not evidence
+  // that the attempt was submitted. It must render a retryable error state.
+  it.each([
+    ["a 5xx response", new ApiError(500, "internal server error")],
+    ["a network disconnect", new ApiError(0, "Network request failed")],
+  ])(
+    "renders a retryable error state for %s instead of the submitted confirmation",
+    async (_label, error) => {
+      getMock.mockRejectedValueOnce(error);
+      renderCredentialSessionPage();
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("加载成绩失败");
+      expect(
+        within(alert).getByRole("button", { name: "重试" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("已交卷")).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("result-no-self-service"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("retries the result load from the error state", async () => {
+    getMock.mockRejectedValueOnce(new ApiError(500, "internal server error"));
+    getMock.mockResolvedValueOnce({
+      attemptId: "attempt-1",
+      status: "graded",
+      showResultImmediately: false,
+      hiddenReason: "pending_publish",
+      examTitle: "能力测验",
+    });
+    renderCredentialSessionPage();
+
+    const alert = await screen.findByRole("alert");
+    await userEvent.click(within(alert).getByRole("button", { name: "重试" }));
+
+    expect(
+      await screen.findByTestId("result-status-message"),
+    ).toBeInTheDocument();
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("已交卷")).not.toBeInTheDocument();
   });
 });

@@ -85,6 +85,10 @@ export const IssueAdmissionCredentialRequestSchema = z.object({
   ttlSeconds: AdmissionCredentialTtlSecondsSchema,
 });
 
+export type IssueAdmissionCredentialRequest = z.infer<
+  typeof IssueAdmissionCredentialRequestSchema
+>;
+
 export const IssuedAdmissionCredentialSchema = z.object({
   credentialId: z.string().uuid(),
   examId: z.string().uuid(),
@@ -98,6 +102,10 @@ export const IssuedAdmissionCredentialSchema = z.object({
   token: z.string().nullable(),
   newlyIssued: z.boolean(),
 });
+
+export type IssuedAdmissionCredential = z.infer<
+  typeof IssuedAdmissionCredentialSchema
+>;
 
 // ── Admission sessions (exam-scoped) ──────────────────────────────
 
@@ -195,6 +203,30 @@ export const AdmissionRecoveryClaimResponseSchema = z
     examId: z.string().uuid(),
   })
   .strict();
+
+// ── Candidate credential redemption (ADR-030 D3, #645) ─────────────────
+
+/**
+ * Unauthenticated redemption of a one-time admission credential. The raw
+ * high-entropy token is the admission proof; the registration key is never
+ * accepted here. The session token is delivered ONLY by the HttpOnly
+ * `admission-session` cookie on this response — never in the body or URL.
+ */
+export const RedeemAdmissionCredentialRequestSchema = z.object({
+  token: z.string().min(16).max(512),
+});
+
+export const RedeemAdmissionCredentialResponseSchema = z.object({
+  redeemed: z.literal(true),
+  examId: z.string().uuid(),
+});
+
+export type RedeemAdmissionCredentialRequest = z.infer<
+  typeof RedeemAdmissionCredentialRequestSchema
+>;
+export type RedeemAdmissionCredentialResponse = z.infer<
+  typeof RedeemAdmissionCredentialResponseSchema
+>;
 
 // ── Admission console read model (ADR-030 D6, #645) ──────────────────
 //
@@ -298,3 +330,14 @@ export const AdmissionConsoleRosterEntrySchema = RosterEntrySchema.extend({
 export const AdmissionConsoleRosterListSchema = z.array(
   AdmissionConsoleRosterEntrySchema,
 );
+
+export type AdmissionConsoleCredential = z.infer<
+  typeof AdmissionConsoleCredentialSchema
+>;
+export type AdmissionConsoleSession = z.infer<
+  typeof AdmissionConsoleSessionSchema
+>;
+export type AdmissionConsoleLease = z.infer<typeof AdmissionConsoleLeaseSchema>;
+export type AdmissionConsoleRosterEntry = z.infer<
+  typeof AdmissionConsoleRosterEntrySchema
+>;

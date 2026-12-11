@@ -18,8 +18,9 @@
 -- `exam_admission_terminations` (same id, so the revoke audit's
 -- terminatedAdmissionId still resolves), the live unique index returns to the
 -- v0.0.17 shape byte-for-byte, and a post-revocation re-queue still inserts a
--- fresh live membership. Rows are never deleted: the archive is the durable
--- history of terminated admissions.
+-- fresh live membership. No admission history is lost: canceled rows are
+-- copied into `exam_admission_terminations`, the durable history of terminated
+-- admissions, before they leave the live table.
 --
 -- Idempotent only in the migration-journal sense (single application). The
 -- data move runs after the table/index creation and before the old index is

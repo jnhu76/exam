@@ -22,6 +22,7 @@ import { InviteAcceptPage } from "@/pages/InviteAcceptPage";
 import { ForgotPasswordPage } from "@/pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
 import { AdmissionSessionEndedPage } from "@/pages/AdmissionSessionEndedPage";
+import { AdmissionRedeemPage } from "@/pages/AdmissionRedeemPage";
 import { PlaceholderPage } from "@/pages/PlaceholderPage";
 import { SettingsPage } from "@/pages/admin/SettingsPage";
 import { CandidateFieldsPage } from "@/pages/admin/CandidateFieldsPage";
@@ -34,6 +35,7 @@ import { QuestionImportPage } from "@/pages/admin/QuestionImportPage";
 import { ExamPage } from "@/pages/admin/ExamPage";
 import { ExamCreatePage } from "@/pages/admin/ExamCreatePage";
 import { ExamDetailPage } from "@/pages/admin/ExamDetailPage";
+import { AdmissionConsolePage } from "@/pages/admin/AdmissionConsolePage";
 import { ExamEditPage } from "@/pages/admin/ExamEditPage";
 import { ExamProfilePage } from "@/pages/admin/ExamProfilePage";
 import { ExamProfileEditPage } from "@/pages/admin/ExamProfileEditPage";
@@ -85,6 +87,7 @@ export function AppRoutes() {
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/admission/ended" element={<AdmissionSessionEndedPage />} />
+      <Route path="/admission/redeem" element={<AdmissionRedeemPage />} />
       <Route path="/admin" element={<AdminLayout />}>
         <Route index element={<AdminIndexRoute />} />
         <Route path="dashboard" element={<DashboardPage />} />
@@ -106,6 +109,7 @@ export function AppRoutes() {
         <Route path="exams" element={<ExamPage />} />
         <Route path="exams/new" element={<ExamCreatePage />} />
         <Route path="exams/:id" element={<ExamDetailPage />} />
+        <Route path="exams/:id/admission" element={<AdmissionConsolePage />} />
         <Route path="exams/:id/edit" element={<ExamEditPage />} />
         <Route path="exams/:id/scores" element={<ScoreListPage />} />
         <Route path="exam-profiles" element={<ExamProfilePage />} />

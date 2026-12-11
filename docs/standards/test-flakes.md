@@ -3766,6 +3766,103 @@ c0433d50 仅重排 CI setup，按 STEP 7 记 PLAUSIBLY_UNRELATED。`87eb951f` �
 
 ---
 
+### OBS-2026-12-11-001 — `pnpm verify` coverage lane `@exam/api#coverage` 任务级 exit 1；诊断复现取得测试级身份：`notification-write.test.ts` A(mixed) 单点 testTimeout 5000ms（无断言失败）；同 SHA `pnpm verify` 重跑（api coverage cache-miss 实跑）全绿
+
+```text
+OBSERVATION_ID = OBS-2026-12-11-001
+OBSERVED_AT = 权威 run：2026-12-11 约 22:38–22:45:07+08:00（工作流 run
+  dwfrun-0b640e30-99d1-4e43-a73e-b9753504e3a3 的「跑通全量门禁」阶段；精确
+  起止时刻 UNKNOWN，上界由该 run 的 updated_at 22:45:07 推得）；
+  取得测试级身份的诊断复现：22:46:54–22:50:27+08:00（vitest "Start at
+  22:46:54"，Duration 213.05s）
+GIT_SHA = 982f5efca0ec8d05f3232cbbbe091f85143aab99（工作树干净）
+BRANCH = feat/645-mode-b-ui-and-hardening（PR-1 of #645；基线 fef8d792）
+COMMAND = pnpm verify（权威 run；失败在 coverage 阶段 @exam/api#coverage，
+  verify:static 先行通过）；诊断复现 = 同 SHA、与 verify 的 coverage 阶段相同的
+  环境：TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4
+  pnpm --filter @exam/api run coverage（包内直跑，不经 turbo）
+EXECUTION_TOPOLOGY = @exam/api vitest run --coverage：307 文件 × 4 worker ×
+  v8 coverage × worker-database 隔离；本地 WSL2 宿主（20 vCPU / 15 GB）
+FAILED_FILE = src/routes/roster/notification-write.test.ts（整文件 9705ms，
+  5 tests | 1 failed）
+FAILED_TEST = notification writes with unbound candidates (ADR-030 D6) >
+  A(mixed): publish-results commits, notifies the account candidate and
+  audits the unbound skip（:341）
+FAILURE_PHASE = 测试相位，it 体内（:341）；非 bootstrap / 序列化相位
+FAILURE_CLASS = 固定预算超时：testTimeout 5000ms ×1；无断言失败；
+  Test Files 1 failed | 302 passed | 4 skipped (307)；
+  Tests 1 failed | 3393 passed | 11 skipped (3405)；
+  Duration 213.05s（transform 9.16s，import 120.94s，tests 666.15s）
+ERROR = Error: Test timed out in 5000ms.
+ASSERTION_FAILURE = NO
+AUTHORITATIVE_RUN_RESULT = FAIL（权威 run 的测试级身份 UNKNOWN：脚本侧只留存
+  输出尾部，仅有 turbo 汇总 "ERROR @exam/api#coverage: command … pnpm run
+  coverage exited (1)"；其 apps/api/.turbo/turbo-coverage.log 在保全之前已被
+  后续 pnpm verify 重跑覆写——重蹈 OBS-2026-11-24-001 的教训）
+DIAGNOSTIC_REPLAY = 同 SHA 包内直跑（见 COMMAND）：FAIL，取得上述测试级身份；
+  完整 stdout 保全于 .zcode/flake-evidence/obs-2026-12-11-pr1-api-coverage-
+  run1.log（gitignored 一次性见证，宿主本地）
+SOLO_RERUN = 同 SHA 单文件：pnpm exec vitest run
+  src/routes/roster/notification-write.test.ts --coverage --reporter=verbose
+  → 5/5 PASS，受害用例 314ms，文件 tests 合计 1.21s（进程 EXIT=1 仅因单文件
+  运行达不到包级覆盖率阈值，不是测试失败）
+AUTHORITATIVE_RERUN = 同 SHA 完整 pnpm verify（22:52:50–22:58:51+08:00）：
+  EXIT=0；@exam/api:coverage 为 cache miss 实跑（Start at 22:53:46，Duration
+  177.20s；303 passed | 4 skipped 文件，3394 passed | 11 skipped 用例）；
+  @exam/web:coverage cache miss 实跑（223 文件 / 3113 用例全绿）；其余任务
+  cache hit 回放；Tasks 16 successful；build 阶段 FULL TURBO
+NONDETERMINISM_CONFIRMED = YES（同 SHA：权威 run FAIL + 诊断复现 FAIL + 权威
+  重跑 PASS）
+TRACE_AVAILABLE = PARTIAL（见 AUTHORITATIVE_RUN_RESULT 与 DIAGNOSTIC_REPLAY；
+  权威 run 的 per-task 日志未留存）
+PG_FORENSICS = exam-dev-db-1 失败窗口 22:46–22:51 ERROR 113 行（每分钟
+  18/40/54/1），均为测试注入流量（23505 重复键、40001 could not serialize）；
+  同窗口 3 次 checkpoint complete（22:47:11 / 22:47:28 / 22:48:00，后者
+  wrote 5237 buffers = 32.0%）、2 次 "checkpoint starting: immediate force
+  wait"（22:47:23 / 22:47:58）；无 too-many-clients、无 PG 侧 OOM。重跑窗口
+  22:52–22:59 ERROR 108 行，量级相当。受害用例何时开始等待 UNKNOWN——没有
+  backend/session 归属证据把该用例与任一 checkpoint 或锁队列连起来
+HOST_CONTEXT = 本地 WSL2，20 vCPU，15 GB 内存（观测时 available ≈7 GB，swap
+  已用不足 1 GB）；失败后 load average 0.97/2.32/1.89；观测时无其他
+  vitest / playwright / turbo 进程。同宿主此前连续 7h17m 运行着一个大量执行
+  测试的工作流会话（失败发生在其收尾阶段）
+NONDETERMINISM_NOTE = 同代码 FAIL + 同代码 PASS 仅确立 NONDETERMINISM_CONFIRMED
+  = YES；按 STEP 3 不随之得出无害、不得出改动因果排除、不得出宿主负载 /
+  checkpoint 根因
+CURRENT_CHANGE_CAUSALITY = UNKNOWN（STEP 7：受害文件与 publish-results /
+  notification 写入路径在分支三个提交中零改动，仅支撑 PLAUSIBLY_UNRELATED；
+  分支使 apps/api/src 下 .test.ts 文件 286 → 290，改变 lane 长度与 worker
+  占用，未做受控排除，(b) CONTROLLED_EXCLUSION 不满足）
+ROOT_CAUSE_CONFIDENCE = UNKNOWN
+ROOT_CAUSE_HYPOTHESIS = 方向性观察：受害身份是「beforeAll buildTestApp + 多行
+  数据构造 + publish-results 路由调用」的路由级用例，单文件仅 314ms；与
+  CASE-2026-11-03 机制家族「固定预算 < lane 负载下的固有成本」同为 HYPOTHESIS
+  级共性。同窗口的 immediate-force-wait checkpoint 与 BUG-FLAKE-005 记录的
+  lifecycle-lock 排队机制只是并存的线索，未建立与该用例的归属链
+FIRST_CAUSAL_DIVERGENCE = UNKNOWN
+CASE_ID = UNASSIGNED（AGGREGATION_BASIS = NONE：与 OBS-2026-11-24-002 仅
+  lane 相同、同为 testTimeout 5000ms、同无断言失败、同 SHA 重跑全绿——按
+  STEP 5 这些单项不构成聚合依据；受害用例非 schema-provisioning 身份，与
+  BUG-FLAKE-005 签名不同）
+AGGREGATION_REVIEW = 同 lane「单点/多点固定预算超时、无断言失败、同 SHA 重跑
+  全绿」签名已累计 ≥3 次（OBS-2026-10-25-001、OBS-2026-11-24-002、本条），
+  按 STEP 8 触发 MUST REVIEW AGGREGATION BASIS；机制未建立，本条保持独立
+NEXT_DIAGNOSTIC_ACTION = 复发时先保全 apps/*/.turbo 与 packages/*/.turbo 的
+  per-task 日志与完整 stdout，再执行任何重跑；同 lane 继续自然采样并累计受害
+  身份。结构加固（路由级用例预算与数据构造成本的所有权收窄）未获授权，不得
+  以扩 timeout / 降断言 / 降并发制造绿灯
+```
+
+上下文补充（登记时刻事实）：本条为 PR-1（#645）门禁的处置记录。权威 run 的
+失败发生在工作流脚本侧；编排代理在启动重跑前未先保全
+`apps/api/.turbo/turbo-coverage.log`，权威 run 的测试级身份因此丢失，随后同
+SHA 的包内直跑诊断复现自然取得了身份。按 STEP 4，第一轮权威 run 保持 FAIL，
+第二轮同 SHA 完整 `pnpm verify`（EXIT=0）是并存的新权威 gate run，不追溯改写
+第一轮。本条由编排代理在 PR-1 分支上以独立 docs 提交写入，未并入任何 case；
+是否与既有同 lane occurrence 聚合，留待聚合复审裁决。
+
+---
+
 ## Non-Flake / Misclassification Lessons（非 Flake / 误分类教训）
 
 > 以下是最终被证明为**确定性**产品/测试/环境缺陷或既定契约行为的记录。它们不属于活跃

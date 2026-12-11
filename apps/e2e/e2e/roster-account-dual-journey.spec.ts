@@ -96,7 +96,8 @@ test.describe("roster + account dual-browser journey (#645 W4-c)", () => {
     });
 
     // ── 1. Staff-side roster setup on the published paper (admin API only:
-    // the roster console has no UI yet — documented UI gap, R-29 precedent).
+    // this spec stays focused on the queue journey; the staff console UI has
+    // its own component coverage).
     const enable = await adminPost(
       request,
       adminToken,

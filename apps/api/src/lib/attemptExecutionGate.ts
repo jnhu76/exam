@@ -106,14 +106,28 @@ export interface AttemptExecutionGateInput {
   /** Frozen exam policy (already loaded; never re-read here). */
   readonly examPolicy: AttemptExecutionPolicy;
   readonly entry: AttemptExecutionEntry;
-  readonly presentedToken: string | null;
+  /**
+   * Holder proof for the attempt(s) this gate decides. Known-attempt entries
+   * pass the token string; multi-attempt routes and the start transaction
+   * (which discovers the attempt) pass a resolver so each attempt reads its
+   * own scoped cookie.
+   */
+  readonly presentedToken:
+    | string
+    | null
+    | ((attemptId: string) => string | null);
   readonly now: Date;
 }
 
 export function createAttemptExecutionGate(
   input: AttemptExecutionGateInput,
 ): AttemptExecutionGate {
-  const { db, actor, attempt, examPolicy, entry, presentedToken, now } = input;
+  const { db, actor, attempt, examPolicy, entry, now } = input;
+  const presentedToken = input.presentedToken;
+  const presentedTokenFor =
+    typeof presentedToken === "function"
+      ? presentedToken
+      : () => presentedToken;
 
   // Short-circuit BEFORE constructing the guard: policy-off and read-exempt
   // attempts must not even compute a holder identity. `submitted` is exempt
@@ -130,7 +144,7 @@ export function createAttemptExecutionGate(
     actor,
     exam: examPolicy,
     now,
-    presentedToken,
+    presentedTokenFor,
   });
 
   return {

@@ -130,6 +130,14 @@ export const ADMIN_ROUTE_CAPABILITIES: readonly AdminRouteCapability[] = [
     label: "exam-scores",
   },
   {
+    // Admission console (ADR-030 D6): the primary read surface is the roster
+    // list, gated by exam.roster.manage. The page itself hides each write
+    // action behind its own capability.
+    pattern: "exams/:id/admission",
+    capability: Permission.ExamRosterManage,
+    label: "exam-admission-console",
+  },
+  {
     pattern: "exam-profiles",
     capability: Permission.ExamView,
     label: "exam-profiles",

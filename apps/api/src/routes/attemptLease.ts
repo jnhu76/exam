@@ -27,7 +27,7 @@ import { generateToken } from "@exam/auth/tokens";
 import { lockEnrollmentAndAttempt } from "@exam/exam-engine";
 import { createExamEngineRepos } from "../adapters/repoAdapters.js";
 import {
-  ATTEMPT_LEASE_COOKIE,
+  attemptLeaseCookieName,
   attemptLeaseCookieOptions,
   attemptLeaseExpiry,
 } from "../lib/attemptLease.js";
@@ -104,21 +104,46 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
       }
       // The request id is server-generated and NON-bearer: it is only a
       // locator for the operator. It cannot be claimed or used as a lease.
-      const requestId = randomUUID();
-      const expiresAt = new Date(
-        now.getTime() + DEFAULT_TAKEOVER_REQUEST_TTL_SECONDS * 1_000,
+      // A repeated request from the SAME device session is idempotent: under
+      // the Attempt row lock + READ COMMITTED, a concurrent duplicate blocks
+      // and then observes the winner's request, so exactly one locator row
+      // exists for (attempt, target session).
+      const takeoverRequest = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const leaseRepo = createAttemptLeaseRepo(tx);
+          const locked = await leaseRepo.lockAttemptForTakeoverRequest(
+            actor,
+            attemptId,
+          );
+          if (!locked) throw new NotFoundError("Attempt not found");
+          const pending = await leaseRepo.findPendingTakeoverRequest(actor, {
+            attemptId,
+            targetSessionId: actor.sessionRef.id,
+            now,
+          });
+          if (pending) {
+            return { requestId: pending.id, expiresAt: pending.expiresAt };
+          }
+          const requestId = randomUUID();
+          const expiresAt = new Date(
+            now.getTime() + DEFAULT_TAKEOVER_REQUEST_TTL_SECONDS * 1_000,
+          );
+          await leaseRepo.createTakeoverRequest(actor, {
+            id: requestId,
+            attemptId,
+            targetSessionId: actor.sessionRef.id,
+            now,
+            expiresAt,
+          });
+          return { requestId, expiresAt };
+        },
+        { isolationLevel: "read committed" },
       );
-      await createAttemptLeaseRepo(fastify.db).createTakeoverRequest(actor, {
-        id: requestId,
-        attemptId,
-        targetSessionId: actor.sessionRef.id,
-        now,
-        expiresAt,
-      });
       return LeaseTakeoverRequestResponseSchema.parse({
         attemptId,
-        requestId,
-        expiresAt: expiresAt.toISOString(),
+        requestId: takeoverRequest.requestId,
+        expiresAt: takeoverRequest.expiresAt.toISOString(),
       });
     },
   );
@@ -292,7 +317,7 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
       });
 
       reply.setCookie(
-        ATTEMPT_LEASE_COOKIE,
+        attemptLeaseCookieName(attemptId),
         claimed.token,
         attemptLeaseCookieOptions(),
       );

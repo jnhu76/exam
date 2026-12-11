@@ -1,6 +1,9 @@
 import { FastifyPluginAsync } from "fastify";
-import { z } from "zod";
-import { ErrorResponseSchema } from "@exam/contracts";
+import {
+  ErrorResponseSchema,
+  RedeemAdmissionCredentialRequestSchema,
+  RedeemAdmissionCredentialResponseSchema,
+} from "@exam/contracts";
 import { AuditAction, createCandidateActorId } from "@exam/authz";
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { executeInTransaction } from "@exam/db/types";
@@ -16,7 +19,10 @@ import {
   admissionSessionCookieOptions,
 } from "../lib/admissionSession.js";
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
-import { accountSessionTokenStatus } from "../plugins/auth.js";
+import {
+  accountSessionTokenStatus,
+  admissionSessionCookieStatus,
+} from "../plugins/auth.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 
@@ -55,15 +61,6 @@ import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
  * lease entities of W3.
  */
 
-const redeemRequestSchema = z.object({
-  token: z.string().min(16).max(512),
-});
-
-const redeemResponseSchema = z.object({
-  redeemed: z.literal(true),
-  examId: z.string().uuid(),
-});
-
 // Admission-session cookie name/expiry/transport authority lives in
 // ../lib/admissionSession.ts (shared with the recovery-request/claim flow).
 
@@ -72,9 +69,9 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
     "/admission-sessions/redeem",
     {
       schema: {
-        body: redeemRequestSchema,
+        body: RedeemAdmissionCredentialRequestSchema,
         response: {
-          200: redeemResponseSchema,
+          200: RedeemAdmissionCredentialResponseSchema,
           400: ErrorResponseSchema,
           409: ErrorResponseSchema,
           503: ErrorResponseSchema,
@@ -82,7 +79,9 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     async (request, reply) => {
-      const parsed = redeemRequestSchema.safeParse(request.body);
+      const parsed = RedeemAdmissionCredentialRequestSchema.safeParse(
+        request.body,
+      );
       if (!parsed.success) {
         return reply.code(400).send({
           error: {
@@ -113,6 +112,26 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
             .code(409)
             .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
         }
+      }
+
+      // ADR-030 D3 (single-browser single-active-roster-session): the
+      // browser holds ONE admission-session cookie. A second redemption
+      // would overwrite the in-progress exam's session, so refuse explicitly
+      // instead of silently evicting it. Invalid/ended cookies count as
+      // absent and never block a fresh entry.
+      const admissionStatus = await admissionSessionCookieStatus(
+        { db: fastify.db, now: fastify.now },
+        request,
+      );
+      if (admissionStatus === "unavailable") {
+        return reply
+          .code(503)
+          .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+      }
+      if (admissionStatus === "valid") {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "ADMISSION_SESSION_ACTIVE"));
       }
 
       const token = parsed.data.token;

@@ -19,6 +19,7 @@ import {
   createAdmissionSessionRepo,
   type AdmissionSessionRow,
 } from "@exam/db/repository/admissionSessionRepo";
+import { ADMISSION_SESSION_COOKIE } from "../lib/admissionSession.js";
 import { hashToken } from "@exam/auth/tokens";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import type { ErrorCode } from "@exam/contracts";
@@ -305,6 +306,27 @@ async function resolveAdmissionSession(
   }
 
   return { ok: true, session };
+}
+
+/**
+ * Classifies the admission-session cookie a request presents for the
+ * single-browser / single-active-roster-session gate. Unknown, revoked,
+ * expired and ended sessions count as absent (the same semantics as an
+ * invalid auth-token); a database failure is reported separately so the
+ * caller can fail closed.
+ */
+export async function admissionSessionCookieStatus(
+  fastify: {
+    db: Parameters<typeof createAdmissionSessionRepo>[0];
+    now: () => Date;
+  },
+  request: FastifyRequest,
+): Promise<"absent" | "valid" | "unavailable"> {
+  const token = request.cookies?.[ADMISSION_SESSION_COOKIE];
+  if (typeof token !== "string" || token.length === 0) return "absent";
+  const resolved = await resolveAdmissionSession(fastify, token, request);
+  if (resolved.ok) return "valid";
+  return resolved.failure.code === "INTERNAL_ERROR" ? "unavailable" : "absent";
 }
 
 /**

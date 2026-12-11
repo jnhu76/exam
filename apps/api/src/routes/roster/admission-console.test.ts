@@ -405,7 +405,7 @@ describe("No-memory-ID console loop (Acceptance 17)", () => {
         cookies: { [SESSION_COOKIE]: newSession },
       });
       expect(claim.statusCode, claim.body).toBe(200);
-      return cookieValue(claim, LEASE_COOKIE);
+      return cookieValue(claim, `${LEASE_COOKIE}.${attemptId}`);
     }
 
     const firstLease = await takeover(activeLease.leaseGeneration);

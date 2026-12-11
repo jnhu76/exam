@@ -56,10 +56,14 @@ function leaseCookieFrom(response: {
   const setCookie = response.headers["set-cookie"] as unknown;
   const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
   const line = lines.find((entry) =>
-    String(entry).startsWith("attempt-lease="),
+    String(entry).startsWith("attempt-lease."),
   ) as string | undefined;
   if (!line) throw new Error("attempt-lease cookie missing from response");
   return line.split(";")[0]!.split("=").slice(1).join("=");
+}
+
+function leaseCookie(attemptId: string, token: string): Record<string, string> {
+  return { [`attempt-lease.${attemptId}`]: token };
 }
 
 function secondDeviceToken(): string {
@@ -207,7 +211,7 @@ describe("M-01 — in-flight attempt rollout (generation-0 first holder)", () =>
       url: `/api/candidate/attempts/${attemptId}/take`,
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": firstLease,
+        ...leaseCookie(attemptId, firstLease),
       },
     });
     expect(secondTake.statusCode, secondTake.body).toBe(200);
@@ -247,7 +251,7 @@ describe("M-01 — in-flight attempt rollout (generation-0 first holder)", () =>
       url: `/api/attempts/${examId}/start`,
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": firstLease,
+        ...leaseCookie(attemptId, firstLease),
       },
     });
     expect(resume.statusCode, resume.body).toBe(200);

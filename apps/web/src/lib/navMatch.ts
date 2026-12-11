@@ -59,6 +59,7 @@ export const ADMIN_NAV_FAMILIES: readonly NavFamily[] = [
       "exams",
       "exams/new",
       "exams/:id",
+      "exams/:id/admission",
       "exams/:id/edit",
       "exams/:id/scores",
       "exams/:id/proctor",

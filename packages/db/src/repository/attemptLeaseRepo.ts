@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AttemptLeaseHolderKind, RequestContext } from "@exam/domain";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   attemptLeaseHandoffs,
   attemptLeases,
@@ -126,9 +126,37 @@ export function createAttemptLeaseRepo(db: Database) {
   }
 
   /**
-   * Revokes an EXPIRED active lease so a replacement can be minted (the
-   * partial unique index only permits a new active row after the old one
-   * leaves the active set). Returns the number of rows revoked.
+   * Locks the attempt row for the takeover-request idempotency check. Callers
+   * combine this with READ COMMITTED so a concurrent same-session request
+   * blocks, then observes the winner's committed request row instead of
+   * inserting a second non-bearer locator. Returns false when the attempt is
+   * not in this organization.
+   */
+  async function lockAttemptForTakeoverRequest(
+    ctx: TenantContext | RequestContext,
+    attemptId: string,
+  ): Promise<boolean> {
+    const rows = await db
+      .select({ id: examAttempts.id })
+      .from(examAttempts)
+      .where(
+        and(
+          eq(examAttempts.organizationId, resolveOrganizationId(ctx)),
+          eq(examAttempts.id, attemptId),
+        ),
+      )
+      .for("update");
+    return rows.length > 0;
+  }
+
+  /**
+   * Clears an EXPIRED active lease so a replacement can be minted. The row is
+   * DELETED, not merely revoked: `attempt_leases_org_attempt_generation_unique`
+   * reserves the (attempt, generation) key for the row's lifetime, so a
+   * revoked expired row would still block the legitimate same-generation
+   * re-issue. The expired row is no longer an authority (no holder proof;
+   * attempt/interruption records remain the evidence). Returns the number of
+   * rows cleared.
    */
   async function revokeExpiredActive(
     ctx: TenantContext | RequestContext,
@@ -136,8 +164,7 @@ export function createAttemptLeaseRepo(db: Database) {
     now: Date,
   ): Promise<number> {
     const rows = await db
-      .update(attemptLeases)
-      .set({ revokedAt: now, updatedAt: now })
+      .delete(attemptLeases)
       .where(
         and(
           eq(attemptLeases.organizationId, resolveOrganizationId(ctx)),
@@ -351,6 +378,45 @@ export function createAttemptLeaseRepo(db: Database) {
     return (rows[0] as AttemptLeaseTakeoverRequestRow | undefined) ?? null;
   }
 
+  /**
+   * Latest UNEXPIRED takeover request for one (attempt, target session).
+   * `takeover-request` is idempotent per device: a retried request returns the
+   * same non-bearer id instead of accumulating pending rows. Expiry is the
+   * repository's authoritative timestamp (`now`), not the database clock.
+   */
+  async function findPendingTakeoverRequest(
+    ctx: TenantContext | RequestContext,
+    input: {
+      attemptId: string;
+      targetSessionId: string;
+      now: Date;
+    },
+  ): Promise<AttemptLeaseTakeoverRequestRow | null> {
+    const rows = await db
+      .select()
+      .from(attemptLeaseTakeoverRequests)
+      .where(
+        and(
+          eq(
+            attemptLeaseTakeoverRequests.organizationId,
+            resolveOrganizationId(ctx),
+          ),
+          eq(attemptLeaseTakeoverRequests.attemptId, input.attemptId),
+          eq(
+            attemptLeaseTakeoverRequests.targetSessionId,
+            input.targetSessionId,
+          ),
+          sql`${attemptLeaseTakeoverRequests.expiresAt} > ${input.now.toISOString()}::timestamptz`,
+        ),
+      )
+      .orderBy(
+        desc(attemptLeaseTakeoverRequests.createdAt),
+        desc(attemptLeaseTakeoverRequests.id),
+      )
+      .limit(1);
+    return (rows[0] as AttemptLeaseTakeoverRequestRow | undefined) ?? null;
+  }
+
   /** Creates one handoff (same transaction as the generation advance). */
   async function createHandoff(
     ctx: TenantContext | RequestContext,
@@ -424,6 +490,7 @@ export function createAttemptLeaseRepo(db: Database) {
     listByExam,
     readGeneration,
     advanceGeneration,
+    lockAttemptForTakeoverRequest,
     revokeExpiredActive,
     insertLease,
     touchAttemptRow,
@@ -431,6 +498,7 @@ export function createAttemptLeaseRepo(db: Database) {
     revokeActive,
     createTakeoverRequest,
     findTakeoverRequest,
+    findPendingTakeoverRequest,
     createHandoff,
     consumeHandoff,
   };

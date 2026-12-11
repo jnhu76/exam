@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { useLocation, useParams, useNavigate } from "react-router";
+import { Link, useLocation, useParams, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import type { ExamDTO } from "@exam/contracts";
+import { Permission } from "@exam/authz";
 import { useProductDateTime } from "@/contexts/DateTimeContext";
 import { api, ApiError } from "@/lib/api";
 import { getApiErrorMessage, readApiErrorReason } from "@/lib/apiErrors";
@@ -47,6 +48,7 @@ import {
 } from "@/components/exam/EnrollmentPicker";
 import { useAuth } from "@/hooks/useAuth";
 import {
+  can,
   canArchiveExam,
   canCancelExam,
   canCloseExam,
@@ -196,6 +198,9 @@ export function ExamDetailPage() {
   const mayCloseExam = user ? canCloseExam(user) : false;
   const mayPublishResults = user ? canPublishResults(user) : false;
   const mayManageEnrollments = user ? canManageEnrollments(user) : false;
+  // Admission console entry (ADR-030 D6): the console's shell gate is the
+  // same read capability the route re-checks; UX only, backend authoritative.
+  const mayManageRoster = user ? can(user, Permission.ExamRosterManage) : false;
   const mayUnpublishExam = user ? canUnpublishExam(user) : false;
   const mayCancelExam = user ? canCancelExam(user) : false;
   const mayArchiveExam = user ? canArchiveExam(user) : false;
@@ -560,6 +565,13 @@ export function ExamDetailPage() {
         title={exam.title}
         actions={
           <div className="flex gap-2">
+            {mayManageRoster && id && (
+              <Button variant="outline" asChild>
+                <Link to={routes.admin.examAdmission(id)}>
+                  {t("admin.examDetail.actions.admission")}
+                </Link>
+              </Button>
+            )}
             {exam.status === "draft" && mayUpdateExam && (
               <Button
                 variant="outline"

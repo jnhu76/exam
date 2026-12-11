@@ -65,11 +65,17 @@ function usePairAppended(): void {
   resetResolvedProductConfigurationForTest();
 }
 
-function cookies(candidate: Candidate, leaseToken?: string) {
+function cookies(
+  candidate: Candidate,
+  leaseToken?: string,
+  attemptId?: string,
+) {
   return {
     cookies: {
       "auth-token": candidate.token,
-      ...(leaseToken ? { "attempt-lease": leaseToken } : {}),
+      ...(leaseToken && attemptId
+        ? { [`attempt-lease.${attemptId}`]: leaseToken }
+        : {}),
     },
   };
 }
@@ -84,7 +90,7 @@ function leaseCookieFrom(response: {
   const setCookie = response.headers["set-cookie"] as unknown;
   const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
   const line = lines.find((entry) =>
-    String(entry).startsWith("attempt-lease="),
+    String(entry).startsWith("attempt-lease."),
   ) as string | undefined;
   return line ? line.split(";")[0]!.split("=").slice(1).join("=") : null;
 }
@@ -542,7 +548,11 @@ describe("single-device policy on — the single-snapshot read stays", () => {
       ctx.app.inject({
         method: "GET",
         url: `/api/attempts/${started.attemptId}`,
-        ...cookies(singleDevice, started.leaseToken ?? undefined),
+        ...cookies(
+          singleDevice,
+          started.leaseToken ?? undefined,
+          started.attemptId,
+        ),
       }),
     );
 
@@ -560,7 +570,11 @@ describe("single-device policy on — the single-snapshot read stays", () => {
       ctx.app.inject({
         method: "GET",
         url: `/api/candidate/exams/${started.examId}`,
-        ...cookies(singleDevice, started.leaseToken ?? undefined),
+        ...cookies(
+          singleDevice,
+          started.leaseToken ?? undefined,
+          started.attemptId,
+        ),
       }),
     );
 
@@ -581,7 +595,11 @@ describe("single-device policy on — the single-snapshot read stays", () => {
       ctx.app.inject({
         method: "GET",
         url: "/api/candidate/exams",
-        ...cookies(singleDevice, started.leaseToken ?? undefined),
+        ...cookies(
+          singleDevice,
+          started.leaseToken ?? undefined,
+          started.attemptId,
+        ),
       }),
     );
 

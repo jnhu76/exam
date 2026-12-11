@@ -83,6 +83,7 @@ const ERROR_CODE_KEYS: Record<ErrorCode, keyof typeof zhCN.errors.codes> = {
   LEASE_CONFLICT: "leaseConflict",
   ADMISSION_SESSION_ENDED: "admissionSessionEnded",
   ACCOUNT_SESSION_ACTIVE: "accountSessionActive",
+  ADMISSION_SESSION_ACTIVE: "admissionSessionActive",
 };
 
 /**

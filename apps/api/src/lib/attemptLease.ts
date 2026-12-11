@@ -34,28 +34,82 @@ export function attemptLeaseCookieOptions() {
   };
 }
 
-/** Writes the lease token back to the response cookie when one was minted. */
+/**
+ * The delivery name for ONE attempt. A browser-wide name let starting exam B
+ * replace an in-progress exam A's holder proof; the attemptId in the name
+ * keeps their cookies independent.
+ */
+export function attemptLeaseCookieName(attemptId: string): string {
+  return `${ATTEMPT_LEASE_COOKIE}.${attemptId}`;
+}
+
+/** Writes the lease token under THIS attempt's delivery name. */
 export function applyAttemptLeaseCookie(
   reply: FastifyReply,
+  attemptId: string,
   leaseToken: string | null,
 ): void {
   if (leaseToken === null) return;
   reply.setCookie(
-    ATTEMPT_LEASE_COOKIE,
+    attemptLeaseCookieName(attemptId),
     leaseToken,
     attemptLeaseCookieOptions(),
   );
 }
 
-/** Reads the presented lease token (cookie first, then explicit kiosk header). */
+/**
+ * Clears THIS attempt's delivery cookie. A terminal attempt has no further
+ * protected writes, so retaining the proof only accumulates one HttpOnly
+ * cookie per completed attempt in the browser session.
+ */
+export function clearAttemptLeaseCookie(
+  reply: FastifyReply,
+  attemptId: string,
+): void {
+  reply.clearCookie(
+    attemptLeaseCookieName(attemptId),
+    attemptLeaseCookieOptions(),
+  );
+}
+
+/** Reads THIS attempt's presented token (cookie first, then kiosk header). */
 export function readPresentedAttemptLease(
   request: FastifyRequest,
+  attemptId: string,
 ): string | null {
-  const cookie = request.cookies?.[ATTEMPT_LEASE_COOKIE];
+  const cookie = request.cookies?.[attemptLeaseCookieName(attemptId)];
   if (typeof cookie === "string" && cookie.length > 0) return cookie;
+  // Cookie from before per-attempt delivery: still the only proof a legacy
+  // browser presents for that attempt, and it can never shadow a scoped
+  // cookie (the scoped lookup above wins). Cleared by login/logout like any
+  // other attempt-lease cookie.
+  //
+  // RETIREMENT: current code never writes this bare name. It exists only for
+  // attempts started before per-attempt delivery; remove the fallback once no
+  // deployment can still hold such an in-progress attempt (bounded by the
+  // exam window plus the late-entry buffer).
+  const legacy = request.cookies?.[ATTEMPT_LEASE_COOKIE];
+  if (typeof legacy === "string" && legacy.length > 0) return legacy;
   const header = request.headers[ATTEMPT_LEASE_HEADER];
   if (typeof header === "string" && header.length > 0) return header;
   return null;
+}
+
+/**
+ * Attempt-lease cookies the request actually presents. HttpOnly only blocks
+ * script access; every matching cookie still travels in the Cookie header, so
+ * the clear-only login/logout paths can enumerate them without a lease read.
+ * The legacy bare name is included for pre-scoping browsers.
+ */
+export function presentedAttemptLeaseCookieNames(
+  request: FastifyRequest,
+): string[] {
+  const cookies = request.cookies ?? {};
+  return Object.keys(cookies).filter(
+    (name) =>
+      name === ATTEMPT_LEASE_COOKIE ||
+      name.startsWith(`${ATTEMPT_LEASE_COOKIE}.`),
+  );
 }
 
 /** Wide storage-hygiene bound for an active lease (never a short TTL). */
@@ -159,9 +213,10 @@ export function createAttemptLeaseGuard(input: {
   actor: CandidateActor;
   exam: Pick<Exam, "controlFlags" | "closeAt">;
   now: Date;
-  presentedToken: string | null;
+  /** Holder proof for the attempt being decided (cookie scoped to it). */
+  presentedTokenFor: (attemptId: string) => string | null;
 }): AttemptLeaseGuard {
-  const { db, actor, exam, now, presentedToken } = input;
+  const { db, actor, exam, now, presentedTokenFor } = input;
   // Repositories only need the org anchor (the actor's audit projection is
   // irrelevant to lease rows).
   const ctx = actor;
@@ -170,8 +225,6 @@ export function createAttemptLeaseGuard(input: {
   }
   const repo = createAttemptLeaseRepo(db);
   const holder = holderOf(ctx);
-  const presentedDigest =
-    presentedToken === null ? null : hashToken(presentedToken);
   let issuedToken: string | null = null;
 
   async function mint(attemptId: string): Promise<void> {
@@ -205,6 +258,9 @@ export function createAttemptLeaseGuard(input: {
     if (generation === null) {
       throw new NotFoundError("Attempt not found");
     }
+    const presentedToken = presentedTokenFor(attemptId);
+    const presentedDigest =
+      presentedToken === null ? null : hashToken(presentedToken);
     const active = await repo.findActiveByAttempt(ctx, attemptId);
     const live = active !== null && active.expiresAt.getTime() > now.getTime();
     if (!live) {

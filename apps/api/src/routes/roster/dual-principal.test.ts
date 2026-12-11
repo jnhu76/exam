@@ -195,9 +195,13 @@ function sessionCookieFrom(response: LightMyRequestResponse): string {
   return cookie!.value as string;
 }
 
-function leaseCookieFrom(response: LightMyRequestResponse): string {
-  const cookie = response.cookies.find((entry) => entry.name === LEASE_COOKIE);
-  expect(cookie?.value).toBeTruthy();
+function leaseCookieFrom(
+  response: LightMyRequestResponse,
+  attemptId: string,
+): string {
+  const name = `${LEASE_COOKIE}.${attemptId}`;
+  const cookie = response.cookies.find((entry) => entry.name === name);
+  expect(cookie?.value, name).toBeTruthy();
   return cookie!.value as string;
 }
 
@@ -314,6 +318,35 @@ describe("login clear-only purge", () => {
   });
 });
 
+describe("login clear-only purge of attempt-scoped leases", () => {
+  it("clears every per-attempt lease cookie presented at login", async () => {
+    const attemptA = randomUUID();
+    const attemptB = randomUUID();
+    const login = await ctx.app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { username: "admin", password: "admin123" },
+      cookies: {
+        [`attempt-lease.${attemptA}`]: "residual-lease-a",
+        [`attempt-lease.${attemptB}`]: "residual-lease-b",
+      },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+
+    // The 2026-12-11 Owner ruling (login clears residual attempt-lease
+    // cookies, clear-only) applies to every attempt-scoped delivery name.
+    for (const name of [
+      `attempt-lease.${attemptA}`,
+      `attempt-lease.${attemptB}`,
+    ]) {
+      expect(clearedCookie(login, name), name).toEqual({
+        value: "",
+        expired: true,
+      });
+    }
+  });
+});
+
 describe("logout dual revocation and clear-only lease", () => {
   it("revokes both principals, clears all cookies, and never advances the lease", async () => {
     const examId = await seedRosterExam(true);
@@ -328,7 +361,7 @@ describe("logout dual revocation and clear-only lease", () => {
     });
     expect(started.statusCode, started.body).toBe(201);
     const attemptId = started.json().id as string;
-    const lease = leaseCookieFrom(started);
+    const lease = leaseCookieFrom(started, attemptId);
 
     const beforeUser = (
       await ctx.db
@@ -357,11 +390,15 @@ describe("logout dual revocation and clear-only lease", () => {
       cookies: {
         "auth-token": ctx.adminToken,
         [SESSION_COOKIE]: session,
-        [LEASE_COOKIE]: lease,
+        [`${LEASE_COOKIE}.${attemptId}`]: lease,
       },
     });
     expect(logout.statusCode, logout.body).toBe(204);
-    for (const name of ["auth-token", SESSION_COOKIE, LEASE_COOKIE]) {
+    for (const name of [
+      "auth-token",
+      SESSION_COOKIE,
+      `${LEASE_COOKIE}.${attemptId}`,
+    ]) {
       expect(clearedCookie(logout, name), name).toEqual({
         value: "",
         expired: true,

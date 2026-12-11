@@ -58,14 +58,16 @@ via the `layoutGlobs` config).
 React Router v7 nested layout routes (`apps/web/src/App.tsx`):
 
 - `/login`, `/launchpad` (first-install bootstrap), `/invite/accept`,
-  `/forgot-password`, `/reset-password`, `/admission/ended` (the anonymous
-  end state of a roster candidate's credential session, ADR-030 D3) (no
-  layout).
+  `/forgot-password`, `/reset-password`, `/admission/redeem` (public
+  one-time-credential redemption; a QR lands with the code in the URL
+  fragment, ADR-030 D3), `/admission/ended` (the anonymous end state of a
+  roster candidate's credential session, ADR-030 D3) (no layout).
 - `/admin` → `<AdminLayout>` layout route; index (`AdminIndexRoute`, redirects by
   capability) plus child routes: `dashboard`, `system`, `operations`,
   `diagnostics`, `settings`, `candidate-fields`, `users`, `candidates`,
-  `courses`, `questions` (+ new/edit/import), `exams` (+ new/detail/edit/
-  scores/proctor/monitor), `exam-profiles` (+ new/edit), `proctor` (+ monitor),
+  `courses`, `questions` (+ new/edit/import), `exams` (+
+  new/detail/admission/edit/scores/proctor/monitor), `exam-profiles` (+
+  new/edit), `proctor` (+ monitor),
   `permissions`, `results`, `grading-queue` (+ detail), `audit-logs`,
   `import-logs`, `attempts/:id`, `recovery` (+ incidents/attempts/exams detail),
   `proctor/recovery` (+ incident detail), `*` (capability-denied placeholder).
@@ -195,7 +197,10 @@ chain exists to prevent.
   the code comes from the server, not client memory. Without such a code, a
   same-page known `candidate_session` principal (published by
   `AuthProvider`) also lands on `/admission/ended`; every other case goes to
-  `/login`. Two readers route through the helper — the api client's 401
+  `/login`. Public credential surfaces (`/admission/redeem`,
+  `/admission/ended`) are anonymous-legal in the api client, so the root
+  session-restore probe's by-design 401 cannot bounce the page the visitor
+  opened. Two readers route through the helper — the api client's 401
   interceptor (which records the response code) and `ExamLayout`'s no-user
   guard — and they must agree: logout is two navigations racing for one tab
   (`AuthProvider`'s own and the shell guard's, which is still mounted for
