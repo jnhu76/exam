@@ -269,6 +269,25 @@ const CANDIDATE_PERMISSIONS: readonly PermissionKey[] = [
   Permission.ScoreOwnView,
 ];
 
+/**
+ * Fixed capability subset of a roster credential session (ADR-030 D3/D9.2).
+ *
+ * A credential session is NOT a users row and never reads
+ * `user_role_assignments`; its capabilities are this closed set, further
+ * narrowed by the session's single-exam scope. This constant is the single
+ * authority — the auth boundary must not inline a second copy.
+ */
+export const CANDIDATE_SESSION_CAPABILITIES: readonly PermissionKey[] =
+  Object.freeze([
+    Permission.ExamTake,
+    Permission.AttemptViewOwn,
+    Permission.AttemptStart,
+    Permission.AttemptAnswerSave,
+    Permission.AttemptSubmit,
+    Permission.AttemptRestore,
+    Permission.AttemptHeartbeatSend,
+  ]);
+
 // ───────────────────────── System actor (non-login, non-assignable) ─────────────────────────
 
 const SYSTEM_PERMISSIONS: readonly PermissionKey[] = [

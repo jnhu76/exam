@@ -1179,6 +1179,24 @@ export const AUDIT_ACTION_DEFINITIONS = {
       })
       .strict(),
   ),
+  [AuditAction.AdmissionCredentialRedeem]: definition(
+    // ADR-030 D3/D4 (#645): redemption consumes the credential, materializes
+    // the roster profile and mints the admission session in ONE transaction.
+    // The payload pins the consumed credential, the roster entry, the exam
+    // and the created session — tokens and digests are unrepresentable.
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    z
+      .object({
+        credentialId: identifier,
+        rosterEntryId: identifier,
+        examId: identifier,
+        sessionId: identifier,
+      })
+      .strict(),
+  ),
   [AuditAction.AdmissionSessionRevoke]: definition(
     // ADR-030 D3 "主动撤销" (#645 W6-b): the S2 effect — terminating the
     // candidate's unconsumed admission membership — rides the SAME command's

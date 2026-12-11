@@ -95,7 +95,6 @@ const REPLAYS = 1;
 
 function context(organizationId: string, actorId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId,
     organizationId,
     role: "Candidate",

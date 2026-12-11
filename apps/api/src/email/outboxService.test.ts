@@ -18,7 +18,6 @@ const permissions: RequestContext["permissions"] = [];
 
 function createContext(organizationId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -81,7 +80,6 @@ describe("EmailOutboxService.processDueEmails", () => {
     const organizationRepo = createOrganizationRepo(db);
     const org = await organizationRepo.create(
       {
-        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",

@@ -49,7 +49,6 @@ describe("protocol boundary consistency", () => {
 
   // ─── Helper ────────────────────────────────────────────────────
   const candidateCtx = () => ({
-    kind: "user" as const,
     actorId: ctx.candidate.id,
     organizationId: ctx.org.id,
     role: "Candidate" as const,

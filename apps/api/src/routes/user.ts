@@ -89,7 +89,7 @@ const userRoutes: FastifyPluginAsync = async (fastify) => {
     "/users",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserView),
       ],
       schema: {
@@ -159,7 +159,7 @@ const userRoutes: FastifyPluginAsync = async (fastify) => {
     "/users",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserCreate),
       ],
       schema: {
@@ -238,7 +238,7 @@ const userRoutes: FastifyPluginAsync = async (fastify) => {
     "/users/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserUpdate),
       ],
       schema: {
@@ -427,7 +427,7 @@ const userRoutes: FastifyPluginAsync = async (fastify) => {
     "/users/:id/reset-password",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserPasswordReset),
       ],
       schema: {
@@ -508,7 +508,7 @@ const userRoutes: FastifyPluginAsync = async (fastify) => {
     "/users/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserDelete),
       ],
       schema: {

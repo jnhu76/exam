@@ -1,6 +1,10 @@
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
+  AdmissionConsoleCredentialListSchema,
+  AdmissionConsoleLeaseListSchema,
+  AdmissionConsoleRosterListSchema,
+  AdmissionConsoleSessionListSchema,
   ErrorResponseSchema,
   IssueAdmissionCredentialRequestSchema,
   IssuedAdmissionCredentialSchema,
@@ -13,14 +17,19 @@ import { generateToken, hashToken } from "@exam/auth/tokens";
 import { executeInTransaction, hasPostgresErrorCode } from "@exam/db/types";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
-import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import {
+  createAdmissionSessionRepo,
+  type AdmissionSessionRow,
+} from "@exam/db/repository/admissionSessionRepo";
 import { createAdmissionRecoveryRepo } from "@exam/db/repository/admissionRecoveryRepo";
 import {
   ConflictError,
   ExamUpdateNotAllowedError,
   ValidationError,
+  isTerminalAttemptStatus,
   normalizeRosterRegistrationKey,
   validateRosterSnapshot,
+  type ExamAttempt,
 } from "@exam/domain";
 import {
   cancelActiveAdmission,
@@ -28,6 +37,8 @@ import {
 } from "@exam/exam-engine";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
+import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
 import { reconcileExamForMutation } from "./reconciliation.js";
 import { createExamRepoAdapter } from "../adapters/repoAdapters.js";
 import { createExamAdmissionRepoAdapter } from "../adapters/repoAdapters.js";
@@ -117,12 +128,58 @@ function toWireRosterEntry(row: {
   };
 }
 
+type CredentialStatus = "issued" | "consumed" | "revoked" | "expired";
+type SessionStatus = "active" | "revoked" | "expired" | "ended";
+
+/** Derived credential state (revoked > consumed > expired > issued). */
+function credentialStatus(
+  row: {
+    revokedAt: Date | null;
+    consumedAt: Date | null;
+    expiresAt: Date;
+  },
+  now: Date,
+): CredentialStatus {
+  if (row.revokedAt !== null) return "revoked";
+  if (row.consumedAt !== null) return "consumed";
+  if (row.expiresAt.getTime() <= now.getTime()) return "expired";
+  return "issued";
+}
+
+/**
+ * Derived session state. `ended` covers a terminal bound attempt (and a
+ * bound id with no readable attempt); an in-flight bound attempt follows the
+ * attempt deadline, exactly like ExamSessionPolicy. `expired` is the natural
+ * end of an unbound/terminal session past expiresAt.
+ */
+function sessionStatus(
+  row: AdmissionSessionRow,
+  attemptById: ReadonlyMap<string, ExamAttempt>,
+  now: Date,
+): SessionStatus {
+  if (row.revokedAt !== null) return "revoked";
+  if (row.boundAttemptId !== null) {
+    const attempt = attemptById.get(row.boundAttemptId);
+    if (!attempt) return "ended";
+    if (isTerminalAttemptStatus(attempt.status)) return "ended";
+    if (
+      attempt.deadlineAt != null &&
+      attempt.deadlineAt.getTime() <= now.getTime()
+    ) {
+      return "expired";
+    }
+    return "active";
+  }
+  if (row.expiresAt.getTime() <= now.getTime()) return "expired";
+  return "active";
+}
+
 const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post(
     "/exams/:examId/roster",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",
@@ -211,7 +268,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/roster/:entryId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",
@@ -315,7 +372,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/roster/:entryId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",
@@ -389,7 +446,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-credentials",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionCredentialIssue,
           "exam",
@@ -491,7 +548,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-credentials/:credentialId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionCredentialRevoke,
           "exam",
@@ -566,7 +623,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-sessions/:sessionId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionSessionRevoke,
           "exam",
@@ -669,7 +726,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/admission-sessions/recovery-requests/:requestId/approve",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamAdmissionSessionReissue,
           "exam",
@@ -780,7 +837,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:examId/roster-admission/enable",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.ExamRosterManage,
           "exam",
@@ -894,6 +951,258 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         examId,
         requireRosterAdmission: true as const,
       });
+    },
+  );
+
+  // ── AdmissionConsole read model (ADR-030 D6, #645) ───────────────────
+  //
+  // Exam-scoped, Admin-only READ endpoints. They exist so an operator (and
+  // E2E) can DISCOVER rosterEntryId / sessionId / lease_generation without
+  // remembering ids from earlier command responses. No token or digest is
+  // ever projected.
+
+  fastify.get(
+    "/exams/:examId/roster",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScopedCapability(
+          Permission.ExamRosterManage,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: examIdParamsSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: AdmissionConsoleRosterListSchema,
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (request) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId } = examIdParamsSchema.parse(request.params);
+      const now = fastify.now();
+      const [entries, credentials, sessions, attemptRows] = await Promise.all([
+        createExamRosterRepo(fastify.db).listByExam(ctx, examId),
+        createAdmissionCredentialRepo(fastify.db).listByExam(ctx, examId),
+        createAdmissionSessionRepo(fastify.db).listByExam(ctx, examId),
+        createAttemptRepo(fastify.db).listByExam(ctx, examId),
+      ]);
+      const attemptById = new Map<string, ExamAttempt>(
+        attemptRows.map((row) => [row.attempt.id, row.attempt as ExamAttempt]),
+      );
+      const credentialCounts = new Map<
+        string,
+        {
+          total: number;
+          issued: number;
+          consumed: number;
+          revoked: number;
+          expired: number;
+        }
+      >();
+      for (const credential of credentials) {
+        const counts = credentialCounts.get(credential.rosterEntryId) ?? {
+          total: 0,
+          issued: 0,
+          consumed: 0,
+          revoked: 0,
+          expired: 0,
+        };
+        counts.total += 1;
+        counts[credentialStatus(credential, now)] += 1;
+        credentialCounts.set(credential.rosterEntryId, counts);
+      }
+      const sessionCounts = new Map<
+        string,
+        {
+          total: number;
+          active: number;
+          revoked: number;
+          expired: number;
+          ended: number;
+        }
+      >();
+      for (const session of sessions) {
+        const counts = sessionCounts.get(session.rosterEntryId) ?? {
+          total: 0,
+          active: 0,
+          revoked: 0,
+          expired: 0,
+          ended: 0,
+        };
+        counts.total += 1;
+        counts[sessionStatus(session, attemptById, now)] += 1;
+        sessionCounts.set(session.rosterEntryId, counts);
+      }
+      return AdmissionConsoleRosterListSchema.parse(
+        entries.map((entry) => ({
+          id: entry.id,
+          examId: entry.examId,
+          registrationKey: entry.registrationKey,
+          snapshot: entry.snapshot,
+          candidateProfileId: entry.candidateProfileId,
+          status: entry.status,
+          revokedAt: entry.revokedAt?.toISOString() ?? null,
+          createdAt: entry.createdAt.toISOString(),
+          credentialSummary: credentialCounts.get(entry.id) ?? {
+            total: 0,
+            issued: 0,
+            consumed: 0,
+            revoked: 0,
+            expired: 0,
+          },
+          sessionSummary: sessionCounts.get(entry.id) ?? {
+            total: 0,
+            active: 0,
+            revoked: 0,
+            expired: 0,
+            ended: 0,
+          },
+        })),
+      );
+    },
+  );
+
+  fastify.get(
+    "/exams/:examId/admission-credentials",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScopedCapability(
+          Permission.ExamAdmissionCredentialRevoke,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: examIdParamsSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: AdmissionConsoleCredentialListSchema,
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (request) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId } = examIdParamsSchema.parse(request.params);
+      const now = fastify.now();
+      const rows = await createAdmissionCredentialRepo(fastify.db).listByExam(
+        ctx,
+        examId,
+      );
+      return AdmissionConsoleCredentialListSchema.parse(
+        rows.map((row) => ({
+          credentialId: row.id,
+          rosterEntryId: row.rosterEntryId,
+          status: credentialStatus(row, now),
+          issuedAt: row.issuedAt.toISOString(),
+          expiresAt: row.expiresAt.toISOString(),
+          consumedAt: row.consumedAt?.toISOString() ?? null,
+          revokedAt: row.revokedAt?.toISOString() ?? null,
+        })),
+      );
+    },
+  );
+
+  fastify.get(
+    "/exams/:examId/admission-sessions",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScopedCapability(
+          Permission.ExamAdmissionSessionRevoke,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: examIdParamsSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: AdmissionConsoleSessionListSchema,
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (request) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId } = examIdParamsSchema.parse(request.params);
+      const now = fastify.now();
+      const [rows, attemptRows] = await Promise.all([
+        createAdmissionSessionRepo(fastify.db).listByExam(ctx, examId),
+        createAttemptRepo(fastify.db).listByExam(ctx, examId),
+      ]);
+      const attemptById = new Map<string, ExamAttempt>(
+        attemptRows.map((row) => [row.attempt.id, row.attempt as ExamAttempt]),
+      );
+      return AdmissionConsoleSessionListSchema.parse(
+        rows.map((row) => ({
+          sessionId: row.id,
+          rosterEntryId: row.rosterEntryId,
+          candidateProfileId: row.candidateProfileId,
+          boundAttemptId: row.boundAttemptId,
+          status: sessionStatus(row, attemptById, now),
+          issuedAt: row.issuedAt.toISOString(),
+          expiresAt: row.expiresAt.toISOString(),
+          revokedAt: row.revokedAt?.toISOString() ?? null,
+        })),
+      );
+    },
+  );
+
+  fastify.get(
+    "/exams/:examId/attempt-leases",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScopedCapability(
+          Permission.AttemptDeviceTakeover,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: examIdParamsSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: AdmissionConsoleLeaseListSchema,
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (request) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId } = examIdParamsSchema.parse(request.params);
+      const now = fastify.now();
+      const rows = await createAttemptLeaseRepo(fastify.db).listByExam(
+        ctx,
+        examId,
+      );
+      return AdmissionConsoleLeaseListSchema.parse(
+        rows.map((row) => ({
+          attemptId: row.attemptId,
+          leaseGeneration: row.leaseGeneration,
+          holderKind: row.holderKind,
+          holderSessionId: row.holderSessionId,
+          issuedAt: row.issuedAt.toISOString(),
+          expiresAt: row.expiresAt.toISOString(),
+          revokedAt: row.revokedAt?.toISOString() ?? null,
+          supersededAt: row.supersededAt?.toISOString() ?? null,
+          active:
+            row.revokedAt === null &&
+            row.supersededAt === null &&
+            row.expiresAt.getTime() > now.getTime(),
+        })),
+      );
     },
   );
 };

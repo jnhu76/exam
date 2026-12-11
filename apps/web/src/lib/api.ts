@@ -4,7 +4,10 @@ import { routes } from "@/lib/routes";
 import { logger } from "@/lib/logger";
 import { createTelemetryRateLimiter } from "@/lib/telemetryRateLimit";
 import type { ErrorResponse } from "@exam/contracts";
-import { unauthenticatedLanding } from "@/lib/sessionPrincipal";
+import {
+  recordUnauthenticatedCode,
+  unauthenticatedLanding,
+} from "@/lib/sessionPrincipal";
 
 /** Base URL for API requests, derived from the VITE_API_BASE_URL env var. */
 const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -177,6 +180,22 @@ const ANONYMOUS_LEGAL_PATHS = new Set<string>([
 ]);
 
 /**
+ * Request paths whose 401 must NOT navigate. `/api/client-events` is
+ * account-only (ADR-030 Q11-c): a roster session's advisory telemetry is
+ * refused with the zero-oracle code, but that must never yank an in-exam
+ * candidate to the ended page — the page itself recovers by suppressing
+ * further batches.
+ */
+const NO_REDIRECT_ON_401_PATHS = new Set<string>(["/api/client-events"]);
+
+/**
+ * Read-only surfaces with an in-page zero-oracle story. The candidate result
+ * page renders its ADR-030 Q8-a "no self-service" state from the 401 itself;
+ * navigating away would erase the truthful post-submission view.
+ */
+const NO_REDIRECT_ON_401_PREFIXES = ["/api/scores/attempts/"];
+
+/**
  * Registers a navigation callback so the API layer can redirect an
  * unauthenticated tab on 401 responses (see {@link unauthenticatedLanding}).
  */
@@ -324,17 +343,25 @@ async function requestWithMeta<T>(
     });
 
     if (!response.ok) {
-      if (
-        response.status === 401 &&
-        // A caller that aborted this request already superseded it; a late 401
-        // that still arrives (e.g. already in flight) must not navigate on the
-        // superseded request's behalf (R-WD-1, #1054).
-        !init?.signal?.aborted &&
-        !ANONYMOUS_LEGAL_PATHS.has(window.location.pathname)
-      ) {
-        navigateFn?.(unauthenticatedLanding());
+      // Parse BEFORE navigating: the server's 401 code is the authority for
+      // the landing (ADR-030 D3 zero-oracle split), never a client-side
+      // storage guess.
+      const error = await responseToApiError(response);
+      if (response.status === 401) {
+        recordUnauthenticatedCode(error.code ?? null);
+        if (
+          // A caller that aborted this request already superseded it; a late
+          // 401 that still arrives (e.g. already in flight) must not navigate
+          // on the superseded request's behalf (R-WD-1, #1054).
+          !init?.signal?.aborted &&
+          !ANONYMOUS_LEGAL_PATHS.has(window.location.pathname) &&
+          !NO_REDIRECT_ON_401_PATHS.has(path.split("?")[0]!) &&
+          !NO_REDIRECT_ON_401_PREFIXES.some((prefix) => path.startsWith(prefix))
+        ) {
+          navigateFn?.(unauthenticatedLanding(error.code));
+        }
       }
-      throw await responseToApiError(response);
+      throw error;
     }
 
     const meta: ApiResponseMeta = {

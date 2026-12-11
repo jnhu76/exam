@@ -95,7 +95,6 @@ describe("attempt routes", () => {
       expect(res1.json().id).toBe(res2.json().id);
 
       const candidateCtx = {
-        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate" as const,
@@ -198,7 +197,6 @@ describe("attempt routes", () => {
       // mutation (the engine rejects before the create/update inside the
       // route's transaction).
       const candidateCtx = {
-        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate" as const,

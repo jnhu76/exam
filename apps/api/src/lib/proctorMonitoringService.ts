@@ -14,6 +14,7 @@ import {
 } from "@exam/contracts";
 import type { Database } from "@exam/db/types";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import { createCandidateDisplayProjector } from "../lib/candidateDisplay.js";
 import { createClientEventRepo } from "@exam/db/repository/clientEventRepo";
 import { createAuditLogRepo } from "@exam/db/repository/auditLogRepo";
 import type { ClientEventTimelineRow } from "@exam/db/repository/clientEventRepo";
@@ -329,6 +330,9 @@ export async function buildProctorAttemptStatuses(
 ): Promise<ProctorAttemptStatus[]> {
   const attemptRepo = createAttemptRepo(db);
   const eventRepo = createClientEventRepo(db);
+  // ADR-030 D6: single display projection (account -> frozen roster snapshot
+  // -> explicit placeholder).
+  const candidateDisplay = createCandidateDisplayProjector(db, ctx);
 
   const allRows = await attemptRepo.listByExam(ctx, examId);
   const activeRows = allRows.filter((r) =>
@@ -341,51 +345,57 @@ export async function buildProctorAttemptStatuses(
   ]);
   const lastEventByAttempt = await eventRepo.lastReceivedAtForExam(ctx, examId);
 
-  return activeRows.map((row) => {
-    const attemptId = row.attempt.id;
-    const perAttempt = counts.get(attemptId);
-    const visibilityLostCount = perAttempt?.get("visibility_lost") ?? 0;
-    const browserOfflineCount = perAttempt?.get("browser_offline") ?? 0;
-    const saveFailedCount =
-      (perAttempt?.get("answer_autosave_failed") ?? 0) +
-      (perAttempt?.get("answer_manual_save_failed") ?? 0);
-    const submitFailedCount = perAttempt?.get("submit_failed") ?? 0;
+  return Promise.all(
+    activeRows.map(async (row) => {
+      const attemptId = row.attempt.id;
+      const perAttempt = counts.get(attemptId);
+      const visibilityLostCount = perAttempt?.get("visibility_lost") ?? 0;
+      const browserOfflineCount = perAttempt?.get("browser_offline") ?? 0;
+      const saveFailedCount =
+        (perAttempt?.get("answer_autosave_failed") ?? 0) +
+        (perAttempt?.get("answer_manual_save_failed") ?? 0);
+      const submitFailedCount = perAttempt?.get("submit_failed") ?? 0;
 
-    const lastHeartbeatAt = row.attempt.lastActivityAt ?? null;
-    const onlineState = classifyOnlineState(lastHeartbeatAt, now);
-    // lastSaveAt: server-side fact from the attempt's activity timestamp
-    // (the Answer Save Protocol updates lastActivityAt on every accepted save).
-    // Never derived from client_events.
-    const lastSaveAt = row.attempt.lastActivityAt ?? null;
-    const lastClientEventAt = lastEventByAttempt.get(attemptId) ?? null;
-    const hasDeadlineAutoSubmitFailed =
-      (perAttempt?.get("deadline_auto_submit_failed") ?? 0) > 0;
+      const lastHeartbeatAt = row.attempt.lastActivityAt ?? null;
+      const onlineState = classifyOnlineState(lastHeartbeatAt, now);
+      // lastSaveAt: server-side fact from the attempt's activity timestamp
+      // (the Answer Save Protocol updates lastActivityAt on every accepted save).
+      // Never derived from client_events.
+      const lastSaveAt = row.attempt.lastActivityAt ?? null;
+      const lastClientEventAt = lastEventByAttempt.get(attemptId) ?? null;
+      const hasDeadlineAutoSubmitFailed =
+        (perAttempt?.get("deadline_auto_submit_failed") ?? 0) > 0;
 
-    const warningLevel = computeWarningLevel({
-      onlineState,
-      saveFailedCount,
-      submitFailedCount,
-      visibilityLostCount,
-      browserOfflineCount,
-      hasDeadlineAutoSubmitFailed,
-    });
+      const warningLevel = computeWarningLevel({
+        onlineState,
+        saveFailedCount,
+        submitFailedCount,
+        visibilityLostCount,
+        browserOfflineCount,
+        hasDeadlineAutoSubmitFailed,
+      });
 
-    return {
-      attemptId,
-      candidateId: row.attempt.candidateId,
-      candidateName: row.candidateUser?.name ?? "-",
-      status: parseAttemptStatus(row.attempt.status),
-      onlineState,
-      lastHeartbeatAt: lastHeartbeatAt?.toISOString() ?? null,
-      lastSaveAt: lastSaveAt?.toISOString() ?? null,
-      lastClientEventAt: lastClientEventAt?.toISOString() ?? null,
-      visibilityLostCount,
-      browserOfflineCount,
-      saveFailedCount,
-      submitFailedCount,
-      warningLevel,
-    } satisfies ProctorAttemptStatus;
-  });
+      return {
+        attemptId,
+        candidateId: row.attempt.candidateId,
+        candidateName: await candidateDisplay.nameFor(
+          examId,
+          row.attempt.candidateId,
+          row.candidateUser?.name,
+        ),
+        status: parseAttemptStatus(row.attempt.status),
+        onlineState,
+        lastHeartbeatAt: lastHeartbeatAt?.toISOString() ?? null,
+        lastSaveAt: lastSaveAt?.toISOString() ?? null,
+        lastClientEventAt: lastClientEventAt?.toISOString() ?? null,
+        visibilityLostCount,
+        browserOfflineCount,
+        saveFailedCount,
+        submitFailedCount,
+        warningLevel,
+      } satisfies ProctorAttemptStatus;
+    }),
+  );
 }
 
 /**

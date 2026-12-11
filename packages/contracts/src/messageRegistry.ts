@@ -73,6 +73,11 @@ export const errorMessages = {
   PASSWORD_RESET_INVALID: "重置链接无效或已过期",
   AUTHZ_UNAVAILABLE: "授权服务暂不可用，请稍后重试",
   RATE_LIMIT_UNAVAILABLE: "限流服务暂不可用，请稍后重试",
+  // ADR-030 D3 (2026-12-10 revision): the two dual-principal / session-ended
+  // decisions the browser must be able to branch on without guessing. The
+  // 401 code is selected by PRESENTED COOKIES, never by row existence.
+  ADMISSION_SESSION_ENDED: "本次名册会话已结束，请重新入场或联系考务",
+  ACCOUNT_SESSION_ACTIVE: "当前浏览器已登录账号，请先退出账号",
 } as const;
 
 /** Union type of all valid error message codes. */

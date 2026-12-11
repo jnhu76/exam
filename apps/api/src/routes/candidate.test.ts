@@ -74,6 +74,56 @@ async function installImportJobLogFailure(
   };
 }
 
+const ORG_USER_FK = "candidate_profiles_org_user_fk";
+
+/**
+ * The legacy broken-link fixture needs a foreign-org user link, which
+ * migration 0054's composite FK makes unrepresentable. Drop it for the
+ * fixture and restore it afterwards; `ensureOrgUserFk` also self-heals a
+ * prior crashed run (it removes only rows that violate the constraint).
+ */
+async function dropOrgUserFk(
+  db: Awaited<ReturnType<typeof buildTestApp>>["db"],
+): Promise<void> {
+  await db.execute(
+    sql.raw(
+      `ALTER TABLE "candidate_profiles" DROP CONSTRAINT IF EXISTS "${ORG_USER_FK}"`,
+    ),
+  );
+}
+
+async function ensureOrgUserFk(
+  db: Awaited<ReturnType<typeof buildTestApp>>["db"],
+): Promise<void> {
+  await db.execute(
+    sql.raw(`
+      DELETE FROM "candidate_profiles" cp
+      WHERE cp."user_id" IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM "users" u
+          WHERE u."organization_id" = cp."organization_id"
+            AND u."id" = cp."user_id"
+        )
+    `),
+  );
+  await db.execute(
+    sql.raw(`
+      DO $$ BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conname = '${ORG_USER_FK}'
+            AND conrelid = 'candidate_profiles'::regclass
+        ) THEN
+          ALTER TABLE "candidate_profiles"
+            ADD CONSTRAINT "${ORG_USER_FK}"
+            FOREIGN KEY ("organization_id", "user_id")
+            REFERENCES "users" ("organization_id", "id");
+        END IF;
+      END $$;
+    `),
+  );
+}
+
 describe("candidate routes", () => {
   let ctx: Awaited<ReturnType<typeof buildTestApp>>;
   let adminToken: string;
@@ -83,6 +133,7 @@ describe("candidate routes", () => {
 
   beforeAll(async () => {
     ctx = await buildTestApp(candidateRoutes);
+    await ensureOrgUserFk(ctx.db);
     organizationId = crypto.randomUUID();
     const adminId = crypto.randomUUID();
     const now = new Date();
@@ -136,7 +187,6 @@ describe("candidate routes", () => {
 
     const fieldRepo = createCandidateFieldRepo(ctx.db);
     const repoCtx = {
-      kind: "user" as const,
       actorId: adminId,
       organizationId,
       targetOrganizationId: organizationId,
@@ -156,6 +206,7 @@ describe("candidate routes", () => {
   });
 
   afterAll(async () => {
+    await ensureOrgUserFk(ctx.db);
     // Quiescence precondition (see testCleanup.ts): candidate routes emit
     // best-effort audit writes via `fastify.auditWrites`. A late insert that
     // commits between `deleteExamBusinessData` and the org-row delete causes an
@@ -297,55 +348,69 @@ describe("candidate routes", () => {
     const now = new Date();
     const foreignOrgId = crypto.randomUUID();
     const foreignUserId = crypto.randomUUID();
-    await ctx.db.insert(schema.organizations).values({
-      id: foreignOrgId,
-      name: "Broken Link Foreign Org",
-      displayName: "Broken Link Foreign Org",
-      slug: `broken-link-${foreignOrgId}`,
-      createdAt: now,
-      updatedAt: now,
-    });
-    await ctx.db.insert(schema.users).values({
-      id: foreignUserId,
-      organizationId: foreignOrgId,
-      username: `broken-link-user-${foreignUserId}`,
-      passwordHash: "hash",
-      name: "Foreign User",
-      role: "Candidate",
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    });
     const brokenProfileId = crypto.randomUUID();
-    await ctx.db.insert(schema.candidateProfiles).values({
-      id: brokenProfileId,
-      organizationId,
-      userId: foreignUserId,
-      fields: {},
-      createdAt: now,
-      updatedAt: now,
-    });
+    await dropOrgUserFk(ctx.db);
+    try {
+      await ctx.db.insert(schema.organizations).values({
+        id: foreignOrgId,
+        name: "Broken Link Foreign Org",
+        displayName: "Broken Link Foreign Org",
+        slug: `broken-link-${foreignOrgId}`,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert(schema.users).values({
+        id: foreignUserId,
+        organizationId: foreignOrgId,
+        username: `broken-link-user-${foreignUserId}`,
+        passwordHash: "hash",
+        name: "Foreign User",
+        role: "Candidate",
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.insert(schema.candidateProfiles).values({
+        id: brokenProfileId,
+        organizationId,
+        userId: foreignUserId,
+        fields: {},
+        createdAt: now,
+        updatedAt: now,
+      });
 
-    const listRes = await ctx.app.inject({
-      method: "GET",
-      url: "/api/candidates",
-      cookies: { "auth-token": adminToken },
-    });
-    expect(listRes.statusCode).toBe(503);
-    expect(listRes.json()).toMatchObject({
-      error: { code: "AUTHZ_UNAVAILABLE", requestId: expect.any(String) },
-    });
+      const listRes = await ctx.app.inject({
+        method: "GET",
+        url: "/api/candidates",
+        cookies: { "auth-token": adminToken },
+      });
+      expect(listRes.statusCode).toBe(503);
+      expect(listRes.json()).toMatchObject({
+        error: { code: "AUTHZ_UNAVAILABLE", requestId: expect.any(String) },
+      });
 
-    const patchRes = await ctx.app.inject({
-      method: "PATCH",
-      url: `/api/candidates/${brokenProfileId}`,
-      payload: { name: "Renamed" },
-      cookies: { "auth-token": adminToken },
-    });
-    expect(patchRes.statusCode).toBe(503);
-    expect(patchRes.json()).toMatchObject({
-      error: { code: "AUTHZ_UNAVAILABLE" },
-    });
+      const patchRes = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/candidates/${brokenProfileId}`,
+        payload: { name: "Renamed" },
+        cookies: { "auth-token": adminToken },
+      });
+      expect(patchRes.statusCode).toBe(503);
+      expect(patchRes.json()).toMatchObject({
+        error: { code: "AUTHZ_UNAVAILABLE" },
+      });
+    } finally {
+      await ctx.db
+        .delete(schema.candidateProfiles)
+        .where(eq(schema.candidateProfiles.id, brokenProfileId));
+      await ctx.db
+        .delete(schema.users)
+        .where(eq(schema.users.id, foreignUserId));
+      await ctx.db
+        .delete(schema.organizations)
+        .where(eq(schema.organizations.id, foreignOrgId));
+      await ensureOrgUserFk(ctx.db);
+    }
   });
 
   it("allows Teacher to read the candidate list used by enrollment", async () => {
@@ -855,7 +920,6 @@ describe("candidate routes", () => {
       // The persisted import log must be equally clean.
       expect(body.logId).toEqual(expect.any(String));
       const repoCtx = {
-        kind: "user" as const,
         actorId: crypto.randomUUID(),
         organizationId,
         targetOrganizationId: organizationId,

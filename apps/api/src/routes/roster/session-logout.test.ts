@@ -269,9 +269,14 @@ describe("logout of a credential session", () => {
     });
 
     // The replayed cookie is refused: the session was revoked server-side.
+    // ADR-030 D3 zero-oracle split: a presented admission cookie without an
+    // auth-token yields ADMISSION_SESSION_ENDED, never the existence-shaped
+    // generic code.
     const replay = await me(sessionCookie);
     expect(replay.statusCode).toBe(401);
-    expect(replay.json()).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(replay.json()).toMatchObject({
+      error: { code: "ADMISSION_SESSION_ENDED" },
+    });
 
     // One revocation, one atomic audit row; the actor is the candidate.
     const revocations = await ctx.db
@@ -301,9 +306,11 @@ describe("logout of a credential session", () => {
     });
   });
 
-  it("leaves the admission session alone when an account cookie is presented", async () => {
-    // Same precedence as authentication: the account cookie is judged first
-    // and the admission session is only consulted when it is absent.
+  it("revokes BOTH presented principals and clears the roster cookie (2026-12-10 contract)", async () => {
+    // The abolished #1091 asymmetric behavior kept the roster session alive
+    // when an account cookie was also present. Sign-out is now dual-principal:
+    // both durably end, so the browser cannot fall back to the previous
+    // roster candidate after the account leaves.
     const { sessionCookie } = await redeemFreshSession();
     // The seeded CANDIDATE account is spent here on purpose: logout advances
     // its epoch, and the admin token must stay valid for the later fixtures.
@@ -326,8 +333,20 @@ describe("logout of a credential session", () => {
       [SESSION_COOKIE]: sessionCookie,
     });
     expect(out.statusCode).toBe(204);
-    expect(clearedCookie(out, SESSION_COOKIE)).toBeUndefined();
-    expect((await me(sessionCookie)).statusCode).toBe(200);
+    expect(clearedCookie(out, SESSION_COOKIE)).toEqual({
+      value: "",
+      expired: true,
+    });
+    expect(clearedCookie(out, "attempt-lease")).toEqual({
+      value: "",
+      expired: true,
+    });
+    expect(clearedCookie(out, "auth-token")).toEqual({
+      value: "",
+      expired: true,
+    });
+    // Both are dead server-side.
+    expect((await me(sessionCookie)).statusCode).toBe(401);
   });
 
   it("fails closed when the revocation cannot be written: 503, cookie kept, session honestly still valid", async () => {

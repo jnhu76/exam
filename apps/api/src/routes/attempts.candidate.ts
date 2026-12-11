@@ -23,7 +23,6 @@ import {
   ErrorResponseSchema,
 } from "@exam/contracts";
 import type {
-  RequestContext,
   ExamAttempt,
   Exam,
   ExamEnrollment,
@@ -32,7 +31,6 @@ import type {
 import {
   LeaseRevokedError,
   NotFoundError,
-  requiresSingleDeviceAnswering,
   ValidationError,
   isTerminalAttemptStatus,
   InvalidStateTransitionError,
@@ -49,14 +47,10 @@ import {
 } from "@exam/exam-engine";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
-import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
-import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
-import { hashToken } from "@exam/auth/tokens";
 import { Permission } from "@exam/authz";
 import { executeInTransaction, type Database } from "@exam/db/types";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
-import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createAttemptGradingEntryRepo } from "@exam/db/repository/attemptGradingEntryRepo";
 import { createAttemptInterruptionRepo } from "@exam/db/repository/attemptInterruptionRepo";
 import { createAttemptInterruptionEventRepo } from "@exam/db/repository/attemptInterruptionEventRepo";
@@ -85,7 +79,12 @@ import {
   createTimeAdjustmentRepoAdapter,
 } from "../adapters/repoAdapters.js";
 import { submitAndGradeAttempt } from "../orchestrators/submitAndGradeAttempt.js";
-import { formatZodError, getRequestContext } from "./helpers.js";
+import { formatZodError, getAttemptExecutionPolicy } from "./helpers.js";
+import {
+  examScopeAllows,
+  getCandidateActor,
+  type CandidateActor,
+} from "../types/candidateActor.js";
 import { reconcileExamForRead } from "./reconciliation.js";
 // #301 §21: the frozen snapshot question is the authority for the answer
 // payload shape. The route only supplies the HOW (per-question validation +
@@ -99,11 +98,10 @@ import {
   buildCandidateTakeSnapshot,
 } from "./attempts.shared.js";
 import {
-  ATTEMPT_LEASE_COOKIE,
-  attemptLeaseCookieOptions,
-  createAttemptLeaseGuard,
+  applyAttemptLeaseCookie,
   readPresentedAttemptLease,
 } from "../lib/attemptLease.js";
+import { createAttemptExecutionGate } from "../lib/attemptExecutionGate.js";
 
 // Wire response schemas (Zod) — single source of truth for serialization +
 // OpenAPI. SaveAnswer is an accepted/rejected union.
@@ -132,53 +130,18 @@ function toQueueStatusResponse(
 }
 
 /**
- * Retrieves the candidate profile for the currently authenticated user.
- * Throws NotFoundError if no profile exists for the user.
- */
-async function getCandidateProfile(
-  fastify: Parameters<FastifyPluginAsync>[0],
-  ctx: RequestContext,
-  db: Parameters<FastifyPluginAsync>[0]["db"] = fastify.db,
-) {
-  // ADR-030 D3 (#645): a credential-session principal IS its own candidate
-  // profile anchor — the session's candidateId resolves directly (the
-  // subject has no account, so the users.id lookup of the ordinary path
-  // cannot resolve it). The session's single-exam scope was already pinned
-  // by the eligibility gate before the handler runs.
-  if ("kind" in ctx && ctx.kind === "candidate_session") {
-    const profile = await createCandidateRepo(db).findById(
-      ctx,
-      ctx.candidateId,
-    );
-    if (!profile) {
-      throw new NotFoundError("Candidate profile not found");
-    }
-    return profile;
-  }
-  const candidateProfile = await createCandidateRepo(db).findByUserId(
-    ctx,
-    ctx.actorId,
-  );
-  if (!candidateProfile) {
-    throw new NotFoundError("Candidate profile not found");
-  }
-  return candidateProfile;
-}
-
-/**
  * Retrieves an attempt owned by the current candidate, verifying both
  * existence and candidate ownership. Throws NotFoundError otherwise.
  */
 async function getOwnedAttempt(
   fastify: Parameters<FastifyPluginAsync>[0],
-  ctx: RequestContext,
+  actor: CandidateActor,
   attemptId: string,
 ) {
-  const candidateProfile = await getCandidateProfile(fastify, ctx);
   const attempt = (await createAttemptRepo(fastify.db).findByIdAndCandidate(
-    ctx,
+    actor,
     attemptId,
-    candidateProfile.id,
+    actor.candidateId,
   )) as ExamAttempt | null;
   if (!attempt) {
     throw new NotFoundError("Attempt not found");
@@ -235,7 +198,7 @@ function normalizeEnrollment(
  */
 async function readCandidateExamAttempts(
   db: Database,
-  ctx: RequestContext,
+  actor: CandidateActor,
   exam: Exam,
   candidateId: string,
   now: Date,
@@ -250,9 +213,21 @@ async function readCandidateExamAttempts(
     active: rows.find((a) => a.status === "in_progress") ?? null,
     resumable: rows.find((a) => a.status === "disrupted") ?? null,
   });
-  if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
+  // Policy-off short-circuit: the probe constructs no guard and issues no
+  // statement, so the rows are read directly with no transaction and nothing
+  // is withheld.
+  const gateProbe = createAttemptExecutionGate({
+    db,
+    actor,
+    attempt: null,
+    examPolicy: exam,
+    entry: "load",
+    presentedToken,
+    now,
+  });
+  if (!gateProbe.active) {
     const rows = (await createAttemptRepo(db).findByExamAndCandidate(
-      ctx,
+      actor,
       exam.id,
       candidateId,
     )) as ExamAttempt[];
@@ -260,29 +235,32 @@ async function readCandidateExamAttempts(
   }
   return executeInTransaction(db, async (tx) => {
     const rows = (await createAttemptRepo(tx).findByExamAndCandidate(
-      ctx,
+      actor,
       exam.id,
       candidateId,
     )) as ExamAttempt[];
     const { active, resumable } = splitActive(rows);
-    const guard = createAttemptLeaseGuard({
-      db: tx,
-      ctx,
-      exam,
-      now,
-      presentedToken,
-    });
+    const isHolder = async (attempt: ExamAttempt) =>
+      createAttemptExecutionGate({
+        db: tx,
+        actor,
+        attempt,
+        examPolicy: exam,
+        entry: "load",
+        presentedToken,
+        now,
+      }).isHolder(attempt.id);
     let hidden: ExamAttempt | null = null;
     if (
       active &&
       !isTerminalAttemptStatus(active.status) &&
-      !(await guard.isHolder(active.id))
+      !(await isHolder(active))
     ) {
       hidden = active;
     } else if (
       resumable &&
       !isTerminalAttemptStatus(resumable.status) &&
-      !(await guard.isHolder(resumable.id))
+      !(await isHolder(resumable))
     ) {
       hidden = resumable;
     }
@@ -413,7 +391,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/candidate/exams",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireCandidateContext(Permission.ExamTake),
       ],
       schema: {
@@ -423,35 +401,20 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      const ctx = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const presentedLease = readPresentedAttemptLease(request);
-      // Profile-less account candidates keep the documented empty-list
-      // contract (never a 404); a credential session resolves its own
-      // profile id directly.
-      const candidateProfile =
-        "kind" in ctx && ctx.kind === "candidate_session"
-          ? await createCandidateRepo(fastify.db).findById(ctx, ctx.candidateId)
-          : await createCandidateRepo(fastify.db).findByUserId(
-              ctx,
-              ctx.actorId,
-            );
-      if (!candidateProfile) {
-        return [];
-      }
-
       const enrollmentRepo = createEnrollmentRepo(fastify.db);
       const allEnrollments = await enrollmentRepo.findByCandidate(
-        ctx,
-        candidateProfile.id,
+        actor,
+        actor.candidateId,
       );
       // ADR-030 D3:449-455 (#645): a credential-session principal lists ONLY
       // its own exam — never the profile's other enrollments (the session is
       // scoped to one exam; other exams of the same candidate are
       // unreachable, including before the queue-join enrollment exists).
-      const enrollments =
-        "kind" in ctx && ctx.kind === "candidate_session"
-          ? allEnrollments.filter((e) => e.examId === ctx.examId)
-          : allEnrollments;
+      const enrollments = allEnrollments.filter((e) =>
+        examScopeAllows(actor.examScope, e.examId),
+      );
 
       // ADR-006: one operation now for this list request.
       const now = fastify.now();
@@ -462,7 +425,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             fastify.db,
             enrollment.examId,
             now,
-            ctx,
+            actor,
           );
           if (!result) return null;
           const { exam } = result;
@@ -473,9 +436,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           // no action instead.
           const snapshot = await readCandidateExamAttempts(
             fastify.db,
-            ctx,
+            actor,
             exam,
-            candidateProfile.id,
+            actor.candidateId,
             now,
             presentedLease,
           );
@@ -592,7 +555,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/candidate/exams/:examId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireExamEligibility(
           Permission.ExamTake,
           "examId",
@@ -614,8 +577,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
-      const candidateProfile = await getCandidateProfile(fastify, ctx);
+      const actor = getCandidateActor(request);
       // ADR-006: one operation now, threaded through the whole request.
       const now = fastify.now();
       const presentedLease = readPresentedAttemptLease(request);
@@ -623,7 +585,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         fastify.db,
         parsed.data.examId,
         now,
-        ctx,
+        actor,
       );
       if (!statusResult) {
         throw new NotFoundError("Exam not found");
@@ -632,7 +594,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       const rawEnrollment = await createEnrollmentRepo(
         fastify.db,
-      ).findByExamAndCandidate(ctx, parsed.data.examId, candidateProfile.id);
+      ).findByExamAndCandidate(actor, parsed.data.examId, actor.candidateId);
       if (!rawEnrollment) {
         throw new NotFoundError("Enrollment not found");
       }
@@ -644,9 +606,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // authorized takeover request. Any other exam reads its rows directly.
       const snapshot = await readCandidateExamAttempts(
         fastify.db,
-        ctx,
+        actor,
         exam,
-        candidateProfile.id,
+        actor.candidateId,
         now,
         presentedLease,
       );
@@ -686,7 +648,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/attempts/:examId/queue",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireExamEligibility(
           Permission.AttemptStart,
           "examId",
@@ -708,10 +670,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
-      const candidateProfile = await getCandidateProfile(fastify, ctx);
+      const actor = getCandidateActor(request);
       const exam = (await createExamRepo(fastify.db).findById(
-        ctx,
+        actor,
         parsed.data.examId,
       )) as Exam | null;
       if (!exam) {
@@ -725,7 +686,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // read-then-insert races a concurrent first join here.
       const enrollment = await createEnrollmentRepo(
         fastify.db,
-      ).findByExamAndCandidate(ctx, exam.id, candidateProfile.id);
+      ).findByExamAndCandidate(actor, exam.id, actor.candidateId);
       if (!enrollment) {
         throw new NotFoundError("Enrollment not found");
       }
@@ -739,7 +700,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // below.
       const activeAttempt = await createAttemptRepo(
         fastify.db,
-      ).findActiveByEnrollment(ctx, enrollment.id);
+      ).findActiveByEnrollment(actor, enrollment.id);
       if (activeAttempt) {
         return toQueueStatusResponse(exam.id, {
           state: "admitted",
@@ -754,15 +715,15 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         const deps = {
           repo: createExamAdmissionRepoAdapter(
             createExamAdmissionRepo(fastify.db),
-            ctx,
+            actor,
           ),
         };
-        await joinAdmissionQueue(deps, exam, candidateProfile.id, now);
-        await reconcileAdmission(deps, exam, candidateProfile.id, now);
+        await joinAdmissionQueue(deps, exam, actor.candidateId, now);
+        await reconcileAdmission(deps, exam, actor.candidateId, now);
         const view = await previewAdmissionStatus(
           deps,
           exam,
-          candidateProfile.id,
+          actor.candidateId,
           now,
         );
         return toQueueStatusResponse(exam.id, view);
@@ -787,7 +748,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/attempts/:examId/start",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireExamEligibility(
           Permission.AttemptStart,
           "examId",
@@ -810,10 +771,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const { examId } = parsed.data;
-      const candidateProfile = await getCandidateProfile(fastify, ctx);
-      const candidateId = candidateProfile.id;
+      const candidateId = actor.candidateId;
 
       // ADR-006: one operation now, captured once at the route entry.
       const now = fastify.now();
@@ -823,7 +783,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         fastify.db,
         examId,
         now,
-        ctx,
+        actor,
       );
       if (!statusResult) {
         throw new NotFoundError("Exam not found");
@@ -844,34 +804,37 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                 attemptRepo: createAttemptRepo(tx),
                 enrollmentRepo: createEnrollmentRepo(tx),
               },
-              ctx,
+              actor,
             );
 
             const episodeRepo = createInterruptionEpisodeRepoAdapter(
               createAttemptInterruptionRepo(tx),
-              ctx,
+              actor,
             );
             const eventRepo = createInterruptionEventRepoAdapter(
               createAttemptInterruptionEventRepo(tx),
-              ctx,
+              actor,
             );
             const adjustmentRepo = createTimeAdjustmentRepoAdapter(
               createAttemptTimeAdjustmentRepo(tx),
-              ctx,
+              actor,
             );
             const gradingWorksetRepo = createGradingWorksetRepoAdapter(
               createAttemptGradingEntryRepo(tx),
-              ctx,
+              actor,
             );
 
-            // ADR-030 D8: the lease guard is built per transaction attempt
-            // (a rolled-back/retried transaction must never leak a token).
-            const lease = createAttemptLeaseGuard({
+            // ADR-030 D8/D9: the execution gate is built per transaction
+            // attempt (a rolled-back/retried transaction must never leak a
+            // token). `attempt: null` because start may create one.
+            const gate = createAttemptExecutionGate({
               db: tx,
-              ctx,
-              exam,
-              now,
+              actor,
+              attempt: null,
+              examPolicy: exam,
+              entry: "start",
               presentedToken: presentedLease,
+              now,
             });
             const result = await startOrRestoreAttempt(
               exams,
@@ -890,34 +853,28 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                 admission: {
                   repo: createExamAdmissionRepoAdapter(
                     createExamAdmissionRepo(tx),
-                    ctx,
+                    actor,
                   ),
                 },
                 // D8: the in_progress resume and disrupted restore branches
                 // validate (or mint for a pre-lease attempt) under the A lock.
-                lease: { assertHolder: (id) => lease.assertHolder(id) },
+                lease: { assertHolder: (id) => gate.assertHolder(id) },
               },
             );
             // NEW attempt (the engine has no active row to guard): mint the
             // holder lease inside the SAME create transaction. Resume/restore
             // already ran assertHolder; issueIfAbsent is a no-op there.
-            if (!isTerminalAttemptStatus(result.attempt.status)) {
-              await lease.issueIfAbsent(result.attempt.id);
-            }
-            // ADR-030 D8 (session ↔ attempt binding): a credential session
-            // binds to the attempt this start actually returned, in the SAME
-            // transaction as the create + lease mint. First-binding CAS
-            // (`bound_attempt_id IS NULL`): a resumed/retaken start never
-            // silently re-binds the session (see admissionSessionRepo).
-            if (ctx.kind === "candidate_session") {
-              await createAdmissionSessionRepo(tx).bindAttemptIfAbsent(
-                ctx,
-                ctx.sessionId,
-                result.attempt.id,
-                now,
-              );
-            }
-            return { ...result, leaseToken: lease.takeToken() };
+            await gate.afterAttemptCreated(
+              result.attempt.id,
+              result.attempt.status,
+            );
+            // ADR-030 D9.2: the roster adapter's mandatory hook binds the
+            // session to the attempt this start actually returned, in the SAME
+            // transaction as create + lease mint. Account adapters have no
+            // hook. The bound repo lives behind the adapter — candidate
+            // runtime never imports it.
+            await actor.onAttemptCreated?.(tx, result.attempt.id);
+            return { ...result, leaseToken: gate.takeToken() };
           },
           { isolationLevel: "read committed" },
         );
@@ -939,13 +896,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw error;
       }
 
-      if (issuedLeaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          issuedLeaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, issuedLeaseToken);
       reply.header("Cache-Control", "no-store");
       if (isNew) {
         return reply
@@ -974,7 +925,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/attempts/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptViewOwn, "id"),
       ],
       schema: {
@@ -993,8 +944,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
-      const candidateProfile = await getCandidateProfile(fastify, ctx);
+      const actor = getCandidateActor(request);
       const now = fastify.now();
       const presentedLease = readPresentedAttemptLease(request);
 
@@ -1007,56 +957,61 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // exemption, and any other exam is outside the lease regime — neither
       // opens a transaction.
       const attempt = (await createAttemptRepo(fastify.db).findByIdAndCandidate(
-        ctx,
+        actor,
         parsed.data.id,
-        candidateProfile.id,
+        actor.candidateId,
       )) as ExamAttempt | null;
       if (!attempt) {
         throw new NotFoundError("Attempt not found");
       }
       const exam = (await createExamRepo(fastify.db).findById(
-        ctx,
+        actor,
         attempt.examId,
       )) as Exam | null;
       if (!exam) {
         throw new NotFoundError("Exam not found");
       }
-      const loaded =
-        !isTerminalAttemptStatus(attempt.status) &&
-        requiresSingleDeviceAnswering(exam.controlFlags)
-          ? await executeInTransaction(fastify.db, async (tx) => {
-              const snapshot = (await createAttemptRepo(
-                tx,
-              ).findByIdAndCandidate(
-                ctx,
-                parsed.data.id,
-                candidateProfile.id,
-              )) as ExamAttempt | null;
-              if (!snapshot) {
-                throw new NotFoundError("Attempt not found");
-              }
-              const txExam = (await createExamRepo(tx).findById(
-                ctx,
-                snapshot.examId,
-              )) as Exam | null;
-              if (!txExam) {
-                throw new NotFoundError("Exam not found");
-              }
-              if (!isTerminalAttemptStatus(snapshot.status)) {
-                const lease = createAttemptLeaseGuard({
-                  db: tx,
-                  ctx,
-                  exam: txExam,
-                  now,
-                  presentedToken: presentedLease,
-                });
-                if (!(await lease.isHolder(snapshot.id))) {
-                  throw new LeaseRevokedError();
-                }
-              }
-              return { attempt: snapshot, exam: txExam };
-            })
-          : { attempt, exam };
+      const outerGate = createAttemptExecutionGate({
+        db: fastify.db,
+        actor,
+        attempt,
+        examPolicy: exam,
+        entry: "load",
+        presentedToken: presentedLease,
+        now,
+      });
+      const loaded = outerGate.requiresSnapshotRead
+        ? await executeInTransaction(fastify.db, async (tx) => {
+            const snapshot = (await createAttemptRepo(tx).findByIdAndCandidate(
+              actor,
+              parsed.data.id,
+              actor.candidateId,
+            )) as ExamAttempt | null;
+            if (!snapshot) {
+              throw new NotFoundError("Attempt not found");
+            }
+            const txExam = (await createExamRepo(tx).findById(
+              actor,
+              snapshot.examId,
+            )) as Exam | null;
+            if (!txExam) {
+              throw new NotFoundError("Exam not found");
+            }
+            const gate = createAttemptExecutionGate({
+              db: tx,
+              actor,
+              attempt: snapshot,
+              examPolicy: txExam,
+              entry: "load",
+              presentedToken: presentedLease,
+              now,
+            });
+            if (!(await gate.isHolder(snapshot.id))) {
+              throw new LeaseRevokedError();
+            }
+            return { attempt: snapshot, exam: txExam };
+          })
+        : { attempt, exam };
 
       reply.header("Cache-Control", "no-store");
       return LoadAttemptResponseSchema.parse(
@@ -1078,7 +1033,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/candidate/attempts/:attemptId/take",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptViewOwn, "attemptId"),
       ],
       schema: {
@@ -1097,8 +1052,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
-      const candidateProfile = await getCandidateProfile(fastify, ctx);
+      const actor = getCandidateActor(request);
       // ADR-030 D8: the take endpoint is the candidate page's first protected
       // request. A pre-lease in-flight attempt gets its first holder lease
       // here (M-01: never lock a deploy-time candidate out).
@@ -1116,7 +1070,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             attemptRepo: createAttemptRepo(tx),
             enrollmentRepo: createEnrollmentRepo(tx),
           },
-          ctx,
+          actor,
         );
         // Mint the EA capability via the canonical seam and
         // thread it (plus the same repo pair) into the reconciliation path.
@@ -1127,7 +1081,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         );
         const preRead = await attempts.findById(parsed.data.attemptId);
         if (!preRead) throw new NotFoundError("Attempt not found");
-        if (preRead.candidateId !== candidateProfile.id) {
+        if (preRead.candidateId !== actor.candidateId) {
           throw new NotFoundError("Attempt not found");
         }
         const txExam = await exams.findById(preRead.examId);
@@ -1135,23 +1089,23 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         // D8: the holder proof is checked under the A lock BEFORE deadline
         // reconciliation — a non-holder must not trigger a reconciliation
         // write. A pre-lease attempt mints its first lease here.
-        const lease = createAttemptLeaseGuard({
+        const gate = createAttemptExecutionGate({
           db: tx,
-          ctx,
-          exam: txExam,
-          now,
+          actor,
+          attempt: preRead,
+          examPolicy: txExam,
+          entry: "take",
           presentedToken: presentedLease,
+          now,
         });
-        if (!isTerminalAttemptStatus(preRead.status)) {
-          await lease.assertHolder(preRead.id);
-        }
+        await gate.assertHolder(preRead.id);
         const episodeRepo = createInterruptionEpisodeRepoAdapter(
           createAttemptInterruptionRepo(tx),
-          ctx,
+          actor,
         );
         const eventRepo = createInterruptionEventRepoAdapter(
           createAttemptInterruptionEventRepo(tx),
-          ctx,
+          actor,
         );
         const resolution: SubmitInterruptionResolution =
           preRead?.status === "disrupted"
@@ -1175,21 +1129,21 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           attempts,
           createGradingWorksetRepoAdapter(
             createAttemptGradingEntryRepo(tx),
-            ctx,
+            actor,
           ),
           cap,
           now,
           resolution,
         );
-        if (reconciled.candidateId !== candidateProfile.id) {
+        if (reconciled.candidateId !== actor.candidateId) {
           throw new NotFoundError("Attempt not found");
         }
-        return { attempt: reconciled, leaseToken: lease.takeToken() };
+        return { attempt: reconciled, leaseToken: gate.takeToken() };
       })) as { attempt: ExamAttempt; leaseToken: string | null };
       const attempt = taken.attempt;
 
       const examRepo = createExamRepo(fastify.db);
-      const examRow = await examRepo.findById(ctx, attempt.examId);
+      const examRow = await examRepo.findById(actor, attempt.examId);
       if (!examRow) {
         throw new NotFoundError("Exam not found");
       }
@@ -1208,7 +1162,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // (known replay or CONFLICTING_PAYLOAD), never a silent overwrite.
       const clientSeqByQuestion = await createAttemptRepo(
         fastify.db,
-      ).findMaxClientSeqByQuestion(ctx, attempt.id);
+      ).findMaxClientSeqByQuestion(actor, attempt.id);
       const snapshot = buildCandidateTakeSnapshot(
         attempt,
         exam,
@@ -1218,13 +1172,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // Cache-Control: no-store — GET may trigger deadline reconciliation
       reply.header("Cache-Control", "no-store");
-      if (taken.leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          taken.leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, taken.leaseToken);
 
       return CandidateTakeSnapshotSchema.parse(snapshot);
     },
@@ -1239,7 +1187,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/attempts/:attemptId/answers/:questionId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptAnswerSave, "attemptId"),
       ],
       schema: {
@@ -1266,7 +1214,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           .code(400)
           .send(formatZodError(request.id, parsedBody.error));
       }
-      const ctx = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const { attemptId, questionId } = parsedParams.data;
       // ADR-006: one operation now for the whole save-answer request, reused
       // by the answer protocol and the heartbeat lastActivityAt stamp.
@@ -1284,15 +1232,6 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           fastify.db,
           async (tx) => {
             const txRepo = createAttemptRepo(tx);
-            const candidateProfile = await getCandidateProfile(
-              fastify,
-              ctx,
-              tx,
-            );
-            if (!candidateProfile) {
-              // i18n-copy-allow: developer-diagnostic — thrown message never reaches the client; the error handler serializes the code only
-              throw new NotFoundError("候选人资料不存在");
-            }
 
             const { exams, enrollments, attempts } = createExamEngineRepos(
               {
@@ -1300,7 +1239,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                 attemptRepo: txRepo,
                 enrollmentRepo: createEnrollmentRepo(tx),
               },
-              ctx,
+              actor,
             );
             // Mint the EA capability via the canonical seam
             // (Enrollment → Attempt order). The canonical seam's locator read
@@ -1323,11 +1262,11 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             const preAttempt = await attempts.findById(attemptId);
             const saveEpisodeRepo = createInterruptionEpisodeRepoAdapter(
               createAttemptInterruptionRepo(tx),
-              ctx,
+              actor,
             );
             const saveEventRepo = createInterruptionEventRepoAdapter(
               createAttemptInterruptionEventRepo(tx),
-              ctx,
+              actor,
             );
             const saveResolution: SubmitInterruptionResolution =
               preAttempt?.status === "disrupted"
@@ -1349,29 +1288,25 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                     episodeRepo: saveEpisodeRepo,
                     eventRepo: saveEventRepo,
                   };
-            // D8: the write-authorization witness is a lazy closure because the
-            // exam policy is only needed at the persistence boundary. It runs
-            // exactly once inside saveAnswer, after replay recognition and all
-            // protocol rejections, immediately before answers/receipt writes.
-            const leaseState: {
-              guard: ReturnType<typeof createAttemptLeaseGuard> | null;
-            } = { guard: null };
-            const assertWriteAuthorized = async (): Promise<void> => {
-              if (!leaseState.guard) {
-                const attemptRow = await attempts.findById(attemptId);
-                if (!attemptRow) throw new NotFoundError("Attempt not found");
-                const examRow = await exams.findById(attemptRow.examId);
-                if (!examRow) throw new NotFoundError("Exam not found");
-                leaseState.guard = createAttemptLeaseGuard({
-                  db: tx,
-                  ctx,
-                  exam: examRow,
-                  now,
-                  presentedToken: presentedLease,
-                });
-              }
-              await leaseState.guard.assertHolder(attemptId);
-            };
+            // D8: the write-authorization witness is lazy so replay
+            // recognition and every protocol rejection are decided before any
+            // holder query. The frozen exam policy arrives from the
+            // own-attempt authorization chain (no second exams read); with the
+            // policy off the witness issues no statement at all.
+            const executionPolicy = getAttemptExecutionPolicy(request);
+            const gate = createAttemptExecutionGate({
+              db: tx,
+              actor,
+              attempt: preAttempt,
+              examPolicy: {
+                controlFlags: executionPolicy.controlFlags,
+                closeAt: executionPolicy.closeAt,
+              },
+              entry: "save",
+              presentedToken: presentedLease,
+              now,
+            });
+            const assertWriteAuthorized = gate.createWriteWitness(attemptId);
             const { attempt: currentAttempt, mutationContext } =
               await prepareReconciledAttemptMutation(
                 exams,
@@ -1379,14 +1314,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
                 attempts,
                 createGradingWorksetRepoAdapter(
                   createAttemptGradingEntryRepo(tx),
-                  ctx,
+                  actor,
                 ),
                 cap,
                 now,
                 saveResolution,
                 { assertWriteAuthorized },
               );
-            if (currentAttempt.candidateId !== candidateProfile.id) {
+            if (currentAttempt.candidateId !== actor.candidateId) {
               // i18n-copy-allow: developer-diagnostic — thrown message never reaches the client; the error handler serializes the code only
               throw new NotFoundError("尝试不存在");
             }
@@ -1420,7 +1355,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             );
             return {
               saved: saveResult,
-              leaseToken: leaseState.guard?.takeToken() ?? null,
+              leaseToken: gate.takeToken(),
             };
           },
           {
@@ -1431,7 +1366,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             correlation: {
               requestId: request.id,
               attemptId,
-              organizationId: ctx.organizationId,
+              organizationId: actor.organizationId,
               operation: "attempt.answer.save",
             },
           },
@@ -1445,9 +1380,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
           // this attempt (the client must not auto-retry).
           request.log.warn(
             {
-              organizationId: ctx.organizationId,
-              actorId: ctx.actorId,
-              actorRole: ctx.role,
+              organizationId: actor.organizationId,
+              actorId: actor.auditActorId,
+              actorRole: "Candidate",
               attemptId,
               questionId,
               clientSeq: body.clientSeq,
@@ -1468,13 +1403,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw err;
       }
 
-      if (leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, leaseToken);
 
       if (saved.accepted) {
         return SaveAnswerAcceptedSchema.parse({
@@ -1498,9 +1427,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         {
           // Tenant/actor scoping per docs/contracts/observability.md: this is
           // a business log line, so it must be searchable by organization.
-          organizationId: ctx.organizationId,
-          actorId: ctx.actorId,
-          actorRole: ctx.role,
+          organizationId: actor.organizationId,
+          actorId: actor.auditActorId,
+          actorRole: "Candidate",
           attemptId,
           questionId,
           clientSeq: body.clientSeq,
@@ -1533,7 +1462,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/attempts/:attemptId/submit",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptSubmit, "attemptId"),
       ],
       schema: {
@@ -1552,27 +1481,30 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const { attemptId } = parsed.data;
-
-      const candidateProfile = await getCandidateProfile(fastify, ctx);
-      if (!candidateProfile) {
-        throw new NotFoundError("Candidate profile not found");
-      }
 
       const now = fastify.now();
       const presentedLease = readPresentedAttemptLease(request);
+      const executionPolicy = getAttemptExecutionPolicy(request);
       const { attempt, leaseToken } = await submitAndGradeAttempt(
         fastify.db,
-        ctx,
+        actor,
         attemptId,
-        candidateProfile.id,
+        actor.candidateId,
         now,
         { request },
-        { presentedToken: presentedLease },
+        {
+          presentedToken: presentedLease,
+          actor,
+          examPolicy: {
+            controlFlags: executionPolicy.controlFlags,
+            closeAt: executionPolicy.closeAt,
+          },
+        },
       );
       const exam = (await createExamRepo(fastify.db).findById(
-        ctx,
+        actor,
         attempt.examId,
       )) as Exam | null;
       if (!exam) {
@@ -1580,13 +1512,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       }
 
       reply.header("Cache-Control", "no-store");
-      if (leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, leaseToken);
       return LoadAttemptResponseSchema.parse(
         toCandidateAttemptResponse(attempt, now, exam),
       );
@@ -1601,7 +1527,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/attempts/:attemptId/heartbeat",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptHeartbeatSend, "attemptId"),
       ],
       schema: {
@@ -1619,7 +1545,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const { attemptId } = parsed.data;
       // ADR-006: one operation now for the heartbeat — used for both the
       // lastActivityAt stamp and the returned serverNow so they cannot drift.
@@ -1629,22 +1555,37 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // Ownership gate FIRST (authenticate → capability/ownership → holder).
       // The actual write below is a single conditional UPDATE.
-      const owned = await getOwnedAttempt(fastify, ctx, attemptId);
-      const exam = (await createExamRepo(fastify.db).findById(
-        ctx,
-        owned.examId,
-      )) as Exam | null;
-      if (!exam) throw new NotFoundError("Exam not found");
+      const owned = await getOwnedAttempt(fastify, actor, attemptId);
+      const executionPolicy = getAttemptExecutionPolicy(request);
 
       const heartbeatError = () =>
         new InvalidStateTransitionError(
           "Cannot heartbeat attempt: status changed or attempt not found",
         );
 
-      // Policy off: the existing status-qualified write, unchanged.
-      if (!requiresSingleDeviceAnswering(exam.controlFlags)) {
+      if (isTerminalAttemptStatus(owned.status)) {
+        throw heartbeatError();
+      }
+
+      const examPolicy = {
+        controlFlags: executionPolicy.controlFlags,
+        closeAt: executionPolicy.closeAt,
+      };
+      const gate = createAttemptExecutionGate({
+        db: fastify.db,
+        actor,
+        attempt: owned,
+        examPolicy,
+        entry: "heartbeat",
+        presentedToken: presentedLease,
+        now,
+      });
+
+      // Policy off (or terminal): the status-qualified write, unchanged and
+      // with ZERO lease statements.
+      if (!gate.active) {
         const updated = await attemptRepo.refreshLastActivityIfInProgress(
-          ctx,
+          actor,
           attemptId,
           now,
         );
@@ -1652,72 +1593,41 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         return { ok: true as const, serverNow: now.toISOString() };
       }
 
-      if (isTerminalAttemptStatus(owned.status)) {
-        throw heartbeatError();
-      }
-
-      // Presented token: ONE conditional UPDATE carrying the active lease's
-      // token digest + the attempt's current generation in the same WHERE as
-      // org/id/status. No pre-read decides this path.
-      if (presentedLease !== null) {
-        const updated =
-          await attemptRepo.refreshLastActivityIfInProgressAndHolder(
-            ctx,
-            attemptId,
-            now,
-            hashToken(presentedLease),
-          );
-        if (updated) {
-          return { ok: true as const, serverNow: now.toISOString() };
-        }
-      }
-
-      // Zero rows (or no token): classify the already-passed ownership premise
-      // before any recovery write. A terminal status is not a lease issue.
-      const current = await attemptRepo.findById(ctx, attemptId);
-      if (!current || isTerminalAttemptStatus(current.status)) {
-        throw heartbeatError();
-      }
-
-      // Recovery path ONLY: the Attempt row lock serializes the gossip-free
-      // first-request mint / generation-0 same-session bootstrap. The update
-      // still carries the generation in its WHERE (no read-then-write
-      // heartbeat decision).
+      // Policy on: the Attempt row lock serializes the first-request mint /
+      // generation-0 bootstrap. The gate's AttemptLeaseGuard is the ONLY
+      // holder decision; the conditional UPDATE merely carries the generation
+      // it proved, so a concurrent takeover makes the old decision unable to
+      // write (no SQL EXISTS copy lives in attemptRepo).
       const recovered = await executeInTransaction(
         fastify.db,
         async (tx) => {
           const txAttempts = createAttemptRepo(tx);
-          const locked = await txAttempts.findByIdForUpdate(ctx, attemptId);
+          const locked = await txAttempts.findByIdForUpdate(actor, attemptId);
           if (!locked) throw new NotFoundError("Attempt not found");
           if (isTerminalAttemptStatus(locked.status)) throw heartbeatError();
-          const txExam = (await createExamRepo(tx).findById(
-            ctx,
-            locked.examId,
-          )) as Exam | null;
-          if (!txExam) throw new NotFoundError("Exam not found");
-          const generation = await createAttemptLeaseRepo(tx).readGeneration(
-            ctx,
-            attemptId,
-          );
-          if (generation === null) throw new NotFoundError("Attempt not found");
-          const lease = createAttemptLeaseGuard({
+          const txGate = createAttemptExecutionGate({
             db: tx,
-            ctx,
-            exam: txExam,
-            now,
+            actor,
+            attempt: locked,
+            examPolicy,
+            entry: "heartbeat",
             presentedToken: presentedLease,
+            now,
           });
-          await lease.assertHolder(attemptId);
+          const holder = await txGate.assertHolder(attemptId);
+          if (!holder) {
+            throw new LeaseRevokedError();
+          }
           const updated =
             await txAttempts.refreshLastActivityIfInProgressAtGeneration(
-              ctx,
+              actor,
               attemptId,
               now,
-              generation,
+              holder.generation,
             );
           return {
             updated,
-            leaseToken: lease.takeToken(),
+            leaseToken: txGate.takeToken(),
             status: locked.status,
           };
         },
@@ -1732,13 +1642,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         }
         throw new LeaseRevokedError();
       }
-      if (recovered.leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          recovered.leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, recovered.leaseToken);
       return { ok: true as const, serverNow: now.toISOString() };
     },
   );
@@ -1763,7 +1667,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     "/attempts/:attemptId/restore",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptRestore, "attemptId"),
       ],
       schema: {
@@ -1782,9 +1686,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const { attemptId } = parsed.data;
-      await getOwnedAttempt(fastify, ctx, attemptId);
+      await getOwnedAttempt(fastify, actor, attemptId);
 
       // ADR-006: one operation now, captured once at the route entry and
       // threaded through the entire restore transaction.
@@ -1798,11 +1702,11 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             attemptRepo: createAttemptRepo(tx),
             enrollmentRepo: createEnrollmentRepo(tx),
           },
-          ctx,
+          actor,
         );
         const gradingWorksetRepo = createGradingWorksetRepoAdapter(
           createAttemptGradingEntryRepo(tx),
-          ctx,
+          actor,
         );
 
         // Mint the EA capability via the canonical seam.
@@ -1820,30 +1724,30 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         if (!lockedAttempt) throw new NotFoundError("Attempt not found");
         const txExam = await exams.findById(lockedAttempt.examId);
         if (!txExam) throw new NotFoundError("Exam not found");
-        const lease = createAttemptLeaseGuard({
+        const gate = createAttemptExecutionGate({
           db: tx,
-          ctx,
-          exam: txExam,
-          now,
+          actor,
+          attempt: lockedAttempt,
+          examPolicy: txExam,
+          entry: "restore",
           presentedToken: presentedLease,
+          now,
         });
-        const holder = isTerminalAttemptStatus(lockedAttempt.status)
-          ? null
-          : await lease.assertHolder(attemptId);
+        const holder = await gate.assertHolder(attemptId);
 
         // Build interruption repos (R12: restore uses EA seam, these are
         // the additional repos needed by restoreInterruptedAttempt).
         const episodeRepo = createInterruptionEpisodeRepoAdapter(
           createAttemptInterruptionRepo(tx),
-          ctx,
+          actor,
         );
         const eventRepo = createInterruptionEventRepoAdapter(
           createAttemptInterruptionEventRepo(tx),
-          ctx,
+          actor,
         );
         const adjustmentRepo = createTimeAdjustmentRepoAdapter(
           createAttemptTimeAdjustmentRepo(tx),
-          ctx,
+          actor,
         );
 
         // Composed restore: handles policy evaluation, deadline
@@ -1868,7 +1772,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               : {}),
           },
         );
-        return { restoreResult, leaseToken: lease.takeToken() };
+        return { restoreResult, leaseToken: gate.takeToken() };
       });
       const restoreResult = restored.restoreResult;
 
@@ -1878,20 +1782,14 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // (`restored`, `already_in_progress`, `terminal`) are legitimate 200
       // results — the schema accepts them all.
       const exam = (await createExamRepo(fastify.db).findById(
-        ctx,
+        actor,
         restoreResult.attempt.examId,
       )) as Exam | null;
       if (!exam) {
         throw new NotFoundError("Exam not found");
       }
       reply.header("Cache-Control", "no-store");
-      if (restored.leaseToken !== null) {
-        reply.setCookie(
-          ATTEMPT_LEASE_COOKIE,
-          restored.leaseToken,
-          attemptLeaseCookieOptions(),
-        );
-      }
+      applyAttemptLeaseCookie(reply, restored.leaseToken);
       return RestoreAttemptResponseSchema.parse({
         lifecycle: restoreResult.lifecycle,
         compensation: {

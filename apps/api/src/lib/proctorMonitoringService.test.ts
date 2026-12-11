@@ -350,7 +350,6 @@ describe("projectSafeMetadata (per-event allowlist, default-deny)", () => {
 // before the own-key projection.
 describe("buildProctorAttemptEventTimeline (synthetic poison row)", () => {
   const ctx: RequestContext = {
-    kind: "user" as const,
     actorId: "proctor-1",
     organizationId: "org-1",
     role: "Proctor",

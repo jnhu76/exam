@@ -131,7 +131,7 @@ const examProfileRoutes: FastifyPluginAsync = async (fastify) => {
     "/exam-profiles",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamView),
       ],
       schema: {
@@ -155,7 +155,7 @@ const examProfileRoutes: FastifyPluginAsync = async (fastify) => {
     "/exam-profiles",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamCreate),
       ],
       schema: {
@@ -253,7 +253,7 @@ const examProfileRoutes: FastifyPluginAsync = async (fastify) => {
     "/exam-profiles/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamView),
       ],
       schema: {
@@ -287,7 +287,7 @@ const examProfileRoutes: FastifyPluginAsync = async (fastify) => {
     "/exam-profiles/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamUpdate),
       ],
       schema: {
@@ -406,7 +406,7 @@ const examProfileRoutes: FastifyPluginAsync = async (fastify) => {
     "/exam-profiles/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ExamUpdate),
       ],
       schema: {

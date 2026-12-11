@@ -474,7 +474,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/exams/:examId/incidents",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentCreate,
           "exam",
@@ -586,7 +586,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/exams/:examId/incidents",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentView,
           "exam",
@@ -624,7 +624,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentView,
           "incident",
@@ -659,7 +659,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/investigate",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentInvestigate,
           "incident",
@@ -733,7 +733,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/notes",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentInvestigate,
           "incident",
@@ -797,7 +797,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/severity",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentInvestigate,
           "incident",
@@ -873,7 +873,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/resolve",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentResolve,
           "incident",
@@ -946,7 +946,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/dismiss",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentResolve,
           "incident",
@@ -1019,7 +1019,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/actions",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentInvestigate,
           "incident",
@@ -1131,7 +1131,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/attempts",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentInvestigate,
           "incident",
@@ -1216,7 +1216,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/interruptions",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentInvestigate,
           "incident",
@@ -1313,7 +1313,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/recovery/incidents",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.IncidentRecoveryView),
       ],
       schema: {
@@ -1411,7 +1411,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/proctor/incidents",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.IncidentView),
       ],
       schema: {
@@ -1487,7 +1487,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/incidents/:incidentId/detail",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.IncidentView,
           "incident",
@@ -1582,7 +1582,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/recovery/incidents/:incidentId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.IncidentRecoveryView),
       ],
       schema: {
@@ -1717,7 +1717,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/recovery/attempts/:attemptId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.IncidentRecoveryView),
       ],
       schema: {
@@ -1870,7 +1870,7 @@ export async function registerAdminIncidentRoutes(fastify: FastifyInstance) {
     "/admin/recovery/exams/:examId",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.IncidentRecoveryView),
       ],
       schema: {

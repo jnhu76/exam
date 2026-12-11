@@ -15,7 +15,6 @@ import authRoutes from "./auth.js";
 
 function adminContext(ctx: TestContext) {
   return {
-    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     targetOrganizationId: ctx.org.id,

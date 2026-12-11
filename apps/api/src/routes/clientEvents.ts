@@ -10,7 +10,6 @@ import {
 } from "@exam/contracts";
 import { createClientEventRepo } from "@exam/db/repository/clientEventRepo";
 import { normalizeClientEventReferences } from "../lib/clientEventReferenceNormalizer.js";
-import { PermissionDeniedError } from "@exam/domain";
 import { getRequestContext } from "./helpers.js";
 
 /** OpenAPI security scheme requiring cookie-based authentication. */
@@ -59,15 +58,16 @@ const clientEventRoutes: FastifyPluginAsync = async (fastify) => {
    * POST /client-events
    *
    * Body: {@link ClientEventBatchSchema}. Response: `{ accepted: number }`.
-   * Returns 401 if unauthenticated (via the `authenticate` preHandler), 403
-   * for a credential session (ADR-030 Q11-c: the entry is account-only), and
-   * 400 with the standard error envelope if the body fails schema validation
-   * (via the Zod type provider + global error handler).
+   * Returns 401 if unauthenticated (via the account-only preHandler) and 400
+   * with the standard error envelope if the body fails schema validation (via
+   * the Zod type provider + global error handler). ADR-030 Q11-c: the roster
+   * credential session is not authenticated here at all, so it never reaches
+   * this handler.
    */
   fastify.post(
     "/client-events",
     {
-      preHandler: [fastify.authenticate],
+      preHandler: [fastify.authenticateAccount],
       schema: {
         body: ClientEventBatchSchema,
         security: cookieAuth,
@@ -80,15 +80,6 @@ const clientEventRoutes: FastifyPluginAsync = async (fastify) => {
     },
     async (request): Promise<ClientEventBatchResponse> => {
       const ctx = getRequestContext(request);
-      if ("kind" in ctx && ctx.kind === "candidate_session") {
-        // ADR-030 Q11-c (#645): the roster/credential principal has no
-        // account-anchored reference proof, so the account-only advisory
-        // telemetry entry is NOT open to it. One generic 403; the account
-        // candidate path is unchanged.
-        throw new PermissionDeniedError(
-          "client-events is not available to admission-session principals",
-        );
-      }
       // Re-parse defensively so handler logic gets a typed value regardless
       // of the provider's runtime inference; matches the course/exam route
       // convention. The provider already rejected invalid bodies with 400.

@@ -245,7 +245,7 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateView),
       ],
       schema: {
@@ -322,7 +322,7 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateCreate),
       ],
       schema: {
@@ -458,7 +458,7 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateUpdate),
       ],
       schema: {
@@ -612,7 +612,7 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/import",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.CandidateImport),
       ],
       config: {

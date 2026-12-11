@@ -72,7 +72,7 @@ export async function registerAdminAttemptRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/misconduct",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // J4-I1B (ADR-015 §8): flipped from flat to scoped. The grant is
         // REMOVED from the Proctor preset (proctorAccess = admin_only), so
         // only Admin reaches the handler; the attempt resolver still validates
@@ -152,7 +152,7 @@ export async function registerAdminAttemptRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/force-submit",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // J4-I1B (ADR-015 §8): flipped from flat to scoped. The grant is
         // REMOVED from the Proctor preset (proctorAccess = admin_only); the
         // attempt resolver still validates target existence, tenant, and
@@ -241,7 +241,7 @@ export async function registerAdminAttemptRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/time-grants",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // ADR-013 / ADR-010 §3.9: the grant runs in the target-Attempt scope.
         // `requireScopedCapability` is a strict superset of the flat
         // capability gate — it first checks the Admin preset, then resolves
@@ -372,7 +372,7 @@ export async function registerAdminAttemptRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/timeline",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         // J4-I1B (ADR-015 §8): flipped from flat to scoped + Proctor
         // assignment enforcement.
         fastify.requireScopedCapability(
@@ -448,7 +448,7 @@ export async function registerAdminAttemptRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/answer-save-receipt-summary",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.AttemptTimelineView,
           "attempt",
@@ -505,7 +505,7 @@ export async function registerAdminAttemptRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/export",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.AttemptExport),
       ],
       schema: {
@@ -551,7 +551,7 @@ export async function registerAdminAttemptRoutes(fastify: FastifyInstance) {
     "/admin/attempts/:attemptId/export/csv",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.AttemptExport),
       ],
       schema: {

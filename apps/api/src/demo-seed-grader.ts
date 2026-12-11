@@ -24,7 +24,6 @@ export function createDemoSeedGrader(db: Database): DemoSeedGrader {
       now,
     }): Promise<void> {
       const ctx: RequestContext = {
-        kind: "user" as const,
         actorId: "demo-seed",
         organizationId,
         role: "Admin",

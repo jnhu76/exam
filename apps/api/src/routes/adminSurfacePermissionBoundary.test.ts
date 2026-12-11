@@ -66,7 +66,6 @@ async function expectAuditCountStable(
 
 function orgCtx(ctx: Awaited<ReturnType<typeof buildTestApp>>) {
   return {
-    kind: "user" as const,
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     targetOrganizationId: ctx.org.id,

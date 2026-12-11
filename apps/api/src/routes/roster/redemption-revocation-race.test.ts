@@ -280,7 +280,6 @@ beforeAll(async () => {
     { schemaName: iso.schemaName },
   );
   adminCtx = {
-    kind: "user",
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     targetOrganizationId: ctx.org.id,

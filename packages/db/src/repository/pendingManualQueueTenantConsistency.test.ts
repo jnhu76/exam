@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RequestContext } from "@exam/domain";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { schema } from "../schema/pg.js";
 import { getIsolatedTestDb } from "../testDb.js";
@@ -31,7 +31,6 @@ import { createAttemptGradingEntryRepo } from "./attemptGradingEntryRepo.js";
 
 function context(organizationId: string, actorId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId,
     organizationId,
     role: "Admin",
@@ -41,6 +40,33 @@ function context(organizationId: string, actorId: string): RequestContext {
 }
 
 const NOW = new Date("2026-01-01T00:00:00.000Z");
+const LEGACY_ROLLBACK = Symbol("legacy-cross-org-profile-rollback");
+
+/**
+ * Materializes a legacy cross-org candidate-profile anomaly for the
+ * tenant-consistency read guards. Migration 0054 makes the row
+ * unrepresentable in the live schema, so this fixture transaction drops the
+ * constraint, runs `fn` on the SAME transaction, then rolls the DDL and every
+ * row back.
+ */
+async function withLegacyCrossOrgProfile<T>(
+  handle: Database,
+  fn: (tx: Database) => Promise<T>,
+): Promise<T> {
+  let result!: T;
+  try {
+    await handle.transaction(async (tx) => {
+      await tx.execute(
+        sql`ALTER TABLE "candidate_profiles" DROP CONSTRAINT "candidate_profiles_org_user_fk"`,
+      );
+      result = await fn(tx as unknown as Database);
+      throw LEGACY_ROLLBACK;
+    });
+  } catch (err) {
+    if (err !== LEGACY_ROLLBACK) throw err;
+  }
+  return result;
+}
 
 async function insertOrganization(
   db: Database,
@@ -368,8 +394,7 @@ describe("pending manual queue tenant consistency", () => {
     }
   });
 
-  it("count and list agree when the candidate profile's user is foreign-org (FK-legitimate)", async () => {
-    const repo = createAttemptGradingEntryRepo(db);
+  it("count and list agree when the candidate profile's user is foreign-org (legacy anomaly)", async () => {
     const foreignOrgId = randomUUID();
     const foreignUserId = randomUUID();
     const brokenProfileId = randomUUID();
@@ -379,55 +404,50 @@ describe("pending manual queue tenant consistency", () => {
       organizationId: foreignOrgId,
       name: "FOREIGN-USER-B-NAME",
     });
-    // FK-legitimate anomaly: in-org profile whose user_id resolves to a
-    // foreign-org user; the attempt and entry are in-org.
-    await insertProfile(db, {
-      id: brokenProfileId,
-      organizationId: orgId,
-      userId: foreignUserId,
-    });
-    const anomalousEnrollmentId = await insertEnrollment(db, {
-      organizationId: orgId,
-      examId: examAId,
-      candidateId: brokenProfileId,
-    });
-    const anomalousAttemptId = await insertAttempt(db, {
-      organizationId: orgId,
-      examId: examAId,
-      enrollmentId: anomalousEnrollmentId,
-      candidateId: brokenProfileId,
-    });
-    const controlEntryId = await insertControlEntry("q-control-2");
-    const anomalousEntryId = await insertPendingEntry(db, {
-      organizationId: orgId,
-      attemptId: anomalousAttemptId,
-      questionId: "q-anomaly-2",
-    });
     try {
-      const all = await repo.listPendingManualQueue(ctx, {});
-      const total = await repo.countPendingManualQueue(ctx, {});
+      await withLegacyCrossOrgProfile(db, async (tx) => {
+        // Legacy anomaly: in-org profile whose user_id resolves to a
+        // foreign-org user; the attempt and entry are in-org.
+        await insertProfile(tx, {
+          id: brokenProfileId,
+          organizationId: orgId,
+          userId: foreignUserId,
+        });
+        const anomalousEnrollmentId = await insertEnrollment(tx, {
+          organizationId: orgId,
+          examId: examAId,
+          candidateId: brokenProfileId,
+        });
+        const anomalousAttemptId = await insertAttempt(tx, {
+          organizationId: orgId,
+          examId: examAId,
+          enrollmentId: anomalousEnrollmentId,
+          candidateId: brokenProfileId,
+        });
+        await insertPendingEntry(tx, {
+          organizationId: orgId,
+          attemptId: healthyAttemptId,
+          questionId: "q-control-2",
+        });
+        await insertPendingEntry(tx, {
+          organizationId: orgId,
+          attemptId: anomalousAttemptId,
+          questionId: "q-anomaly-2",
+        });
 
-      expect(all.find((r) => r.attempt.id === healthyAttemptId)).toBeDefined();
-      expect(
-        all.find((r) => r.attempt.id === anomalousAttemptId),
-      ).toBeUndefined();
-      expect(total).toBe(all.length);
+        const repo = createAttemptGradingEntryRepo(tx);
+        const all = await repo.listPendingManualQueue(ctx, {});
+        const total = await repo.countPendingManualQueue(ctx, {});
+
+        expect(
+          all.find((r) => r.attempt.id === healthyAttemptId),
+        ).toBeDefined();
+        expect(
+          all.find((r) => r.attempt.id === anomalousAttemptId),
+        ).toBeUndefined();
+        expect(total).toBe(all.length);
+      });
     } finally {
-      await db
-        .delete(schema.attemptGradingEntries)
-        .where(eq(schema.attemptGradingEntries.id, anomalousEntryId));
-      await db
-        .delete(schema.attemptGradingEntries)
-        .where(eq(schema.attemptGradingEntries.id, controlEntryId));
-      await db
-        .delete(schema.examAttempts)
-        .where(eq(schema.examAttempts.id, anomalousAttemptId));
-      await db
-        .delete(schema.examEnrollments)
-        .where(eq(schema.examEnrollments.id, anomalousEnrollmentId));
-      await db
-        .delete(schema.candidateProfiles)
-        .where(eq(schema.candidateProfiles.id, brokenProfileId));
       await db.delete(schema.users).where(eq(schema.users.id, foreignUserId));
       await db
         .delete(schema.organizations)

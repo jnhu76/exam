@@ -113,7 +113,6 @@ describe("proctor timeline pagination (M2 corrective)", () => {
   ): Promise<void> {
     await createClientEventRepo(ctx.db).createMany(
       {
-        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate",
@@ -429,7 +428,6 @@ describe("proctor timeline pagination (M2 corrective)", () => {
     }));
     await createClientEventRepo(ctx.db).createMany(
       {
-        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate",
@@ -632,7 +630,6 @@ describe("proctor timeline pagination (M2 corrective)", () => {
     };
     const repo = createClientEventRepo(ctx.db);
     const ctxShape = {
-      kind: "user" as const,
       actorId: ctx.candidate.id,
       organizationId: ctx.org.id,
       role: "Candidate" as const,

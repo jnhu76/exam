@@ -1047,7 +1047,7 @@ describe("registry/runtime conformance", () => {
         "/synthetic-negative-control",
         {
           preHandler: [
-            fastify.authenticate,
+            fastify.authenticateAccount,
             fastify.requireRole(["Admin"]),
             fastify.requireCapability(Permission.ExamView),
           ],

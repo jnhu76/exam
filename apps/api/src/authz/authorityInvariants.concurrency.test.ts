@@ -93,9 +93,7 @@ describe("authority-invariants write-skew prevention — real overlap", () => {
     });
     ctx = {
       organizationId: orgId,
-      actorId: "test",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "test",
     };
 
     const floorCleanup = cleanupAll;

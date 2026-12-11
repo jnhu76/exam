@@ -18,7 +18,7 @@ function capabilitiesFor(role: string): readonly PermissionKey[] {
 
 /** Request-scoped predicate that reads ctx.capabilities. */
 function allows(request: FastifyRequest, perm: PermissionKey): boolean {
-  return (request.ctx?.capabilities ?? []).includes(perm);
+  return (request.candidateActor?.capabilities ?? []).includes(perm);
 }
 
 function makeReq(role: string, hasCtx = true): FastifyRequest {
@@ -26,7 +26,6 @@ function makeReq(role: string, hasCtx = true): FastifyRequest {
     ...(hasCtx
       ? {
           ctx: {
-            kind: "user" as const,
             actorId: "actor-1",
             organizationId: "org-1",
             role,
@@ -34,6 +33,15 @@ function makeReq(role: string, hasCtx = true): FastifyRequest {
             capabilities: capabilitiesFor(role),
             permissions: [],
             sessionId: "s",
+          },
+          candidateActor: {
+            organizationId: "org-1",
+            candidateId: "cand-1",
+            examScope: { kind: "all" as const },
+            eligibilityMode: "enrollment" as const,
+            sessionRef: { kind: "account_session" as const, id: "s" },
+            auditActorId: "actor-1",
+            capabilities: capabilitiesFor(role),
           },
         }
       : {}),

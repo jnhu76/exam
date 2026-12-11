@@ -9,7 +9,7 @@ import {
   LeaseTakeoverRequestResponseSchema,
   LeaseTakeoverStaffRequestSchema,
 } from "@exam/contracts";
-import type { Exam, RequestContext } from "@exam/domain";
+import type { Exam } from "@exam/domain";
 import {
   DEFAULT_TAKEOVER_REQUEST_TTL_SECONDS,
   LeaseConflictError,
@@ -34,6 +34,7 @@ import {
 import { takeoverAttemptLease } from "../orchestrators/leaseTakeoverExecution.js";
 import { receiptRowToWireResponse } from "../orchestrators/attemptCommandReceiptExecution.js";
 import { formatZodError, getRequestContext } from "./helpers.js";
+import { getCandidateActor } from "../types/candidateActor.js";
 import { cookieAuth } from "./attempts.shared.js";
 
 const attemptParamsSchema = AttemptIdParamsSchema;
@@ -58,7 +59,7 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
     "/attempts/:attemptId/lease/takeover-request",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptStart, "attemptId"),
       ],
       schema: {
@@ -78,14 +79,14 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
       }
-      const ctx = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const { attemptId } = parsed.data;
       const now = fastify.now();
       const attemptRepo = createAttemptRepo(fastify.db);
-      const attempt = await attemptRepo.findById(ctx, attemptId);
+      const attempt = await attemptRepo.findById(actor, attemptId);
       if (!attempt) throw new NotFoundError("Attempt not found");
       const exam = (await createExamRepo(fastify.db).findById(
-        ctx,
+        actor,
         attempt.examId,
       )) as Exam | null;
       if (!exam) throw new NotFoundError("Exam not found");
@@ -107,10 +108,10 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
       const expiresAt = new Date(
         now.getTime() + DEFAULT_TAKEOVER_REQUEST_TTL_SECONDS * 1_000,
       );
-      await createAttemptLeaseRepo(fastify.db).createTakeoverRequest(ctx, {
+      await createAttemptLeaseRepo(fastify.db).createTakeoverRequest(actor, {
         id: requestId,
         attemptId,
-        targetSessionId: ctx.sessionId,
+        targetSessionId: actor.sessionRef.id,
         now,
         expiresAt,
       });
@@ -126,7 +127,7 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
     "/attempts/:attemptId/lease/takeover",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.AttemptDeviceTakeover,
           "attempt",
@@ -190,7 +191,7 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
     "/attempts/:attemptId/lease/claim",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateCandidateRuntime,
         fastify.requireOwnAttempt(Permission.AttemptStart, "attemptId"),
       ],
       schema: {
@@ -219,7 +220,7 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
           .code(400)
           .send(formatZodError(request.id, parsedBody.error));
       }
-      const ctx: RequestContext = getRequestContext(request);
+      const actor = getCandidateActor(request);
       const { attemptId } = parsedParams.data;
       const { requestId } = parsedBody.data;
       const now = fastify.now();
@@ -231,7 +232,7 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
             attemptRepo: createAttemptRepo(tx),
             enrollmentRepo: createEnrollmentRepo(tx),
           },
-          ctx,
+          actor,
         );
         await lockEnrollmentAndAttempt(enrollments, attempts, attemptId);
         const locked = await attempts.findByIdForUpdate(attemptId);
@@ -251,15 +252,15 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
           throw new LeaseConflictError("attempt is already terminal");
         }
         const leaseRepo = createAttemptLeaseRepo(tx);
-        const generation = await leaseRepo.readGeneration(ctx, attemptId);
+        const generation = await leaseRepo.readGeneration(actor, attemptId);
         if (generation === null) throw new NotFoundError("Attempt not found");
 
         // One-time CAS consumption. Session mismatch, consumed/expired
         // handoff, and a stale generation are all the SAME refusal.
-        const handoff = await leaseRepo.consumeHandoff(ctx, {
+        const handoff = await leaseRepo.consumeHandoff(actor, {
           attemptId,
           requestId,
-          targetSessionId: ctx.sessionId,
+          targetSessionId: actor.sessionRef.id,
           generation,
           now,
         });
@@ -277,16 +278,12 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
         // backstop: if an active lease somehow still existed, insertLease
         // fails and this WHOLE transaction rolls back, including the handoff
         // consumption (a consumed handoff without its lease cannot survive).
-        const holderKind =
-          "kind" in ctx && ctx.kind === "candidate_session"
-            ? ("admission_session" as const)
-            : ("account_session" as const);
         const rawToken = generateToken();
-        await leaseRepo.insertLease(ctx, {
+        await leaseRepo.insertLease(actor, {
           attemptId,
           generation: handoff.generation,
-          holderKind,
-          holderSessionId: ctx.sessionId,
+          holderKind: actor.sessionRef.kind,
+          holderSessionId: actor.sessionRef.id,
           tokenDigest: hashToken(rawToken),
           now,
           expiresAt: attemptLeaseExpiry(exam, now),

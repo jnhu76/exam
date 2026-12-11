@@ -224,9 +224,7 @@ describe("POST /api/exams/:id/publish — decides on the exam truth committed un
     });
     const ctx: TenantContext = {
       organizationId: orgId,
-      actorId: "setup",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "setup",
     };
     const admin = await createUserRepo(dbMain).create(ctx, {
       username: `admin-${randomUUID().slice(0, 8)}`,

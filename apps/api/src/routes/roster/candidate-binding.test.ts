@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
 import type { TestContext } from "../testHelpers.js";
-import { buildTestApp } from "../testHelpers.js";
+import { buildTestApp, createAssignedUserForTest } from "../testHelpers.js";
 import candidateBindingRoutes from "../candidateBinding.js";
 
 /**
@@ -27,12 +27,13 @@ interface Fixture {
 async function seedUser(
   name: string,
   role: "Candidate" | "Admin" = "Candidate",
+  organizationId: string = ctx.org.id,
 ): Promise<string> {
   const id = randomUUID();
   const now = new Date();
   await ctx.db.insert(schema.users).values({
     id,
-    organizationId: ctx.org.id,
+    organizationId,
     username: `s4b-bind-${id.slice(0, 8)}`,
     passwordHash: "x",
     name,
@@ -189,7 +190,14 @@ describe("candidate binding commands (candidate-scoped, Admin-only)", () => {
   it("rebind is a privileged correction: reviewer must differ from the operator; C1 = no re-review gate", async () => {
     const userA = await seedUser("原账号");
     const userC = await seedUser("新账号");
-    const reviewer = await seedUser("复核管理员", "Admin");
+    const reviewer = (
+      await createAssignedUserForTest(
+        ctx.db,
+        ctx.org.id,
+        "Admin",
+        "s4b-rebind-reviewer",
+      )
+    ).user.id;
     const { profileId } = await seedProfile(null);
     await ctx.app.inject({
       method: "POST",
@@ -334,5 +342,196 @@ describe("candidate binding commands (candidate-scoped, Admin-only)", () => {
       cookies: { "auth-token": ctx.candidateToken },
     });
     expect(forbidden.statusCode).toBe(403);
+  });
+
+  it("rebind verifies the reviewer is an active in-org account holding CandidateBindingRebind", async () => {
+    const userA = await seedUser("复核前账号");
+    const userC = await seedUser("复核目标账号");
+    const { profileId } = await seedProfile(null);
+    const bound = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileId, "bind"),
+      payload: { userId: userA, basis: "初始绑定" },
+      ...adminCookies(),
+    });
+    expect(bound.statusCode, bound.body).toBe(200);
+
+    const foreignOrgId = randomUUID();
+    const now = new Date();
+    await ctx.db.insert(schema.organizations).values({
+      id: foreignOrgId,
+      name: "Reviewer Foreign Org",
+      displayName: "Reviewer Foreign Org",
+      slug: `s4b-reviewer-foreign-${foreignOrgId.slice(0, 8)}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const foreignAdmin = (
+      await createAssignedUserForTest(
+        ctx.db,
+        foreignOrgId,
+        "Admin",
+        "s4b-foreign-admin",
+      )
+    ).user;
+    const disabledAdmin = (
+      await createAssignedUserForTest(
+        ctx.db,
+        ctx.org.id,
+        "Admin",
+        "s4b-disabled-admin",
+      )
+    ).user;
+    await ctx.db
+      .update(schema.users)
+      .set({ isActive: false })
+      .where(eq(schema.users.id, disabledAdmin.id));
+    const candidateReviewer = (
+      await createAssignedUserForTest(
+        ctx.db,
+        ctx.org.id,
+        "Candidate",
+        "s4b-candidate-reviewer",
+      )
+    ).user;
+
+    // A reviewer id that does not resolve to an active same-org account with
+    // the rebind capability is the SAME 403 (no cross-org existence oracle).
+    for (const reviewerId of [
+      randomUUID(),
+      foreignAdmin.id,
+      disabledAdmin.id,
+      candidateReviewer.id,
+    ]) {
+      const res = await ctx.app.inject({
+        method: "POST",
+        url: bindingUrl(profileId, "rebind"),
+        payload: { userId: userC, basis: "越权复核", reviewerId },
+        ...adminCookies(),
+      });
+      expect(res.statusCode, res.body).toBe(403);
+      expect(res.json().error.code).toBe("PERMISSION_DENIED");
+      expect(
+        await auditRows("candidate.binding.rebind", profileId),
+      ).toHaveLength(0);
+      const stored = await ctx.db
+        .select()
+        .from(schema.candidateProfiles)
+        .where(eq(schema.candidateProfiles.id, profileId));
+      expect(stored[0]!.userId).toBe(userA);
+    }
+
+    const validReviewer = (
+      await createAssignedUserForTest(
+        ctx.db,
+        ctx.org.id,
+        "Admin",
+        "s4b-valid-reviewer",
+      )
+    ).user;
+    const accepted = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileId, "rebind"),
+      payload: {
+        userId: userC,
+        basis: "合规复核",
+        reviewerId: validReviewer.id,
+      },
+      ...adminCookies(),
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const rows = await auditRows("candidate.binding.rebind", profileId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata).toMatchObject({
+      previousUserId: userA,
+      userId: userC,
+      reviewerId: validReviewer.id,
+    });
+  });
+
+  it("bind/claim/rebind 404 an unknown or foreign-organization target account (never 500)", async () => {
+    const foreignOrgId = randomUUID();
+    const now = new Date();
+    await ctx.db.insert(schema.organizations).values({
+      id: foreignOrgId,
+      name: "Target Foreign Org",
+      displayName: "Target Foreign Org",
+      slug: `s4b-target-foreign-${foreignOrgId.slice(0, 8)}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const foreignUser = await seedUser(
+      "外机构目标账号",
+      "Candidate",
+      foreignOrgId,
+    );
+
+    for (const userId of [randomUUID(), foreignUser]) {
+      const { profileId } = await seedProfile(null);
+      const res = await ctx.app.inject({
+        method: "POST",
+        url: bindingUrl(profileId, "bind"),
+        payload: { userId, basis: "绑定目标校验" },
+        ...adminCookies(),
+      });
+      expect(res.statusCode, res.body).toBe(404);
+      expect(res.json().error.code).toBe("RESOURCE_NOT_FOUND");
+      expect(await auditRows("candidate.binding.bind", profileId)).toHaveLength(
+        0,
+      );
+      const stored = await ctx.db
+        .select()
+        .from(schema.candidateProfiles)
+        .where(eq(schema.candidateProfiles.id, profileId));
+      expect(stored[0]!.userId).toBeNull();
+    }
+
+    const { profileId: claimProfileId } = await seedProfile(null);
+    const claim = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(claimProfileId, "claim"),
+      payload: { userId: randomUUID(), basis: "认领目标校验" },
+      ...adminCookies(),
+    });
+    expect(claim.statusCode, claim.body).toBe(404);
+    expect(claim.json().error.code).toBe("RESOURCE_NOT_FOUND");
+
+    const userA = await seedUser("更正前账号");
+    const reviewer = (
+      await createAssignedUserForTest(
+        ctx.db,
+        ctx.org.id,
+        "Admin",
+        "s4b-rebind-target-reviewer",
+      )
+    ).user.id;
+    const { profileId: rebindProfileId } = await seedProfile(null);
+    const bound = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(rebindProfileId, "bind"),
+      payload: { userId: userA, basis: "初始绑定" },
+      ...adminCookies(),
+    });
+    expect(bound.statusCode, bound.body).toBe(200);
+    const rebind = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(rebindProfileId, "rebind"),
+      payload: {
+        userId: randomUUID(),
+        basis: "更正目标校验",
+        reviewerId: reviewer,
+      },
+      ...adminCookies(),
+    });
+    expect(rebind.statusCode, rebind.body).toBe(404);
+    expect(rebind.json().error.code).toBe("RESOURCE_NOT_FOUND");
+    expect(
+      await auditRows("candidate.binding.rebind", rebindProfileId),
+    ).toHaveLength(0);
+    const stored = await ctx.db
+      .select()
+      .from(schema.candidateProfiles)
+      .where(eq(schema.candidateProfiles.id, rebindProfileId));
+    expect(stored[0]!.userId).toBe(userA);
   });
 });

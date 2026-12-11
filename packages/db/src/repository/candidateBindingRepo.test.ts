@@ -16,7 +16,6 @@ import type { Database } from "../types.js";
 
 function createContext(orgId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId: orgId,
     role: "Admin",
@@ -41,12 +40,15 @@ let ctx: RequestContext;
 let orgId: string;
 let cleanup: (() => Promise<void>) | undefined;
 
-async function seedUser(name: string): Promise<string> {
+async function seedUser(
+  name: string,
+  organizationId: string = orgId,
+): Promise<string> {
   const id = randomUUID();
   const now = new Date();
   await db.insert(schema.users).values({
     id,
-    organizationId: orgId,
+    organizationId,
     username: `s4b-bind-${id.slice(0, 8)}`,
     passwordHash: "x",
     name,
@@ -161,5 +163,33 @@ describe("candidateRepo binding CAS (real PostgreSQL, #645 D2)", () => {
       await repo.rebindUser(ctx, profileId, userA, userC, new Date()),
     ).toBeNull();
     expect((await repo.findById(ctx, profileId))!.userId).toBe(userB);
+  });
+
+  it("the composite (organization_id, user_id) FK rejects a cross-org binding at the database", async () => {
+    const otherOrgId = randomUUID();
+    const now = new Date();
+    await db.insert(schema.organizations).values({
+      id: otherOrgId,
+      name: "Binding Foreign Org",
+      displayName: "Binding Foreign Org",
+      slug: `s4b-bind-foreign-${otherOrgId.slice(0, 8)}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // The users.id single-column FK alone would accept this account; the
+    // composite FK is the DB-level org-bound authority.
+    const foreignUserId = await seedUser("Foreign", otherOrgId);
+
+    await expect(
+      db.insert(schema.candidateProfiles).values({
+        id: randomUUID(),
+        organizationId: orgId,
+        userId: foreignUserId,
+        fields: {},
+        source: "roster",
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ).rejects.toSatisfy((err: unknown) => pgCode(err) === "23503");
   });
 });

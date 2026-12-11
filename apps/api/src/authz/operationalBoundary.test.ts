@@ -99,7 +99,6 @@ describe("Operational RBAC Boundary", () => {
    *  check capabilities; the route layer owns that gate). */
   function repoCtx(target: Pick<TestContext, "admin" | "org">) {
     return {
-      kind: "user" as const,
       actorId: target.admin.id,
       organizationId: target.org.id,
       targetOrganizationId: target.org.id,

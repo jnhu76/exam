@@ -271,6 +271,9 @@ const zhCN = {
       // ADR-030 D8 (#645): answer-lease semantics.
       leaseRevoked: "本次作答已在另一设备继续",
       leaseConflict: "换机操作与当前作答状态冲突",
+      // ADR-030 D3 (2026-12-10 revision): dual-principal and session-ended.
+      admissionSessionEnded: "本次名册会话已结束，请重新入场或联系考务",
+      accountSessionActive: "当前浏览器已登录账号，请先退出账号",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -1234,6 +1237,8 @@ const zhCN = {
       empty: "暂无审计日志",
       emptyDescription: "系统操作将自动记录在此",
       loadFailed: "加载审计日志失败",
+      /** Display fallback for `candidate:<id>` actors (ADR-030 D6). */
+      rosterCandidate: "名册考生",
       ipAddress: "IP: {{address}}",
       clearFilter: "清空筛选",
       startDate: "开始日期",
@@ -1366,6 +1371,7 @@ const zhCN = {
         "admission.roster.revoke": "撤销名册",
         "admission.credential.issue": "发放准考凭证",
         "admission.credential.revoke": "撤销准考凭证",
+        "admission.credential.redeem": "兑换准考凭证",
         "admission.session.revoke": "撤销准入会话",
         "admission.session.reissue": "重建准入会话",
         "candidate.binding.bind": "绑定考生账号",

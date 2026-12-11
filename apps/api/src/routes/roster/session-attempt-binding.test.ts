@@ -314,3 +314,42 @@ describe("B3 — a failed start commits no binding", () => {
     expect(attempts).toHaveLength(0);
   });
 });
+
+describe("B4 — first binding is fail-closed across retakes (ADR-030 D9.2)", () => {
+  it("rolls back a second attempt when the session is already bound to another paper", async () => {
+    const examId = await seedRosterQueueExam();
+    const entryId = await registerEntry(examId, "bd-b4");
+    const token = await issueCredential(examId, entryId);
+    const session = await redeemToSession(token);
+
+    const queue = await queueJoin(examId, session);
+    expect(queue.statusCode, queue.body).toBe(200);
+    const first = await startAttempt(examId, session);
+    expect(first.statusCode, first.body).toBe(201);
+    const firstAttemptId = first.json().id as string;
+
+    const submitted = await ctx.app.inject({
+      method: "POST",
+      url: `/api/attempts/${firstAttemptId}/submit`,
+      cookies: { "admission-session": session },
+    });
+    expect(submitted.statusCode, submitted.body).toBe(200);
+
+    // A retake now returns a DIFFERENT attempt. The onAttemptCreated hook's
+    // first-binding CAS must reject the different attempt and roll back the
+    // whole start transaction: no attempt row, no lease, binding unchanged.
+    const second = await startAttempt(examId, session);
+    expect(second.statusCode, second.body).toBe(409);
+    expect(second.json().error.code).toBe("RESOURCE_CONFLICT");
+
+    const attempts = await ctx.db
+      .select()
+      .from(schema.examAttempts)
+      .where(eq(schema.examAttempts.examId, examId));
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]!.id).toBe(firstAttemptId);
+
+    const bound = await sessionRowOf(examId);
+    expect(bound.boundAttemptId).toBe(firstAttemptId);
+  });
+});

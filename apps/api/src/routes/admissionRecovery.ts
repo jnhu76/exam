@@ -7,11 +7,9 @@ import {
   AdmissionRecoveryRequestSchema,
   ErrorResponseSchema,
 } from "@exam/contracts";
-import type { Exam, RequestContext } from "@exam/domain";
-import {
-  createCandidateSessionRequestContext,
-  normalizeRosterRegistrationKey,
-} from "@exam/domain";
+import type { Exam } from "@exam/domain";
+import { normalizeRosterRegistrationKey } from "@exam/domain";
+import { createCandidateActorId } from "@exam/authz";
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { executeInTransaction } from "@exam/db/types";
 import { createExamRepo } from "@exam/db/repository/examRepo";
@@ -25,10 +23,11 @@ import {
   RECOVERY_DEVICE_COOKIE,
   RECOVERY_REQUEST_TTL_MS,
   admissionSessionCookieOptions,
-  admissionSessionExpiry,
   recoveryDeviceCookieOptions,
 } from "../lib/admissionSession.js";
+import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
+import { accountSessionTokenStatus } from "../plugins/auth.js";
 import { formatZodError } from "./helpers.js";
 
 /**
@@ -91,15 +90,10 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
         examId,
       );
       if (!examRow) return shape;
-      const anchorCtx: RequestContext = {
-        kind: "user",
-        actorId: "",
+      const anchorCtx = {
         organizationId: examRow.organizationId,
-        role: "Candidate",
-        permissions: [],
-        sessionId: "admission-recovery-request",
-        targetOrganizationId: examRow.organizationId,
-      };
+        auditActorId: "anonymous:admission-recovery-request",
+      } as const;
       const exam = examRow as unknown as Exam;
       if (!exam.controlFlags.requireRosterAdmission) return shape;
 
@@ -157,6 +151,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           200: AdmissionRecoveryClaimResponseSchema,
           400: ErrorResponseSchema,
           409: ErrorResponseSchema,
+          503: ErrorResponseSchema,
         },
       },
     },
@@ -166,6 +161,26 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
       );
       if (!parsed.success) {
         return reply.code(400).send(formatZodError(request.id, parsed.error));
+      }
+      // ADR-030 D3 (2026-12-10 revision): dual-principal exclusion applies
+      // to the claim delivery too.
+      const accountToken = request.cookies?.["auth-token"];
+      if (typeof accountToken === "string" && accountToken.length > 0) {
+        const accountStatus = await accountSessionTokenStatus(
+          { db: fastify.db },
+          accountToken,
+          request,
+        );
+        if (accountStatus === "unavailable") {
+          return reply
+            .code(503)
+            .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+        }
+        if (accountStatus === "valid") {
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
+        }
       }
       const rawDeviceToken = request.cookies?.[RECOVERY_DEVICE_COOKIE];
       const reject = () =>
@@ -199,15 +214,10 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           ) {
             return null;
           }
-          const anchorCtx: RequestContext = {
-            kind: "user",
-            actorId: "",
+          const anchorCtx = {
             organizationId: preview.organizationId,
-            role: "Candidate",
-            permissions: [],
-            sessionId: "admission-recovery-claim",
-            targetOrganizationId: preview.organizationId,
-          };
+            auditActorId: "anonymous:admission-recovery-claim",
+          } as const;
           const examRow = await createExamRepo(tx).findById(
             anchorCtx,
             preview.examId,
@@ -264,12 +274,10 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           await recordAtomicHttpAudit(
             tx,
             request,
-            createCandidateSessionRequestContext({
+            {
               organizationId: consumed.organizationId,
-              candidateId: consumed.candidateProfileId,
-              examId: consumed.examId,
-              sessionId: newSession.id,
-            }),
+              auditActorId: createCandidateActorId(consumed.candidateProfileId),
+            },
             {
               action: "admission.session.reissue",
               targetType: "admission_session",

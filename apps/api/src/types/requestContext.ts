@@ -25,13 +25,14 @@
  * system-actor / auth context still initializes it to `[]`.
  */
 import type { RequestContext } from "@exam/domain";
+import type { AdmissionSessionRow } from "@exam/db/repository/admissionSessionRepo";
 import type { PermissionKey, RoleKey } from "@exam/authz";
 
 /**
- * Request context for authenticated HTTP requests. The principal is a
- * discriminated union (ADR-030 D3); runtime authentication only issues the
- * `user` variant today, and the capability fields apply to whichever
- * principal the request carries.
+ * Request context for authenticated ACCOUNT requests (ADR-030 D9.3). Roster
+ * credential sessions never produce this type; their runtime principal is
+ * `CandidateActor`. The capability fields are the account's authoritative
+ * runtime authority.
  */
 export type RuntimeRequestContext = RequestContext & {
   /** Every active assigned role for the actor (compatibility + multi-role). */
@@ -39,3 +40,31 @@ export type RuntimeRequestContext = RequestContext & {
   /** Authoritative capability union — what every capability gate reads. */
   capabilities: readonly PermissionKey[];
 };
+
+/**
+ * Session-lifecycle principal resolution result (`/auth/me` and
+ * `/auth/logout` only, ADR-030 D9.3).
+ *
+ * This deliberately does NOT construct a `CandidateActor`: admins, teachers
+ * and proctors have no candidate profile but still need `/auth/me`. Each
+ * branch carries exactly the facts its endpoint needs — `/auth/me` projects
+ * identity, `/auth/logout` revokes by `authEpoch` / `session.id`.
+ */
+export interface AccountSessionPrincipal {
+  readonly kind: "account";
+  readonly ctx: RuntimeRequestContext;
+  readonly token: string;
+  readonly authEpoch: number;
+}
+
+export interface AdmissionSessionPrincipal {
+  readonly kind: "admission_session";
+  readonly session: AdmissionSessionRow;
+}
+
+export interface SessionPrincipals {
+  readonly account: AccountSessionPrincipal | null;
+  readonly admission: AdmissionSessionPrincipal | null;
+  readonly presentedAccountToken: boolean;
+  readonly presentedAdmissionSession: boolean;
+}

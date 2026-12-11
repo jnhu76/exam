@@ -1,19 +1,16 @@
 import { describe, expect, it } from "vitest";
-import {
-  createCandidateSessionRequestContext,
-  type UserRequestContext,
-} from "@exam/domain";
+import type { AccountRequestContext } from "@exam/domain";
 import { SYSTEM_ACTOR_IDS, createSystemRequestContext } from "@exam/authz";
 import type { TenantContext } from "@exam/db/types";
+import type { CandidateActor } from "./../types/candidateActor.js";
 import { resolveAuditActor } from "./auditWriter.js";
 
 const ORG_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const CANDIDATE_ID = "6f0c1d3e-8a2b-4c5d-9e7f-102132435465";
 
-describe("resolveAuditActor — single audit-actor projection (ADR-030 D4)", () => {
-  it("projects a user principal to actorId", () => {
-    const ctx: UserRequestContext = {
-      kind: "user",
+describe("resolveAuditActor — single audit-actor projection (ADR-030 D4/D9.3)", () => {
+  it("projects an account principal to actorId", () => {
+    const ctx: AccountRequestContext = {
       actorId: "user-1",
       organizationId: ORG_ID,
       role: "Admin",
@@ -31,24 +28,29 @@ describe("resolveAuditActor — single audit-actor projection (ADR-030 D4)", () 
     expect(resolveAuditActor(ctx)).toBe("system:deadline-scanner");
   });
 
-  it("projects a candidate session to candidate:<candidateId>, never the empty actorId", () => {
-    const ctx = createCandidateSessionRequestContext({
+  it("consumes the already-projected candidate auditActorId", () => {
+    const actor: CandidateActor = {
       organizationId: ORG_ID,
       candidateId: CANDIDATE_ID,
-      examId: "exam-1",
-      sessionId: "session-2",
-    });
-    expect(ctx.actorId).toBe("");
-    expect(resolveAuditActor(ctx)).toBe(`candidate:${CANDIDATE_ID}`);
+      examScope: { kind: "single", examId: "exam-1" },
+      eligibilityMode: "session_scoped",
+      sessionRef: { kind: "admission_session", id: "session-2" },
+      auditActorId: `candidate:${CANDIDATE_ID}`,
+      capabilities: [],
+    };
+    expect(resolveAuditActor(actor)).toBe(`candidate:${CANDIDATE_ID}`);
   });
 
-  it("accepts a bare TenantContext (system audit call sites)", () => {
+  it("accepts a bare TenantContext with a projected audit actor", () => {
     const tenant: TenantContext = {
-      actorId: "system:heartbeat",
       organizationId: ORG_ID,
-      role: "System",
-      permissions: [],
+      auditActorId: "system:heartbeat",
     };
     expect(resolveAuditActor(tenant)).toBe("system:heartbeat");
+  });
+
+  it("refuses to produce an empty audit actor", () => {
+    const tenant: TenantContext = { organizationId: ORG_ID };
+    expect(() => resolveAuditActor(tenant)).toThrow(/audit actor/);
   });
 });

@@ -12,11 +12,7 @@ import type {
   TransactionDatabase,
 } from "@exam/db/types";
 import { createAuditLogWriter } from "@exam/db/repository/auditLogRepo";
-import {
-  assertAuditAction,
-  createCandidateActorId,
-  type AuditActionKey,
-} from "@exam/authz";
+import { assertAuditAction, type AuditActionKey } from "@exam/authz";
 import {
   AUDIT_IP_ADDRESS_MAX_LENGTH,
   AUDIT_METADATA_MAX_BYTES,
@@ -77,27 +73,33 @@ function validatedTarget<Action extends AuditActionKey>(
 }
 
 /**
- * Single audit-actor projection (ADR-030 D4).
+ * Single audit-actor projection (ADR-030 D4/D9.3).
  *
  * Every audit row and audit-related log line must derive its actor id here,
- * never by reading `ctx.actorId` directly:
- *   - `user`             → the account id (including synthetic system ids);
- *   - `candidate_session` → `candidate:<candidateId>`; `ctx.actorId` is
- *                           deliberately empty and must not leak into audit.
+ * never by reading a raw principal field directly:
+ *   - `TenantContext` (including the API-layer `CandidateActor`) carries the
+ *     ALREADY-PROJECTED `auditActorId` — `users.id` for accounts/system
+ *     actions, `candidate:<candidateId>` for roster credential actions;
+ *   - `AccountRequestContext` carries the non-empty `actorId`.
  *
- * `TenantContext` is accepted for system audit call sites that carry no
- * principal discriminant; it can only describe an account/system actor.
+ * There is no `candidate_session` discriminant to branch on: the projection
+ * happens once at the authentication boundary.
  */
 export function resolveAuditActor(ctx: RequestContext | TenantContext): string {
-  if ("kind" in ctx && ctx.kind === "candidate_session") {
-    return createCandidateActorId(ctx.candidateId);
+  const projected =
+    ("auditActorId" in ctx ? ctx.auditActorId : undefined) ??
+    ("actorId" in ctx ? ctx.actorId : undefined);
+  if (!projected) {
+    throw new Error(
+      "Tenant context carries neither auditActorId nor actorId — refusing to write an empty audit actor",
+    );
   }
-  return ctx.actorId;
+  return projected;
 }
 
 function requestEvent<Action extends AuditActionKey>(
   request: FastifyRequest,
-  ctx: RequestContext,
+  ctx: RequestContext | TenantContext,
   target: AuditTarget<Action>,
 ) {
   const checked = validatedTarget(target);
@@ -171,7 +173,7 @@ function systemEvent<Action extends AuditActionKey>(
 export async function recordAtomicHttpAudit(
   tx: TransactionDatabase,
   request: FastifyRequest,
-  ctx: RequestContext,
+  ctx: RequestContext | TenantContext,
   target: AuditTarget<ActiveAuditActionForDurability<"atomic">>,
 ): Promise<void> {
   assertAuditDurability(target.action, "atomic");
@@ -196,7 +198,7 @@ export async function recordAtomicSystemAudit(
 export async function recordSensitiveReadAudit(
   db: Database,
   request: FastifyRequest,
-  ctx: RequestContext,
+  ctx: RequestContext | TenantContext,
   target: AuditTarget<
     ActiveAuditActionForDurability<"synchronous_sensitive_read">
   >,
@@ -210,7 +212,7 @@ export async function recordSensitiveReadAudit(
 
 function logBestEffortFailure(
   logger: FastifyBaseLogger,
-  ctx: RequestContext,
+  ctx: RequestContext | TenantContext,
   target: AuditTarget<ActiveAuditActionForDurability<"best_effort">>,
   error: unknown,
 ): void {
@@ -229,7 +231,7 @@ function logBestEffortFailure(
 export function recordBestEffortAudit(
   fastify: FastifyInstance,
   request: FastifyRequest,
-  ctx: RequestContext,
+  ctx: RequestContext | TenantContext,
   target: AuditTarget<ActiveAuditActionForDurability<"best_effort">>,
 ): void {
   const snapshot = {

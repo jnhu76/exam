@@ -1,7 +1,11 @@
 import type { Database } from "../types.js";
 import type { TenantContext } from "../types.js";
-import type { RequestContext } from "@exam/domain";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import {
+  ConflictError,
+  NotFoundError,
+  type RequestContext,
+} from "@exam/domain";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { admissionSessions } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -138,6 +142,28 @@ export function createAdmissionSessionRepo(db: Database) {
     },
 
     /**
+     * Exam-scoped read model for the admission console (ADR-030 D6). The
+     * returned rows include `tokenDigest`; the ROUTE maps them to a wire DTO
+     * that never exposes it.
+     */
+    async listByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+    ): Promise<AdmissionSessionRow[]> {
+      const rows = await db
+        .select()
+        .from(admissionSessions)
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.examId, examId),
+          ),
+        )
+        .orderBy(asc(admissionSessions.createdAt), asc(admissionSessions.id));
+      return rows.map(toRow);
+    },
+
+    /**
      * Latest session for one candidate/exam, ACTIVE OR REVOKED (ordered by
      * creation). The reissue flow uses it as the recovery request's
      * `previous_session_id`: a lost/cleared device or an explicit C2 revoke
@@ -214,13 +240,16 @@ export function createAdmissionSessionRepo(db: Database) {
     },
 
     /**
-     * First-binding CAS (ADR-030 D3/D8, #645): binds the session to the
+     * First-binding CAS (ADR-030 D3/D9.2, #645): binds the session to the
      * attempt a successful start actually returned, in the SAME transaction
-     * as the attempt create and the lease mint. The `bound_attempt_id IS
-     * NULL` predicate makes this write-once — an already-bound session is
-     * never silently re-bound (a legal retake returns a different paper;
-     * that branch is recorded as an open contract question, not a hidden
-     * overwrite). Zero updated rows simply means the binding already holds.
+     * as the attempt create and the lease mint.
+     *
+     * Fail-closed semantics: a zero-row update means the session is already
+     * bound. The re-read accepts ONLY the same attempt (idempotent replay,
+     * e.g. resume); binding to another attempt — including a legal retake
+     * that returned a different paper — throws so the caller's transaction
+     * rolls back. A concurrent first binding is resolved the same way: the
+     * loser re-reads and either converges on the same attempt or conflicts.
      */
     async bindAttemptIfAbsent(
       ctx: TenantContext | RequestContext,
@@ -228,7 +257,7 @@ export function createAdmissionSessionRepo(db: Database) {
       attemptId: string,
       now: Date,
     ): Promise<void> {
-      await db
+      const updated = await db
         .update(admissionSessions)
         .set({ boundAttemptId: attemptId, updatedAt: now })
         .where(
@@ -237,7 +266,28 @@ export function createAdmissionSessionRepo(db: Database) {
             eq(admissionSessions.id, sessionId),
             isNull(admissionSessions.boundAttemptId),
           ),
-        );
+        )
+        .returning({ boundAttemptId: admissionSessions.boundAttemptId });
+      if (updated.length > 0) return;
+
+      const rows = await db
+        .select({ boundAttemptId: admissionSessions.boundAttemptId })
+        .from(admissionSessions)
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.id, sessionId),
+          ),
+        )
+        .limit(1);
+      const current = rows[0];
+      if (!current) {
+        throw new NotFoundError("Admission session not found");
+      }
+      if (current.boundAttemptId === attemptId) return;
+      throw new ConflictError(
+        "Admission session is already bound to another attempt",
+      );
     },
   };
 }

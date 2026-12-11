@@ -1,7 +1,7 @@
 import type { Database } from "../types.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import { admissionCredentials } from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -53,10 +53,10 @@ function toRow(row: CredentialSelect): AdmissionCredentialRow {
  * the same credential converge on exactly one winner at the DB.
  *
  * Issue idempotency is owned by the `(organization_id, operation_id)` unique
- * index: a retried command identity re-reads the existing credential
- * (`newlyIssued: false`) instead of minting a second token. The caller is
- * responsible for never re-revealing the plaintext of an existing
- * credential.
+ * index and resolves in ONE statement: a retried command identity returns the
+ * existing credential (`newlyIssued: false`) from the same upsert's RETURNING
+ * row instead of minting a second token. The caller is responsible for never
+ * re-revealing the plaintext of an existing credential.
  */
 export function createAdmissionCredentialRepo(db: Database) {
   const orgId = (ctx: TenantContext | RequestContext) =>
@@ -80,10 +80,19 @@ export function createAdmissionCredentialRepo(db: Database) {
         operationId: string;
       },
     ): Promise<{ row: AdmissionCredentialRow; newlyIssued: boolean }> {
-      const inserted = await db
+      // ONE statement owns idempotency: the pre-generated id distinguishes
+      // THIS insert from the concurrent winner in the same RETURNING row.
+      // A concurrent same-operation INSERT that commits after this
+      // transaction's snapshot still raises 40001 (verified for BOTH
+      // `DO NOTHING` and `DO UPDATE`); `executeInTransaction` retries it, and
+      // the retried statement returns the winner row. This removes the old
+      // follow-up SELECT, whose REPEATABLE READ snapshot could miss the
+      // winner and surface a non-retryable internal error.
+      const id = crypto.randomUUID();
+      const rows = await db
         .insert(admissionCredentials)
         .values({
-          id: crypto.randomUUID(),
+          id,
           organizationId: orgId(ctx),
           examId: input.examId,
           rosterEntryId: input.rosterEntryId,
@@ -95,34 +104,16 @@ export function createAdmissionCredentialRepo(db: Database) {
           createdAt: input.issuedAt,
           updatedAt: input.issuedAt,
         })
-        .onConflictDoNothing({
+        .onConflictDoUpdate({
           target: [
             admissionCredentials.organizationId,
             admissionCredentials.operationId,
           ],
+          set: { updatedAt: sql`${admissionCredentials.updatedAt}` },
         })
         .returning();
-      if (inserted[0]) {
-        return { row: toRow(inserted[0]), newlyIssued: true };
-      }
-      // Same (org, operationId) already committed: return the existing
-      // credential WITHOUT re-revealing anything (digest only).
-      const existing = await db
-        .select()
-        .from(admissionCredentials)
-        .where(
-          and(
-            eq(admissionCredentials.organizationId, orgId(ctx)),
-            eq(admissionCredentials.operationId, input.operationId),
-          ),
-        )
-        .limit(1);
-      if (!existing[0]) {
-        throw new Error(
-          "admission_credentials: issue conflict did not resolve to an existing row",
-        );
-      }
-      return { row: toRow(existing[0]), newlyIssued: false };
+      const row = rows[0]!;
+      return { row: toRow(row), newlyIssued: row.id === id };
     },
 
     /**
@@ -133,6 +124,32 @@ export function createAdmissionCredentialRepo(db: Database) {
      * judges revoked/consumed/expired uniformly for the same-shape
      * rejection.
      */
+    /**
+     * Exam-scoped read model for the admission console (ADR-030 D6). The
+     * returned rows include `tokenDigest`; the ROUTE maps them to a wire DTO
+     * that never exposes it. Ordered oldest-first so credential history reads
+     * chronologically.
+     */
+    async listByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+    ): Promise<AdmissionCredentialRow[]> {
+      const rows = await db
+        .select()
+        .from(admissionCredentials)
+        .where(
+          and(
+            eq(admissionCredentials.organizationId, orgId(ctx)),
+            eq(admissionCredentials.examId, examId),
+          ),
+        )
+        .orderBy(
+          asc(admissionCredentials.issuedAt),
+          asc(admissionCredentials.id),
+        );
+      return rows.map(toRow);
+    },
+
     async findByTokenDigest(
       tokenDigest: string,
     ): Promise<AdmissionCredentialRow | null> {

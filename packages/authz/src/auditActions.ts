@@ -184,6 +184,12 @@ export const AuditAction = {
   // redemption only (C2 dichotomy).
   AdmissionCredentialIssue: "admission.credential.issue",
   AdmissionCredentialRevoke: "admission.credential.revoke",
+  // Redemption is the authority event that converts a one-time credential
+  // into an admission session: the credential is consumed, the roster
+  // profile materialized and the session minted in ONE transaction whose
+  // audit row names the resulting session. The actor is the roster candidate
+  // (`candidate:<candidateProfileId>`), never the anonymous HTTP caller.
+  AdmissionCredentialRedeem: "admission.credential.redeem",
   // Admission-session lifecycle: revoke is the explicit C2 "revoke current
   // answering authorization" command (not a submission). REISSUE records
   // the staff approval of a recovery request, emitted in the same

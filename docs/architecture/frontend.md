@@ -185,27 +185,26 @@ chain exists to prevent.
   `Authorization: Bearer` header, no client-side token storage.
 - **Unauthenticated landing.** `unauthenticatedLanding()`
   (`sessionPrincipal.ts`) is the one authority for where a tab without a
-  session goes: an account returns to `/login`; a credential session
-  (ADR-030 D3 — account-less, it cannot sign in again) lands on
-  `/admission/ended`, as does its own logout. Two readers route through it —
-  the api client's 401 interceptor and `ExamLayout`'s no-user guard — and
-  they must agree: logout is two navigations racing for one tab
+  session goes. The server selects the 401 code by the cookie the request
+  PRESENTED (zero-oracle split): no `auth-token` plus an `admission-session`
+  cookie whose session is ended/unknown → `401 ADMISSION_SESSION_ENDED`;
+  every other unauthenticated request → `401 AUTH_REQUIRED`. The helper
+  resolves an explicit or last-recorded `ADMISSION_SESSION_ENDED` code to
+  `/admission/ended` — a credential session (ADR-030 D3) is account-less and
+  can never sign in again, and a full reload still lands correctly because
+  the code comes from the server, not client memory. Without such a code, a
+  same-page known `candidate_session` principal (published by
+  `AuthProvider`) also lands on `/admission/ended`; every other case goes to
+  `/login`. Two readers route through the helper — the api client's 401
+  interceptor (which records the response code) and `ExamLayout`'s no-user
+  guard — and they must agree: logout is two navigations racing for one tab
   (`AuthProvider`'s own and the shell guard's, which is still mounted for
   the render in which the user is already cleared), so a guard with its own
   hard-coded target wins that race for the candidate who can never leave
-  the login form. The registry holds the principal kind of the session the
-  tab LAST held: `AuthProvider` publishes each known session and nothing
-  forgets it (mount, the anonymous restore probe and logout all render "no
-  user" while the landing still depends on it); the next known session
-  replaces it. A full reload re-creates the module, and the first request
-  after a reload is the 401 that reports a staff revocation or expiry — so
-  the one fact the default landing cannot express is mirrored in the tab's
-  `sessionStorage` as the credential-session marker (`exam.credentialSession`).
-  An account session is never written: that storage is keyed by name and
-  other features own their key count. The mirror is tab-scoped and a UX
-  routing hint only — the server stays the sole session authority, and a
-  tab that never held a credential session (or a fresh tab) lands on
-  `/login`.
+  the login form. There is NO `sessionStorage` marker: a fresh tab does not
+  guess the principal kind; its first authenticated request reports the
+  server-selected code, and the in-memory principal registry is only a
+  same-page hint. The server stays the sole session authority.
 - **401 handling.** On HTTP 401 the client calls a registered
   `navigateFn?.(unauthenticatedLanding())` unless the request's caller already
   aborted it (`init.signal?.aborted` — a superseded request must not navigate

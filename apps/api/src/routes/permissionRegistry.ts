@@ -49,7 +49,7 @@ export const permissionRegistryRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/permission-registry",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserView),
       ],
       schema: {
@@ -104,7 +104,7 @@ export const permissionRegistryRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/users/:id/effective-authority",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.UserView),
       ],
       schema: {

@@ -96,7 +96,6 @@ describe("result publishing policy", () => {
 
   function adminCtx() {
     return {
-      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -108,7 +107,6 @@ describe("result publishing policy", () => {
 
   function candidateCtx() {
     return {
-      kind: "user" as const,
       actorId: ctx.candidate.id,
       organizationId: ctx.org.id,
       role: "Candidate" as const,
@@ -968,7 +966,6 @@ describe("Teacher publish-results capability", () => {
     // Sanity: unpublished manual-mode exam.
     const stored = (await createExamRepo(ctx.db).findById(
       {
-        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -993,7 +990,6 @@ describe("Teacher publish-results capability", () => {
     // Exam lifecycle status is unchanged (publication is NOT a status transition).
     const afterFirst = (await createExamRepo(ctx.db).findById(
       {
-        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -1048,7 +1044,6 @@ describe("Teacher publish-results capability", () => {
     // Sanity: unpublished manual-mode exam.
     const stored = (await createExamRepo(ctx.db).findById(
       {
-        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,
@@ -1099,7 +1094,6 @@ describe("Teacher publish-results capability", () => {
     // Final exams.resultsPublishedAt is non-null (one authoritative timestamp).
     const finalExam = (await createExamRepo(ctx.db).findById(
       {
-        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         targetOrganizationId: ctx.org.id,

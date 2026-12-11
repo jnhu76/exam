@@ -19,7 +19,7 @@ export function registerCapacityResearchRoutes(api: FastifyInstance): void {
   api.get("/research/capacity", {
     config: { rateLimit: false },
     preHandler: [
-      api.authenticate,
+      api.authenticateAccount,
       api.requireCapability(Permission.SystemDiagnosticsView),
     ],
     // The snapshot shape is a research diagnostic bag (arbitrary JSON); the

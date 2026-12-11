@@ -33,7 +33,7 @@ const probeRoutes: FastifyPluginAsync = async (fastify) => {
     "/shadow-permissions-probe",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.ScoreExport),
       ],
     },

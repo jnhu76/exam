@@ -236,6 +236,10 @@ function touchesAttemptRows(text: string): boolean {
   return /from "exam_attempts"/.test(text);
 }
 
+function touchesExamRows(text: string): boolean {
+  return /from "exams"/.test(text);
+}
+
 function expectNoLeaseStatement(log: StatementLog): void {
   expect(everyStatement(log).filter(isLeaseStatement)).toEqual([]);
 }
@@ -463,6 +467,15 @@ describe("single-device policy off — write entries", () => {
     expect(result.statusCode, result.body).toBe(200);
     expect(result.json()).toMatchObject({ accepted: true });
     expectNoLeaseStatement(log);
+    // Acceptance 14: the save gate reuses the policy loaded by the
+    // own-attempt authorization chain — the as-built lazy witness's extra
+    // plain `exams.findById` is gone. The two remaining exams reads are the
+    // canonical FOR SHARE reconciliation reads of the save path.
+    expect(
+      everyStatement(log).filter(
+        (text) => touchesExamRows(text) && !/for share/.test(text),
+      ),
+    ).toEqual([]);
   });
 
   it("restore issues no lease statement", async () => {
@@ -510,6 +523,14 @@ describe("single-device policy off — write entries", () => {
 
     expect(result.statusCode, result.body).toBe(200);
     expectNoLeaseStatement(log);
+    // Acceptance 14: the two plain exams reads are pre-existing (the
+    // minSubmitAfterStartMinutes projection and the finalizeGrading exam
+    // snapshot). The lease guard's removed `exams.findById` would make three.
+    expect(
+      everyStatement(log).filter(
+        (text) => touchesExamRows(text) && !/for share/.test(text),
+      ),
+    ).toHaveLength(2);
   });
 });
 

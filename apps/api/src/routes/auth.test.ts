@@ -295,7 +295,6 @@ describe("auth routes", () => {
     });
 
     const adminCtx: RequestContext = {
-      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,

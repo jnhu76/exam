@@ -14,7 +14,7 @@ const importLogRoutes: FastifyPluginAsync = async (fastify) => {
     "/admin/import-logs",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.AuditLogView),
       ],
       schema: {

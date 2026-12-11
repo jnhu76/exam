@@ -29,6 +29,24 @@ export function getRequestContext(
 }
 
 /**
+ * Extracts the frozen exam execution policy attached by `requireOwnAttempt`.
+ * Throws if the preHandler did not run — a wiring bug, never a client state.
+ * Candidate-runtime entries use this to construct the attempt execution gate
+ * without a second exams read (ADR-030 D8).
+ */
+export function getAttemptExecutionPolicy(
+  request: FastifyRequest,
+): NonNullable<FastifyRequest["attemptExecutionPolicy"]> {
+  const policy = request.attemptExecutionPolicy;
+  if (!policy) {
+    throw new Error(
+      "Attempt execution policy missing — requireOwnAttempt preHandler missing?",
+    );
+  }
+  return policy;
+}
+
+/**
  * Import job status values persisted to `import_job_logs`, derived from the
  * shared contracts enum so there is a single source of truth.
  * - `completed`: no error rows at all.

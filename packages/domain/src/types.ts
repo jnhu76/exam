@@ -709,17 +709,18 @@ export interface AuditLog {
 // ── Request Context (§3.1) ───────────────────────────────────────
 
 /**
- * Authenticated request principal discriminant (ADR-030 D3).
+ * Authenticated request principal discriminant on the WIRE (ADR-030 D3).
  *
  * `user` is every account-backed actor (staff, and account-bound candidates),
  * including the synthetic System actor used by background scanners.
  * `candidate_session` is the org-anchored, exam-scoped credential session
- * introduced by ADR-030. It is NOT a `users` row and MUST NOT forge
- * `actorId`: the raw candidate id lives only in `candidateId`.
+ * introduced by ADR-030. The runtime representation of that principal is the
+ * API-layer `CandidateActor` (D9.2); this union only names the wire
+ * projection (`principal` in `/auth/me` and `/auth/login`).
  */
 export type RequestPrincipalKind = "user" | "candidate_session";
 
-/** Fields shared by every authenticated request principal. */
+/** Fields shared by every authenticated account request principal. */
 export interface RequestContextBase {
   organizationId: string;
   role: Role;
@@ -728,72 +729,27 @@ export interface RequestContextBase {
   targetOrganizationId?: string;
 }
 
-/** Account-backed principal — the only principal kind production issues today. */
-export interface UserRequestContext extends RequestContextBase {
-  kind: "user";
+/**
+ * Account-backed principal (ADR-030 D9.3): every account route, account repo
+ * and audit write uses this context. `actorId` is always a real `users.id`
+ * (or a closed synthetic system id) — the empty-string principal no longer
+ * exists in production.
+ */
+export interface AccountRequestContext extends RequestContextBase {
   /** The `users.id` of the authenticated account, or the synthetic system id. */
   actorId: string;
 }
 
 /**
- * Credential-session principal (ADR-030 D3; not issued until the roster
- * admission slice). `actorId` stays the empty string — the candidate identity
- * is never disguised as a user id; audit projection resolves
- * `candidate:<candidateId>` from {@link candidateId}.
- */
-export interface CandidateSessionRequestContext extends RequestContextBase {
-  kind: "candidate_session";
-  actorId: "";
-  candidateId: string;
-  examId: string;
-}
-
-/**
- * Authenticated request context carrying the actor's identity, organization,
- * role, and permissions. Passed to all repository and command functions as
- * the first argument (`ctx`).
- */
-export type RequestContext =
-  | UserRequestContext
-  | CandidateSessionRequestContext;
-
-/**
- * Builds a credential-session request context (ADR-030 D3).
+ * Authenticated account request context carrying the actor's identity,
+ * organization, role, and permissions. Passed to repository and command
+ * functions that operate on account-backed principals.
  *
- * Not reachable in production until the roster admission slice issues
- * sessions; this constructor exists so the principal shape is explicit and
- * testable rather than an ad-hoc object literal. `actorId` is deliberately
- * empty: callers that need an audit actor must go through the audit writer's
- * `resolveAuditActor`, which projects `candidate:<candidateId>`.
+ * Roster credential sessions are NOT represented by this type: the API-layer
+ * `CandidateActor` (ADR-030 D9.2) is their only runtime principal, so no
+ * repository or audit writer needs a `candidate_session` discriminant.
  */
-export function createCandidateSessionRequestContext(input: {
-  organizationId: string;
-  candidateId: string;
-  examId: string;
-  sessionId: string;
-}): CandidateSessionRequestContext {
-  if (
-    !input.organizationId ||
-    !input.candidateId ||
-    !input.examId ||
-    !input.sessionId
-  ) {
-    throw new Error(
-      "Candidate session context requires organizationId, candidateId, examId and sessionId",
-    );
-  }
-  return {
-    kind: "candidate_session",
-    actorId: "",
-    organizationId: input.organizationId,
-    role: Role.Candidate,
-    permissions: [],
-    sessionId: input.sessionId,
-    targetOrganizationId: input.organizationId,
-    candidateId: input.candidateId,
-    examId: input.examId,
-  };
-}
+export type RequestContext = AccountRequestContext;
 
 /** Lightweight context for public branding endpoints that do not require authentication. */
 export interface PublicBrandingContext {

@@ -248,7 +248,6 @@ async function buildFixture(db: Database): Promise<Fixture> {
 
 function makeCtx(fx: Fixture) {
   return {
-    kind: "user" as const,
     organizationId: fx.orgId,
     actorId: fx.candidateUserId,
     role: "Candidate" as const,

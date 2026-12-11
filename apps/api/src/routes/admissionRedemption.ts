@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { ErrorResponseSchema } from "@exam/contracts";
+import { AuditAction, createCandidateActorId } from "@exam/authz";
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { executeInTransaction } from "@exam/db/types";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
@@ -8,13 +9,16 @@ import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCred
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
-import type { Exam, RequestContext } from "@exam/domain";
+import type { Exam } from "@exam/domain";
 import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
 import {
   ADMISSION_SESSION_COOKIE,
   admissionSessionCookieOptions,
-  admissionSessionExpiry,
 } from "../lib/admissionSession.js";
+import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
+import { accountSessionTokenStatus } from "../plugins/auth.js";
+import { buildErrorResponse } from "../lib/errorResponse.js";
+import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 
 /**
  * Credential redemption — the CANDIDATE-facing admission entry (ADR-030
@@ -73,6 +77,7 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           200: redeemResponseSchema,
           400: ErrorResponseSchema,
           409: ErrorResponseSchema,
+          503: ErrorResponseSchema,
         },
       },
     },
@@ -87,6 +92,29 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           },
         });
       }
+      // ADR-030 D3 (2026-12-10 revision): no silent dual-principal
+      // coexistence. A VALID account session blocks roster entry (409
+      // ACCOUNT_SESSION_ACTIVE); an invalid/expired token counts as absent;
+      // an operational failure fails closed.
+      const accountToken = request.cookies["auth-token"];
+      if (typeof accountToken === "string" && accountToken.length > 0) {
+        const accountStatus = await accountSessionTokenStatus(
+          { db: fastify.db },
+          accountToken,
+          request,
+        );
+        if (accountStatus === "unavailable") {
+          return reply
+            .code(503)
+            .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+        }
+        if (accountStatus === "valid") {
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
+        }
+      }
+
       const token = parsed.data.token;
       const now = fastify.now();
       const tokenDigest = hashToken(token);
@@ -120,15 +148,12 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       // Read the roster entry + exam to anchor the session before the
       // transaction. This read is only a fast refusal: the lifecycle
       // decision is re-made under a lock inside the transaction (step 2).
-      const anchorCtx: RequestContext = {
-        kind: "user",
-        actorId: "",
+      // Anonymous admission entry: the credential itself is the proof. The
+      // tenant anchor comes from the credential row; no account actor exists.
+      const anchorCtx = {
         organizationId: preview.organizationId,
-        role: "Candidate",
-        permissions: [],
-        sessionId: "admission-redemption",
-        targetOrganizationId: preview.organizationId,
-      };
+        auditActorId: "anonymous:admission-redemption",
+      } as const;
       const rosterRepo = createExamRosterRepo(fastify.db);
       const entry = await rosterRepo.findById(anchorCtx, preview.rosterEntryId);
       if (!entry || entry.status === "revoked") {
@@ -209,15 +234,42 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           });
           // 5. Create the pre-attempt session (token digest only).
           const rawSessionToken = generateToken();
-          await createAdmissionSessionRepo(tx).create(anchorCtx, {
-            examId: consumed.examId,
-            rosterEntryId: consumed.rosterEntryId,
-            candidateProfileId,
-            tokenDigest: hashToken(rawSessionToken),
-            issuedAt: now,
-            expiresAt: admissionSessionExpiry(exam, now),
-            createdByCredentialId: consumed.id,
-          });
+          const session = await createAdmissionSessionRepo(tx).create(
+            anchorCtx,
+            {
+              examId: consumed.examId,
+              rosterEntryId: consumed.rosterEntryId,
+              candidateProfileId,
+              tokenDigest: hashToken(rawSessionToken),
+              issuedAt: now,
+              expiresAt: admissionSessionExpiry(exam, now),
+              createdByCredentialId: consumed.id,
+            },
+          );
+          // 6. Redemption is an authority event (ADR-030 D4/D5): the audit
+          // row commits with the consumption/materialization/session, so a
+          // failed write rolls the whole redemption back. The actor is the
+          // roster candidate projected at this boundary — the request itself
+          // is anonymous.
+          await recordAtomicHttpAudit(
+            tx,
+            request,
+            {
+              organizationId: consumed.organizationId,
+              auditActorId: createCandidateActorId(candidateProfileId),
+            },
+            {
+              action: AuditAction.AdmissionCredentialRedeem,
+              targetType: "admission_credential",
+              targetId: consumed.id,
+              metadata: {
+                credentialId: consumed.id,
+                rosterEntryId: consumed.rosterEntryId,
+                examId: consumed.examId,
+                sessionId: session.id,
+              },
+            },
+          );
           return rawSessionToken;
         });
       } catch (err) {

@@ -353,3 +353,99 @@ export function lifecycleStateWriteViolations(files) {
   }
   return findings;
 }
+
+// ── ADR-030 D9.1 module boundaries (Acceptance 13) ─────────────────────
+//
+// The logical modules are one-way:
+//
+//   account-session ──┐
+//                     ├──▶ candidate-runtime ──▶ attempt-lease
+//   roster-admission ─┘
+//
+// `attempt-lease` must not depend on `roster-admission`, and
+// `candidate-runtime` consumes only `CandidateActor` — it may not import the
+// roster repositories/tables nor branch on a `candidate_session`
+// discriminant. Account-only routes likewise may not reach into the roster
+// module; the session-lifecycle endpoint (`auth.ts`) and the roster module
+// files themselves are the explicit exceptions.
+//
+// Textual pattern contract mirrors the rest of this file (import positions,
+// not occurrence counts); `.test.` files and `testHelpers.ts` are exempt via
+// the checker's shared walker.
+
+const ROSTER_ADMISSION_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/repository\\/(?:admissionSessionRepo|admissionCredentialRepo|admissionRecoveryRepo|examRosterRepo|candidateBindingRepo)(?:\\/[^"']*)?["']`;
+const ROSTER_TABLE_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/schema(?:\\/[^"']*)?["']`;
+
+export const MODULE_BOUNDARY_RULES = Object.freeze([
+  Object.freeze({
+    rule: "CANDIDATE_RUNTIME_ROSTER_ISOLATION",
+    rationale:
+      "candidate-runtime consumes CandidateActor only — it must not import roster-admission repositories/tables or branch on candidate_session (ADR-030 D9.1/D9.2)",
+    roots: Object.freeze([
+      "apps/api/src/routes/attempts.candidate.ts",
+      "apps/api/src/routes/attempts.shared.ts",
+      "apps/api/src/orchestrators",
+    ]),
+    patterns: Object.freeze([
+      Object.freeze([
+        new RegExp(ROSTER_ADMISSION_IMPORT),
+        "candidate-runtime must not import roster-admission repositories",
+      ]),
+      Object.freeze([
+        new RegExp(ROSTER_TABLE_IMPORT),
+        "candidate-runtime must not import roster tables directly",
+      ]),
+      Object.freeze([
+        /\bcandidate_session\b/,
+        "candidate-runtime must not branch on candidate_session",
+      ]),
+    ]),
+  }),
+  Object.freeze({
+    rule: "ATTEMPT_LEASE_ROSTER_ISOLATION",
+    rationale:
+      "attempt-lease consumes CandidateActor.sessionRef and examScope only — it must not import roster-admission or read candidate_session internals (ADR-030 D9.1)",
+    roots: Object.freeze([
+      "apps/api/src/lib/attemptLease.ts",
+      "apps/api/src/routes/attemptLease.ts",
+      "packages/db/src/repository/attemptLeaseRepo.ts",
+    ]),
+    patterns: Object.freeze([
+      Object.freeze([
+        new RegExp(ROSTER_ADMISSION_IMPORT),
+        "attempt-lease must not import roster-admission repositories",
+      ]),
+      Object.freeze([
+        new RegExp(ROSTER_TABLE_IMPORT),
+        "attempt-lease must not import roster tables directly",
+      ]),
+      Object.freeze([
+        /\bcandidate_session\b/,
+        "attempt-lease must not read candidate_session internals",
+      ]),
+    ]),
+  }),
+  Object.freeze({
+    rule: "ACCOUNT_ROUTES_ROSTER_ISOLATION",
+    rationale:
+      "account-only routes must not import roster-admission internals; the roster module files and the session-lifecycle endpoint are the explicit owners (ADR-030 D9.1/D9.3)",
+    roots: Object.freeze(["apps/api/src/routes"]),
+    allow: Object.freeze([
+      "apps/api/src/routes/admissionRoster.ts",
+      "apps/api/src/routes/admissionRedemption.ts",
+      "apps/api/src/routes/admissionRecovery.ts",
+      "apps/api/src/routes/candidateBinding.ts",
+      "apps/api/src/routes/auth.ts",
+    ]),
+    patterns: Object.freeze([
+      Object.freeze([
+        new RegExp(ROSTER_ADMISSION_IMPORT),
+        "account-only route must not import roster-admission repositories",
+      ]),
+      Object.freeze([
+        new RegExp(ROSTER_TABLE_IMPORT),
+        "account-only route must not import roster tables directly",
+      ]),
+    ]),
+  }),
+]);

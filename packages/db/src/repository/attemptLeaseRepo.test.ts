@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { RequestContext } from "@exam/domain";
 import { hashToken } from "@exam/auth/tokens";
@@ -20,7 +21,6 @@ import type { Database } from "../types.js";
 
 function createContext(orgId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId: randomUUID(),
     organizationId: orgId,
     role: "Admin",
@@ -448,65 +448,48 @@ describe("attemptLeaseRepo — one-time handoff claim CAS", () => {
   });
 });
 
-describe("heartbeat holder-refresh expiry boundary (ADR-030 D8)", () => {
-  it("refreshLastActivityIfInProgressAndHolder updates a live lease and refuses the same holder once expired", async () => {
+describe("heartbeat generation predicate (single lease authority, ADR-030 D8)", () => {
+  it("writes at the proven generation and refuses an older generation", async () => {
     const leaseRepo = createAttemptLeaseRepo(db);
     const attemptRepo = createAttemptRepo(db);
     const now = new Date();
 
-    // Clear whatever active lease earlier tests left on the shared attempt,
-    // then advance TWO generations: every lease row is unique per
-    // (attempt, generation) regardless of liveness, and the earlier suites
-    // already occupy generations 1 and 2 on this shared attempt. The
-    // controlled live lease installs at the CURRENT generation, which is
-    // what the heartbeat predicate matches.
+    // The heartbeat no longer carries a lease-token EXISTS predicate; the
+    // AttemptLeaseGuard proves the holder and the conditional UPDATE carries
+    // that generation. An older generation (after a takeover/revoke) must not
+    // land, and the activity clock must not move.
     await leaseRepo.revokeActive(ctx, attemptId, now);
-    const previousGeneration =
-      (await leaseRepo.readGeneration(ctx, attemptId)) ?? 0;
-    const stepped =
-      (await leaseRepo.advanceGeneration(
+    const generation = (await leaseRepo.readGeneration(ctx, attemptId)) ?? 0;
+
+    const t1 = new Date(now.getTime() + 10_000);
+    const updated =
+      await attemptRepo.refreshLastActivityIfInProgressAtGeneration(
         ctx,
         attemptId,
-        previousGeneration,
-        now,
-      )) ?? previousGeneration;
-    const generation =
-      (await leaseRepo.advanceGeneration(ctx, attemptId, stepped, now)) ??
-      stepped;
-    const digest = hashToken("token-heartbeat-boundary");
-    await leaseRepo.insertLease(ctx, {
-      attemptId,
-      generation,
-      holderKind: "account_session",
-      holderSessionId: "session-heartbeat-boundary",
-      tokenDigest: digest,
-      now,
-      expiresAt: new Date(now.getTime() + 60_000),
-    });
-
-    // Live lease: the holder's heartbeat refreshes the activity clock.
-    const t1 = new Date(now.getTime() + 10_000);
-    const updated = await attemptRepo.refreshLastActivityIfInProgressAndHolder(
-      ctx,
-      attemptId,
-      t1,
-      digest,
-    );
+        t1,
+        generation,
+      );
     expect(updated).not.toBeNull();
     expect(updated!.status).toBe("in_progress");
 
-    // Same holder, heartbeat AFTER the lease's own expires_at: zero rows
-    // (the holder decision's liveness rule `expiresAt > now` now lives in
-    // the same conditional UPDATE) and the activity clock is untouched.
-    const t2 = new Date(now.getTime() + 120_000);
-    const afterExpiry =
-      await attemptRepo.refreshLastActivityIfInProgressAndHolder(
-        ctx,
-        attemptId,
-        t2,
-        digest,
-      );
-    expect(afterExpiry).toBeNull();
+    // A concurrent takeover advances the generation; the old decision can no
+    // longer write.
+    const advanced = await leaseRepo.advanceGeneration(
+      ctx,
+      attemptId,
+      generation,
+      t1,
+    );
+    expect(advanced).toBe(generation + 1);
+
+    const t2 = new Date(now.getTime() + 20_000);
+    const stale = await attemptRepo.refreshLastActivityIfInProgressAtGeneration(
+      ctx,
+      attemptId,
+      t2,
+      generation,
+    );
+    expect(stale).toBeNull();
     const row = await attemptRepo.findById(ctx, attemptId);
     expect(row?.lastActivityAt?.getTime()).toBe(
       updated?.lastActivityAt?.getTime(),
@@ -585,5 +568,16 @@ describe("attempt_command_receipts — lease_takeover identity graph", () => {
         e.constraint === "attempt_command_receipts_actor_fk"
       );
     });
+  });
+});
+
+describe("single lease authority (Acceptance 15)", () => {
+  it("attemptRepo carries no independent lease-activity SQL (no second EXISTS authority)", async () => {
+    const source = await readFile(
+      new URL("./attemptRepo.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).not.toMatch(/attempt_leases/i);
+    expect(source).not.toMatch(/\bEXISTS\s*\(/i);
   });
 });

@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import {
   LIFECYCLE_STATE_WRITE_SCAN_ROOTS,
+  MODULE_BOUNDARY_RULES,
   ROUTE_DB_GATE_PATTERNS,
   RUNTIME_DEPENDENCY_BOUNDARIES,
   forbiddenImportPattern,
@@ -165,6 +166,37 @@ await forbid("apps/web/src", [
 // this file holds no second copy. The three baseline diagnostic texts are
 // pinned by #1076's kill-cases (apps/web/src/architectureBoundary.test.ts).
 await forbid("apps/api/src/routes", ROUTE_DB_GATE_PATTERNS);
+
+// ADR-030 D9.1 (Acceptance 13): one-way module boundaries. Roots may be a
+// single file or a directory; the rule's allowlist names the files that own
+// the roster-admission surface (or the session-lifecycle endpoint). The scan
+// is import-position based and exempts `.test.` files / testHelpers.ts, like
+// forbid() above.
+for (const rule of MODULE_BOUNDARY_RULES) {
+  const ruleFiles = [];
+  for (const root of rule.roots) {
+    if (!existsSync(root)) {
+      violations.push(
+        `${root}: module boundary root is missing — ${rule.rule} must stay checkable`,
+      );
+      continue;
+    }
+    const rootStat = await stat(root);
+    if (rootStat.isFile()) ruleFiles.push(root);
+    else ruleFiles.push(...(await files(root)));
+  }
+  for (const file of ruleFiles) {
+    if (file.endsWith("testHelpers.ts") || file.includes(".test.")) continue;
+    const normalized = file.split("\\").join("/");
+    if (rule.allow?.includes(normalized)) continue;
+    const text = await readFile(file, "utf8");
+    for (const [pattern, message] of rule.patterns) {
+      if (pattern.test(text)) {
+        violations.push(`${normalized}: ${message} (${rule.rule})`);
+      }
+    }
+  }
+}
 
 // Lifecycle write funnels (#927 F43) plus the EXSEM-007 answer-receipt
 // funnels (#678 r3 §8 first static gate). The repo layer makes the

@@ -377,6 +377,13 @@
       "when": 1788900000018,
       "tag": "0053_admission_cancel_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1788900000019,
+      "tag": "0054_candidate_profile_org_user_fk",
+      "breakpoints": true
     }
   ]
 }

@@ -56,8 +56,8 @@ export function buildCandidateContextCapabilityPreHandler(
   permission: PermissionKey,
 ) => (request: FastifyRequest, reply: FastifyReply) => Promise<void> {
   return (permission) => async (request, reply) => {
-    const ctx = request.ctx;
-    if (!ctx) {
+    const actor = request.candidateActor;
+    if (!actor) {
       return reply
         .code(401)
         .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));

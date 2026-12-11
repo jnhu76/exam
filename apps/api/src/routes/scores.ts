@@ -27,6 +27,7 @@ import {
 import { resolveAdminResultsAccess } from "./resultsAccessPolicy.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { routeTemplateOf } from "../lib/logRedaction.js";
+import { createCandidateDisplayProjector } from "../lib/candidateDisplay.js";
 
 /** Zod schema for route params containing a UUID `id` field. */
 const idParamsSchema = z.object({ id: z.string().uuid() });
@@ -176,7 +177,7 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
     "/exams/:id/scores",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(Permission.ScoreAllView, "exam", "id", {
           teacherAccess: "course_assignment_scoped",
         }),
@@ -280,13 +281,17 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
         attemptRepo.countGradedByExam(ctx, examId, { passFilter }),
       ]);
 
-      const items = results.map(
-        ({ attempt, candidateProfile, candidateUser }) => ({
+      // ADR-030 D6: single display projection.
+      const candidateDisplay = createCandidateDisplayProjector(fastify.db, ctx);
+      const items = await Promise.all(
+        results.map(async ({ attempt, candidateProfile, candidateUser }) => ({
           attemptId: attempt.id,
           candidateId: attempt.candidateId,
-          // Unbound roster profiles have no account name (ADR-030 D2);
-          // the row still appears with the established placeholder.
-          candidateName: candidateUser?.name ?? "-",
+          candidateName: await candidateDisplay.nameFor(
+            examId,
+            attempt.candidateId,
+            candidateUser?.name,
+          ),
           candidateFields: candidateProfile.fields,
           examId: attempt.examId,
           examTitle: exam.title,
@@ -294,7 +299,7 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
           passed: attempt.passed,
           attemptNo: Number(attempt.attemptNo),
           submittedAt: attempt.submittedAt?.toISOString(),
-        }),
+        })),
       );
 
       const responsePayload = {
@@ -334,7 +339,10 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/scores/attempts/:attemptId",
     {
-      preHandler: [fastify.authenticate, fastify.requireScoreCapability()],
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScoreCapability(),
+      ],
       schema: {
         params: AttemptScoreParamsSchema,
         security: cookieAuth,
@@ -428,7 +436,10 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/admin/attempts/:attemptId/result",
     {
-      preHandler: [fastify.authenticate, fastify.requireScoreCapability()],
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScoreCapability(),
+      ],
       schema: {
         params: AttemptScoreParamsSchema,
         security: cookieAuth,

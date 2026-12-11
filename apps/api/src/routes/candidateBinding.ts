@@ -15,11 +15,15 @@ import {
 import { Permission, AuditAction } from "@exam/authz";
 import { executeInTransaction, hasPostgresErrorCode } from "@exam/db/types";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
+import { createUserRepo } from "@exam/db/repository/userRepo";
 import {
+  AuthzUnavailableError,
   ConflictError,
+  NotFoundError,
   PermissionDeniedError,
   planCandidateBindingTransition,
 } from "@exam/domain";
+import { loadAssignmentAuthority } from "../authz/assignmentAuthority.js";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 import {
   buildErrorResponse,
@@ -76,11 +80,45 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     const ctx = ensureTargetOrg(getRequestContext(request));
     const { id: profileId } = request.params as { id: string };
 
-    // Privileged correction requires operator/reviewer separation (D2).
-    if (command === "rebind" && reviewerId === ctx.actorId) {
-      throw new PermissionDeniedError(
-        "binding rebind requires a reviewer distinct from the operator",
+    // Privileged correction requires operator/reviewer separation (D2) AND a
+    // reviewer that is a real, active same-org account holding the rebind
+    // capability. Existence, org membership and capability failures are the
+    // SAME 403 (no cross-org existence oracle); an authority-resolution
+    // infrastructure failure stays fail-closed as 503.
+    if (command === "rebind") {
+      if (!reviewerId || reviewerId === ctx.actorId) {
+        throw new PermissionDeniedError(
+          "binding rebind requires a reviewer distinct from the operator",
+        );
+      }
+      const reviewer = await createUserRepo(fastify.db).findByOrganizationAndId(
+        ctx,
+        reviewerId,
       );
+      if (!reviewer || !reviewer.isActive) {
+        throw new PermissionDeniedError(
+          "binding rebind reviewer is not an active account in this organization",
+        );
+      }
+      const authority = await loadAssignmentAuthority(
+        fastify.db,
+        ctx,
+        reviewerId,
+      );
+      if (!authority.ok) {
+        throw new AuthzUnavailableError(
+          "binding rebind reviewer authority unavailable",
+        );
+      }
+      if (
+        !authority.authority.capabilities.includes(
+          Permission.CandidateBindingRebind,
+        )
+      ) {
+        throw new PermissionDeniedError(
+          "binding rebind reviewer lacks the rebind capability",
+        );
+      }
     }
 
     const candidateRepo = createCandidateRepo(fastify.db);
@@ -104,6 +142,20 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       const updated = await executeInTransaction(fastify.db, async (tx) => {
         const repo = createCandidateRepo(tx);
+        // The target account must exist in THIS organization before the write:
+        // a missing/cross-org id is a 404, never the FK's 500. The composite
+        // (organization_id, user_id) FK remains the DB-level backstop.
+        if (transition.nextUserId) {
+          const target = await createUserRepo(tx).findByOrganizationAndId(
+            ctx,
+            transition.nextUserId,
+          );
+          if (!target) {
+            throw new NotFoundError(
+              "candidate binding target account not found in this organization",
+            );
+          }
+        }
         let row: typeof profile | null = null;
         switch (command) {
           case "bind":
@@ -212,6 +264,13 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
           .code(409)
           .send(buildErrorResponse(request.id, "CANDIDATE_IDENTITY_CONFLICT"));
       }
+      if (hasPostgresErrorCode(err, "23503")) {
+        // The pre-write lookup lost to a concurrent account delete/move: the
+        // FK rejects the write, and the caller still gets the same 404.
+        return reply
+          .code(404)
+          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      }
       throw err;
     }
   }
@@ -220,7 +279,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/bind",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingBind,
           "candidate",
@@ -263,7 +322,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/claim",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingBind,
           "candidate",
@@ -310,7 +369,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/unbind",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingUnbind,
           "candidate",
@@ -358,7 +417,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     "/candidates/:id/binding/rebind",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireScopedCapability(
           Permission.CandidateBindingRebind,
           "candidate",

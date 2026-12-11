@@ -116,7 +116,6 @@ function adminCookies() {
 /** Staff RequestContext for direct repo seeding inside this file. */
 function tenantContext(): RequestContext {
   return {
-    kind: "user",
     actorId: ctx.admin.id,
     organizationId: ctx.org.id,
     role: "Admin",
@@ -419,7 +418,6 @@ describe("admission credential commands", () => {
     const credentialRepo = createAdmissionCredentialRepo(ctx.db);
     const { row } = await credentialRepo.issue(
       {
-        kind: "user" as const,
         actorId: ctx.admin.id,
         organizationId: ctx.org.id,
         role: "Admin",

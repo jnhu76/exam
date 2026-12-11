@@ -34,9 +34,7 @@ describe("mutateWithEffectiveAdminPostcondition", () => {
     });
     ctx = {
       organizationId: orgId,
-      actorId: "test",
-      role: "Admin",
-      permissions: [],
+      auditActorId: "test",
     };
   });
 

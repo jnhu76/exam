@@ -26,7 +26,7 @@ import { registerAdminIncidentRoutes } from "../incidents.admin.js";
  * in `packages/db/src/repository/crossOrgJoinReads.test.ts` and still pass —
  * a BOUND profile whose same-org user does not resolve is dropped/failed
  * closed exactly as before; only `user_id IS NULL` is treated as an expected
- * unbound identity with the established `"-"` placeholder.
+ * unbound identity with the ADR-030 D6 explicit placeholder.
  */
 
 const plugin: FastifyPluginAsync = async (fastify) => {
@@ -362,7 +362,7 @@ describe("S2 read surfaces accept unbound candidates", () => {
     );
     expect(unboundItem).toMatchObject({
       attemptId: unboundAttempt,
-      candidateName: "-",
+      candidateName: "名册考生",
       candidateFields: { studentNo: "S2-UNBOUND-SCORE" },
       score: 90,
       passed: true,
@@ -528,7 +528,7 @@ describe("S2 read surfaces accept unbound candidates", () => {
       );
     expect(unboundItem).toMatchObject({
       candidateId: unboundProfile,
-      candidateName: "-",
+      candidateName: "名册考生",
       pendingQuestionCount: 1,
     });
 
@@ -541,7 +541,7 @@ describe("S2 read surfaces accept unbound candidates", () => {
     expect(details.json()).toMatchObject({
       attemptId: unboundAttempt,
       candidateId: unboundProfile,
-      candidateName: "-",
+      candidateName: "名册考生",
     });
     expect(details.json().questions).toHaveLength(1);
   });
@@ -646,7 +646,7 @@ describe("S2 read surfaces accept unbound candidates", () => {
       .items.find(
         (item: { candidateId: string }) => item.candidateId === unboundProfile,
       );
-    expect(unboundItem).toMatchObject({ candidateName: "-" });
+    expect(unboundItem).toMatchObject({ candidateName: "名册考生" });
   });
 
   // ── Own-scope fail-closed (null owner) ──────────────────────────────

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type UserRequestContext } from "@exam/domain";
+import { type AccountRequestContext } from "@exam/domain";
 import jwt from "jsonwebtoken";
 
 /**
@@ -14,7 +14,7 @@ import jwt from "jsonwebtoken";
 // principal's identity fields only: the principal discriminant and the
 // candidate-session fields are request-time facts, not token claims.
 export interface JwtPayload extends Omit<
-  UserRequestContext,
+  AccountRequestContext,
   "kind" | "permissions" | "sessionId" | "targetOrganizationId"
 > {
   /** Credential generation this token was issued under (non-negative integer). */

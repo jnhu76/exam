@@ -140,9 +140,7 @@ export async function bootstrapAdmin(
 }> {
   const systemCtx = {
     organizationId,
-    actorId: "system",
-    role: "Admin" as const,
-    permissions: [],
+    auditActorId: "system",
   };
 
   const passwordHash = await hashPassword(params.password);

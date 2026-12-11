@@ -42,7 +42,7 @@ export const emailRoutes: FastifyPluginAsync = async (fastify) => {
     "/email/test",
     {
       preHandler: [
-        fastify.authenticate,
+        fastify.authenticateAccount,
         fastify.requireCapability(Permission.SystemEmailTest),
       ],
       schema: {

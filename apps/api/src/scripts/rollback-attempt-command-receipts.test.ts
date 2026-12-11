@@ -430,6 +430,14 @@ PG_DESCRIBE(
         await withTestInfraLifecycleLock(iso.databaseUrl, () =>
           migratePostgres(conn.db, { migrationsSchema: iso.schemaName }),
         );
+        // 0028's rollback owns users_org_id_unique; migration 0054's
+        // composite FK legitimately depends on it on a current schema. This
+        // suite exercises the historical 0028 rollback contract, so the
+        // throwaway schema drops the newer constraint.
+        await conn.sql`
+          ALTER TABLE "candidate_profiles"
+          DROP CONSTRAINT IF EXISTS "candidate_profiles_org_user_fk"
+        `;
         await conn.sql.end();
       }
       // Seed the guard schema with one receipt row (activation state), so the

@@ -1,18 +1,32 @@
 import type { FastifyPluginAsync, FastifyRequest, FastifyReply } from "fastify";
 import fp from "fastify-plugin";
 import { verifyJWT, deriveSessionId } from "@exam/auth/session";
-import type { Role, Permission } from "@exam/domain";
-import { type PermissionKey } from "@exam/authz";
+import type {
+  AccountRequestContext,
+  ExamAttempt,
+  Role,
+  Permission,
+} from "@exam/domain";
+import {
+  CANDIDATE_SESSION_CAPABILITIES,
+  createCandidateActorId,
+  type PermissionKey,
+} from "@exam/authz";
 import { createUserRepo } from "@exam/db/repository/userRepo";
-import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
+import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import {
+  createAdmissionSessionRepo,
+  type AdmissionSessionRow,
+} from "@exam/db/repository/admissionSessionRepo";
 import { hashToken } from "@exam/auth/tokens";
-import { createCandidateSessionRequestContext } from "@exam/domain";
-import { and, eq } from "drizzle-orm";
-import { admissionSessions } from "@exam/db/schema/pg";
 import { buildErrorResponse } from "../lib/errorResponse.js";
+import type { ErrorCode } from "@exam/contracts";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
 import type { AuthzPreHandler } from "../types/fastify-auth.d.js";
 import type { RuntimeRequestContext } from "../types/requestContext.js";
+import type { CandidateActor } from "../types/candidateActor.js";
+import { isAdmissionSessionEnded } from "../lib/examSessionPolicy.js";
 import {
   loadAssignmentAuthority,
   type AssignmentAuthorityFailureReason,
@@ -21,8 +35,8 @@ import {
 /**
  * Dependency-injection seam for the assignment authority loader. Production
  * wires the real {@link loadAssignmentAuthority}; tests inject a throwing
- * stub to prove `authenticate` fails closed end-to-end (E14) without falling
- * back to `users.role`.
+ * stub to prove the account boundary fails closed end-to-end (E14) without
+ * falling back to `users.role`.
  */
 export type LoadAssignmentAuthorityFn = typeof loadAssignmentAuthority;
 
@@ -31,32 +45,188 @@ const AUTHORITY_401_REASONS = new Set<AssignmentAuthorityFailureReason>([
   "no_active_assignments",
 ]);
 
+type AuthFailure = {
+  statusCode: 401 | 403 | 500 | 503;
+  code: ErrorCode;
+};
+
+type AccountResolution =
+  | {
+      ok: true;
+      ctx: RuntimeRequestContext;
+      token: string;
+      authEpoch: number;
+    }
+  | { ok: false; failure: AuthFailure };
+
+type AdmissionSessionResolution =
+  | { ok: true; session: AdmissionSessionRow }
+  | { ok: false; failure: AuthFailure };
+
+/** Attempt statuses the continuity policy understands (domain union). */
+type AttemptStatus = ExamAttempt["status"];
+
 /**
- * ADR-030 D3 (#645): authenticates a roster candidate's admission session.
+ * Resolves the account authentication chain (ADR-030 D9.3): JWT signature and
+ * expiry → active user row → current authEpoch → active assignment authority.
  *
- * The session token is a 256-bit capability token looked up by its SHA-256
- * digest (no users row, no role assignments — the principal is the session
- * itself, org-anchored and exam-scoped). Every failure (unknown, expired,
- * revoked) is the same 401 AUTH_REQUIRED: no existence oracle. The
- * capability set is the FIXED Candidate own-scope subset the ADR grants the
- * credential subject — it never comes from user_role_assignments and never
- * widens beyond the session's single exam.
+ * Returns a failure descriptor instead of writing the reply so the three
+ * boundaries (`authenticateAccount`, `authenticateCandidateRuntime`,
+ * `resolveSessionPrincipal`) can apply their own optional/fallback rules
+ * without duplicating the chain.
  */
-async function authenticateAdmissionSession(
+async function resolveAccountContext(
+  deps: {
+    db: Parameters<typeof createUserRepo>[0];
+    loadAuthority: LoadAssignmentAuthorityFn;
+  },
+  token: string,
+  request: FastifyRequest,
+): Promise<AccountResolution> {
+  let payload: ReturnType<typeof verifyJWT>;
+  try {
+    payload = verifyJWT(token, getRuntimeConfig().authSecret.jwtSecret);
+  } catch {
+    return {
+      ok: false,
+      failure: { statusCode: 401, code: "AUTH_REQUIRED" },
+    };
+  }
+
+  let user: Awaited<
+    ReturnType<ReturnType<typeof createUserRepo>["findByOrganizationAndId"]>
+  >;
+  try {
+    user = await createUserRepo(deps.db).findByOrganizationAndId(
+      {
+        organizationId: payload.organizationId,
+        auditActorId: payload.actorId,
+      },
+      payload.actorId,
+    );
+  } catch (err) {
+    request.log.error(
+      { err, actorId: payload.actorId, requestId: request.id },
+      "Database error during authentication",
+    );
+    return {
+      ok: false,
+      failure: { statusCode: 500, code: "INTERNAL_ERROR" },
+    };
+  }
+
+  if (!user?.isActive) {
+    return {
+      ok: false,
+      failure: { statusCode: 401, code: "AUTH_REQUIRED" },
+    };
+  }
+
+  // #325: durable revocation authority. The token's authEpoch claim must
+  // equal the user's current credential generation; a mismatch means the
+  // epoch advanced after issuance (logout / password change / reset) and
+  // the token is revoked. Same generic failure surface as invalid or
+  // expired tokens — no epoch values, no reason distinction.
+  if (payload.authEpoch !== user.authEpoch) {
+    return {
+      ok: false,
+      failure: { statusCode: 401, code: "AUTH_REQUIRED" },
+    };
+  }
+
+  // The authoritative runtime authority is resolved from ACTIVE
+  // user_role_assignments. users.role / JWT role are compatibility
+  // projections only — never authority.
+  const lookupCtx: AccountRequestContext = {
+    actorId: user.id,
+    organizationId: user.organizationId,
+    role: user.role as Role,
+    permissions: [] as Permission[],
+    sessionId: "",
+  };
+  let authority: Awaited<ReturnType<LoadAssignmentAuthorityFn>>;
+  try {
+    authority = await deps.loadAuthority(deps.db, lookupCtx, user.id);
+  } catch (err) {
+    // The loader threw (unexpected failure). Treat identically to an
+    // operational / integrity failure: 503, never masquerade as 401,
+    // never fall back to users.role (E14 / ADR §3.9).
+    request.log.error(
+      { err, actorId: user.id, requestId: request.id },
+      "authenticate: assignment authority loader threw — fail closed",
+    );
+    return {
+      ok: false,
+      failure: { statusCode: 503, code: "AUTHZ_UNAVAILABLE" },
+    };
+  }
+  if (!authority.ok) {
+    // 401: the actor is genuinely not authorized (no active assignment).
+    // 503: an operational / integrity failure — never masquerade as auth
+    // failure, never fall back to users.role (ADR §3.9).
+    if (AUTHORITY_401_REASONS.has(authority.reason)) {
+      request.log.warn(
+        { actorId: user.id, reason: authority.reason },
+        "authenticate: no active assignment authority — deny login",
+      );
+      return {
+        ok: false,
+        failure: { statusCode: 401, code: "AUTH_REQUIRED" },
+      };
+    }
+    request.log.error(
+      { actorId: user.id, reason: authority.reason, requestId: request.id },
+      "authenticate: assignment authority resolution failed — fail closed",
+    );
+    return {
+      ok: false,
+      failure: { statusCode: 503, code: "AUTHZ_UNAVAILABLE" },
+    };
+  }
+
+  const ctx: RuntimeRequestContext = {
+    actorId: user.id,
+    organizationId: user.organizationId,
+    role: authority.authority.primaryRole as Role,
+    roles: authority.authority.activeRoles,
+    capabilities: authority.authority.capabilities,
+    // Legacy compatibility slot; documented non-authoritative. No
+    // production authz decision reads it.
+    permissions: [],
+    sessionId: deriveSessionId(token),
+  };
+
+  // Drift telemetry ONLY: the JWT role claim is advisory. A mismatch must
+  // NEVER widen access (it cannot — capabilities come from assignments,
+  // not the claim). Logged at debug so staging can spot stale sessions.
+  if (payload.role && payload.role !== authority.authority.primaryRole) {
+    request.log.debug(
+      {
+        actorId: user.id,
+        jwtRole: payload.role,
+        assignmentPrimary: authority.authority.primaryRole,
+      },
+      "auth.role_drift: JWT role claim differs from assignment primary (non-authoritative)",
+    );
+  }
+
+  return { ok: true, ctx, token, authEpoch: payload.authEpoch };
+}
+
+/**
+ * Resolves an admission-session cookie through the single
+ * {@link isAdmissionSessionEnded} policy. Unknown, revoked, expired and
+ * already-terminal sessions all yield the same 401; DB failures are 500.
+ */
+async function resolveAdmissionSession(
   fastify: {
     db: Parameters<typeof createAdmissionSessionRepo>[0];
-    log: FastifyRequest["log"];
     now: () => Date;
   },
   sessionToken: string,
   request: FastifyRequest,
-  reply: FastifyReply,
-): Promise<void> {
-  let session: Awaited<
-    ReturnType<
-      ReturnType<typeof createAdmissionSessionRepo>["findByIdByTokenDigest"]
-    >
-  >;
+): Promise<AdmissionSessionResolution> {
+  let session: AdmissionSessionRow | null;
   try {
     session = await createAdmissionSessionRepo(
       fastify.db,
@@ -66,56 +236,165 @@ async function authenticateAdmissionSession(
       { err, requestId: request.id },
       "Database error during admission-session authentication",
     );
-    return reply
-      .code(500)
-      .send(buildErrorResponse(request.id, "INTERNAL_ERROR"));
+    return {
+      ok: false,
+      failure: { statusCode: 500, code: "INTERNAL_ERROR" },
+    };
   }
+  if (!session) {
+    return {
+      ok: false,
+      failure: { statusCode: 401, code: "ADMISSION_SESSION_ENDED" },
+    };
+  }
+
+  let boundAttempt: {
+    status: AttemptStatus;
+    deadlineAt: Date | null;
+  } | null = null;
+  if (session.boundAttemptId !== null) {
+    try {
+      const attempt = await createAttemptRepo(fastify.db).findById(
+        {
+          organizationId: session.organizationId,
+          auditActorId: createCandidateActorId(session.candidateProfileId),
+        },
+        session.boundAttemptId,
+      );
+      boundAttempt = attempt
+        ? {
+            status: attempt.status as AttemptStatus,
+            deadlineAt: attempt.deadlineAt,
+          }
+        : null;
+    } catch (err) {
+      request.log.error(
+        { err, requestId: request.id },
+        "Database error during admission-session continuity resolution",
+      );
+      return {
+        ok: false,
+        failure: { statusCode: 500, code: "INTERNAL_ERROR" },
+      };
+    }
+  }
+
+  // A bound id with no readable attempt row is an integrity failure: fail
+  // closed rather than treating the session as unbound.
+  if (session.boundAttemptId !== null && boundAttempt === null) {
+    return {
+      ok: false,
+      failure: { statusCode: 401, code: "ADMISSION_SESSION_ENDED" },
+    };
+  }
+
   if (
-    !session ||
-    session.revokedAt !== null ||
-    session.expiresAt.getTime() <= fastify.now().getTime()
+    isAdmissionSessionEnded(
+      {
+        revokedAt: session.revokedAt,
+        expiresAt: session.expiresAt,
+        boundAttempt,
+      },
+      fastify.now(),
+    )
   ) {
-    return reply
-      .code(401)
-      .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
+    return {
+      ok: false,
+      failure: { statusCode: 401, code: "ADMISSION_SESSION_ENDED" },
+    };
   }
-  const capabilities: readonly PermissionKey[] = [
-    "exam.take",
-    "attempt.view_own",
-    "attempt.start",
-    "attempt.answer.save",
-    "attempt.submit",
-    "attempt.restore",
-    "attempt.heartbeat.send",
-  ];
-  const ctx: RuntimeRequestContext = {
-    ...createCandidateSessionRequestContext({
-      organizationId: session.organizationId,
-      candidateId: session.candidateProfileId,
-      examId: session.examId,
-      sessionId: session.id,
-    }),
-    roles: ["Candidate"],
-    capabilities,
-  };
-  request.ctx = ctx;
-  request.log = request.log.child({
-    principal: "candidate_session",
-    candidateId: session.candidateProfileId,
-    organizationId: session.organizationId,
-  });
+
+  return { ok: true, session };
 }
 
 /**
- * Fastify plugin that registers authentication and authorization decorators
- * on the Fastify instance. Provides {@link authenticate} for JWT-based
- * request authentication and {@link requireCapability}/{@link requireRole}
- * for route-level authorization guards.
+ * Builds the roster adapter's converged principal (ADR-030 D9.2). The
+ * `onAttemptCreated` closure is mandatory and binds only the session's own
+ * `bound_attempt_id`; it can never be overridden by a route.
+ */
+function buildAdmissionCandidateActor(
+  fastify: { now: () => Date },
+  session: AdmissionSessionRow,
+): CandidateActor {
+  const authenticatedAt = fastify.now();
+  const tenant = {
+    organizationId: session.organizationId,
+    auditActorId: createCandidateActorId(session.candidateProfileId),
+  };
+  return {
+    organizationId: session.organizationId,
+    candidateId: session.candidateProfileId,
+    examScope: { kind: "single", examId: session.examId },
+    eligibilityMode: "session_scoped",
+    sessionRef: { kind: "admission_session", id: session.id },
+    auditActorId: createCandidateActorId(session.candidateProfileId),
+    capabilities: CANDIDATE_SESSION_CAPABILITIES,
+    onAttemptCreated: async (tx, attemptId) => {
+      await createAdmissionSessionRepo(tx).bindAttemptIfAbsent(
+        tenant,
+        session.id,
+        attemptId,
+        authenticatedAt,
+      );
+    },
+  };
+}
+
+/**
+ * Account-session probe for the UNAUTHENTICATED admission entries (ADR-030
+ * D3 dual-principal exclusion). Runs the FULL account chain; a valid account
+ * session means the browser is already logged in, so redeem/recovery-claim
+ * must fail closed instead of silently stacking two principals.
  *
- * `authenticate` resolves the actor's authority from ACTIVE
- * `user_role_assignments` rows (union-of-assignments authority) — NOT from `users.role` or the
- * JWT `role` claim. The JWT claim is telemetry only. All integrity / DB
- * failures fail closed; none fall back to `users.role`.
+ * Invalid/expired tokens are treated as absent (they must not block roster
+ * entry). Operational failures are reported separately so the caller can
+ * fail closed.
+ */
+export async function accountSessionTokenStatus(
+  deps: {
+    db: Parameters<typeof createUserRepo>[0];
+    loadAuthority?: LoadAssignmentAuthorityFn;
+  },
+  token: string,
+  request: FastifyRequest,
+): Promise<"valid" | "invalid" | "unavailable"> {
+  const resolved = await resolveAccountContext(
+    {
+      db: deps.db,
+      loadAuthority: deps.loadAuthority ?? loadAssignmentAuthority,
+    },
+    token,
+    request,
+  );
+  if (resolved.ok) return "valid";
+  return resolved.failure.statusCode === 401 ? "invalid" : "unavailable";
+}
+
+function sendFailure(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  failure: AuthFailure,
+): FastifyReply {
+  return reply
+    .code(failure.statusCode)
+    .send(buildErrorResponse(request.id, failure.code));
+}
+
+/**
+ * Fastify plugin that registers the THREE authentication boundaries ADR-030
+ * D9.3 requires, plus the authorization decorators:
+ *
+ *   - `authenticateAccount` — account-only routes. Never parses
+ *     `admission-session`; a roster principal is unauthenticated here.
+ *   - `authenticateCandidateRuntime` — candidate exam routes. Accepts an
+ *     account with a candidate profile or a roster admission session and
+ *     produces the single {@link CandidateActor}.
+ *   - `resolveSessionPrincipal` — `/auth/me` and `/auth/logout` only. Resolves
+ *     both cookie families into a discriminated session principal without
+ *     constructing `CandidateActor` (admins/teachers have no candidate
+ *     profile but still need `/auth/me`).
+ *
+ * The legacy umbrella `fastify.authenticateAccount` is deliberately not provided.
  */
 export interface AuthPluginOptions {
   /** Override the assignment authority loader (test seam; default: real). */
@@ -128,184 +407,232 @@ export function buildAuthPlugin(
   const loadAuthority =
     options.loadAssignmentAuthority ?? loadAssignmentAuthority;
   const authPlugin: FastifyPluginAsync = async (fastify) => {
-    const jwtSecret = getRuntimeConfig().authSecret.jwtSecret;
-    /**
-     * Pre-handler that authenticates a request via the `auth-token` cookie.
-     * Verifies the JWT, loads the user from the database, resolves the
-     * assignment-backed authority, and populates `request.ctx`. Replies 401
-     * on missing/invalid token, inactive user, or no active assignment; 503
-     * AUTHZ_UNAVAILABLE on assignment-authority failure (never 401 for an
-     * operational failure — that would hide an authz-system outage). A DB
-     * failure while loading the user row is 500 INTERNAL_ERROR, also never 401.
-     */
-    const authenticateFn = async (
+    const authenticateAccount = async (
       request: FastifyRequest,
       reply: FastifyReply,
     ) => {
-      let token: string | undefined;
-      try {
-        token = request.cookies["auth-token"];
-        if (!token) {
-          // ADR-030 D3 (#645): no account cookie — try the admission-session
-          // cookie (the roster candidate's ONLY credential). The session
-          // token is a high-entropy capability token (SHA-256 digest lookup);
-          // an unknown/expired/revoked session is the same 401 as a missing
-          // one (no existence oracle).
-          const sessionToken = request.cookies["admission-session"];
-          if (sessionToken) {
-            return authenticateAdmissionSession(
-              fastify,
-              sessionToken,
-              request,
-              reply,
-            );
-          }
-          return reply
-            .code(401)
-            .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
-        }
-      } catch {
+      const token = request.cookies["auth-token"];
+      if (!token) {
+        const presentedAdmission =
+          typeof request.cookies["admission-session"] === "string";
         return reply
           .code(401)
-          .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
-      }
-
-      let payload: Awaited<ReturnType<typeof verifyJWT>>;
-      try {
-        payload = verifyJWT(token, jwtSecret);
-      } catch {
-        return reply
-          .code(401)
-          .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
-      }
-
-      let user: Awaited<
-        ReturnType<ReturnType<typeof createUserRepo>["findByOrganizationAndId"]>
-      >;
-      try {
-        user = await createUserRepo(fastify.db).findByOrganizationAndId(
-          {
-            kind: "user" as const,
-            actorId: payload.actorId,
-            organizationId: payload.organizationId,
-            role: payload.role,
-            permissions: [],
-            sessionId: "",
-          },
-          payload.actorId,
-        );
-      } catch (err) {
-        fastify.log.error(
-          { err, actorId: payload.actorId, requestId: request.id },
-          "Database error during authentication",
-        );
-        return reply
-          .code(500)
-          .send(buildErrorResponse(request.id, "INTERNAL_ERROR"));
-      }
-
-      if (!user?.isActive) {
-        return reply
-          .code(401)
-          .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
-      }
-
-      // #325: durable revocation authority. The token's authEpoch claim must
-      // equal the user's current credential generation; a mismatch means the
-      // epoch advanced after issuance (logout / password change / reset) and
-      // the token is revoked. Same generic failure surface as invalid or
-      // expired tokens — no epoch values, no reason distinction.
-      if (payload.authEpoch !== user.authEpoch) {
-        return reply
-          .code(401)
-          .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
-      }
-
-      // The authoritative runtime authority is resolved from ACTIVE
-      // user_role_assignments. users.role / JWT role are compatibility
-      // projections only — never authority.
-      const lookupCtx = {
-        kind: "user" as const,
-        actorId: user.id,
-        organizationId: user.organizationId,
-        role: user.role as Role,
-        permissions: [] as Permission[],
-        sessionId: "",
-      };
-      let authority: Awaited<ReturnType<LoadAssignmentAuthorityFn>>;
-      try {
-        authority = await loadAuthority(fastify.db, lookupCtx, user.id);
-      } catch (err) {
-        // The loader threw (unexpected failure). Treat identically to an
-        // operational / integrity failure: 503, never masquerade as 401,
-        // never fall back to users.role (E14 / ADR §3.9).
-        fastify.log.error(
-          { err, actorId: user.id, requestId: request.id },
-          "authenticate: assignment authority loader threw — fail closed",
-        );
-        return reply
-          .code(503)
-          .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
-      }
-      if (!authority.ok) {
-        // 401: the actor is genuinely not authorized (no active assignment).
-        // 503: an operational / integrity failure — never masquerade as auth
-        // failure, never fall back to users.role (ADR §3.9).
-        if (AUTHORITY_401_REASONS.has(authority.reason)) {
-          fastify.log.warn(
-            { actorId: user.id, reason: authority.reason },
-            "authenticate: no active assignment authority — deny login",
+          .send(
+            buildErrorResponse(
+              request.id,
+              presentedAdmission ? "ADMISSION_SESSION_ENDED" : "AUTH_REQUIRED",
+            ),
           );
-          return reply
-            .code(401)
-            .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
-        }
-        fastify.log.error(
-          { actorId: user.id, reason: authority.reason, requestId: request.id },
-          "authenticate: assignment authority resolution failed — fail closed",
-        );
-        return reply
-          .code(503)
-          .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
       }
-
-      const ctx: RuntimeRequestContext = {
-        kind: "user" as const,
-        actorId: user.id,
-        organizationId: user.organizationId,
-        role: authority.authority.primaryRole as Role,
-        roles: authority.authority.activeRoles,
-        capabilities: authority.authority.capabilities,
-        // Legacy compatibility slot; documented non-authoritative. No
-        // production authz decision reads it.
-        permissions: [],
-        sessionId: deriveSessionId(token),
-      };
-      request.ctx = ctx;
-
-      // Drift telemetry ONLY: the JWT role claim is advisory. A mismatch must
-      // NEVER widen access (it cannot — capabilities come from assignments,
-      // not the claim). Logged at debug so staging can spot stale sessions.
-      if (payload.role && payload.role !== authority.authority.primaryRole) {
-        request.log.debug(
-          {
-            actorId: user.id,
-            jwtRole: payload.role,
-            assignmentPrimary: authority.authority.primaryRole,
-          },
-          "auth.role_drift: JWT role claim differs from assignment primary (non-authoritative)",
-        );
+      const resolved = await resolveAccountContext(
+        { db: fastify.db, loadAuthority },
+        token,
+        request,
+      );
+      if (!resolved.ok) {
+        return sendFailure(request, reply, resolved.failure);
       }
-
+      request.ctx = resolved.ctx;
       request.log = request.log.child({
-        actorId: user.id,
-        actorRole: authority.authority.primaryRole,
-        organizationId: user.organizationId,
+        actorId: resolved.ctx.actorId,
+        actorRole: resolved.ctx.role,
+        organizationId: resolved.ctx.organizationId,
       });
     };
 
-    Object.assign(authenticateFn, { _isAuthenticate: true });
-    fastify.decorate("authenticate", authenticateFn);
+    const authenticateCandidateRuntime = async (
+      request: FastifyRequest,
+      reply: FastifyReply,
+    ) => {
+      const accountToken = request.cookies["auth-token"];
+      const admissionToken = request.cookies["admission-session"];
+
+      if (accountToken) {
+        const resolved = await resolveAccountContext(
+          { db: fastify.db, loadAuthority },
+          accountToken,
+          request,
+        );
+        if (!resolved.ok) {
+          return sendFailure(request, reply, resolved.failure);
+        }
+        let profile: Awaited<
+          ReturnType<ReturnType<typeof createCandidateRepo>["findByUserId"]>
+        >;
+        try {
+          profile = await createCandidateRepo(fastify.db).findByUserId(
+            {
+              organizationId: resolved.ctx.organizationId,
+              auditActorId: resolved.ctx.actorId,
+            },
+            resolved.ctx.actorId,
+          );
+        } catch (err) {
+          request.log.error(
+            { err, requestId: request.id },
+            "Database error during candidate profile resolution",
+          );
+          return sendFailure(request, reply, {
+            statusCode: 500,
+            code: "INTERNAL_ERROR",
+          });
+        }
+        // Authenticated account WITHOUT a candidate profile (Admin, Teacher,
+        // Proctor, Grader, Maintainer): the candidate runtime is not theirs.
+        if (!profile) {
+          return sendFailure(request, reply, {
+            statusCode: 403,
+            code: "PERMISSION_DENIED",
+          });
+        }
+        const actor: CandidateActor = {
+          organizationId: resolved.ctx.organizationId,
+          candidateId: profile.id,
+          examScope: { kind: "all" },
+          eligibilityMode: "enrollment",
+          sessionRef: {
+            kind: "account_session",
+            id: resolved.ctx.sessionId,
+          },
+          auditActorId: resolved.ctx.actorId,
+          capabilities: resolved.ctx.capabilities,
+        };
+        request.ctx = resolved.ctx;
+        request.candidateActor = actor;
+        request.log = request.log.child({
+          actorId: resolved.ctx.actorId,
+          actorRole: resolved.ctx.role,
+          organizationId: resolved.ctx.organizationId,
+        });
+        return;
+      }
+
+      if (!admissionToken) {
+        return reply
+          .code(401)
+          .send(buildErrorResponse(request.id, "AUTH_REQUIRED"));
+      }
+
+      const resolved = await resolveAdmissionSession(
+        { db: fastify.db, now: fastify.now },
+        admissionToken,
+        request,
+      );
+      if (!resolved.ok) {
+        return sendFailure(request, reply, resolved.failure);
+      }
+      const actor = buildAdmissionCandidateActor(fastify, resolved.session);
+      request.candidateActor = actor;
+      request.log = request.log.child({
+        principal: "candidate_session",
+        candidateId: actor.candidateId,
+        organizationId: actor.organizationId,
+      });
+    };
+
+    const resolveSessionPrincipal = (options?: { optional?: boolean }) => {
+      const optional = options?.optional === true;
+      return async (request: FastifyRequest, reply: FastifyReply) => {
+        const accountToken = request.cookies["auth-token"];
+        const admissionToken = request.cookies["admission-session"];
+
+        let account: NonNullable<
+          FastifyRequest["sessionPrincipals"]
+        >["account"] = null;
+        let admission: NonNullable<
+          FastifyRequest["sessionPrincipals"]
+        >["admission"] = null;
+        let operationalFailure: AuthFailure | null = null;
+
+        if (accountToken) {
+          const resolved = await resolveAccountContext(
+            { db: fastify.db, loadAuthority },
+            accountToken,
+            request,
+          );
+          if (resolved.ok) {
+            account = {
+              kind: "account",
+              ctx: resolved.ctx,
+              token: resolved.token,
+              authEpoch: resolved.authEpoch,
+            };
+          } else if (resolved.failure.statusCode !== 401) {
+            operationalFailure = resolved.failure;
+          }
+        }
+
+        if (admissionToken) {
+          const resolved = await resolveAdmissionSession(
+            { db: fastify.db, now: fastify.now },
+            admissionToken,
+            request,
+          );
+          if (resolved.ok) {
+            admission = {
+              kind: "admission_session",
+              session: resolved.session,
+            };
+          } else if (resolved.failure.statusCode !== 401) {
+            operationalFailure = resolved.failure;
+          }
+        }
+
+        request.sessionPrincipals = {
+          account,
+          admission,
+          presentedAccountToken: typeof accountToken === "string",
+          presentedAdmissionSession: typeof admissionToken === "string",
+        };
+
+        const effective = account ?? admission;
+        if (effective) {
+          request.log = request.log.child(
+            effective.kind === "account"
+              ? {
+                  actorId: effective.ctx.actorId,
+                  actorRole: effective.ctx.role,
+                  organizationId: effective.ctx.organizationId,
+                }
+              : {
+                  principal: "candidate_session",
+                  candidateId: effective.session.candidateProfileId,
+                  organizationId: effective.session.organizationId,
+                },
+          );
+          return;
+        }
+        if (optional) return;
+        if (operationalFailure) {
+          return sendFailure(request, reply, operationalFailure);
+        }
+        // Zero-oracle split: no auth-token + an admission-session cookie
+        // presented → ADMISSION_SESSION_ENDED; otherwise AUTH_REQUIRED.
+        return reply
+          .code(401)
+          .send(
+            buildErrorResponse(
+              request.id,
+              !accountToken && admissionToken
+                ? "ADMISSION_SESSION_ENDED"
+                : "AUTH_REQUIRED",
+            ),
+          );
+      };
+    };
+
+    Object.assign(authenticateAccount, { _isAuthenticate: true });
+    fastify.decorate("authenticateAccount", authenticateAccount);
+
+    Object.assign(authenticateCandidateRuntime, {
+      _isAuthenticate: true,
+    });
+    fastify.decorate(
+      "authenticateCandidateRuntime",
+      authenticateCandidateRuntime,
+    );
+
+    fastify.decorate("resolveSessionPrincipal", resolveSessionPrincipal);
 
     /**
      * Returns a pre-handler that checks whether the authenticated actor's role
@@ -313,9 +640,7 @@ export function buildAuthPlugin(
      * 403 if the role is not in the allowed list.
      *
      * Tagged with `_isRequireRole: true` so conformance tests can distinguish a
-     * legacy role gate from a capability gate by reference identity / marker
-     * (mirroring the existing `_isAuthenticate` pattern). Capability-gated routes must NOT
-     * carry a role gate; the conformance test asserts this is zero.
+     * legacy role gate from a capability gate by reference identity / marker.
      */
     fastify.decorate("requireRole", (roles: Role[]) => {
       const handler = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -338,26 +663,14 @@ export function buildAuthPlugin(
 
     // The legacy `requireRole` decorator has zero production route consumers;
     // it is retained solely as the test-fixture seam for the whole-app
-    // zero-requireRole regression lock's negative control (it lets the
-    // conformance test prove the classifier detects a synthetic role gate).
+    // zero-requireRole regression lock's negative control.
     // The authoritative capability gate is `requireCapability` below.
 
     /**
      * Returns a pre-handler that checks the authenticated actor's EFFECTIVE
-     * capability set for a Phase 3 {@link PermissionKey} (union-of-assignments runtime
-     * authority). This is the capability gate replacing `requireRole` on
-     * sensitive routes.
-     *
-     * Decision: consults `ctx.capabilities` — the union of every active role
-     * assignment's preset, resolved at authenticate time from
-     * `user_role_assignments` (NOT from `users.role` or a single primary role).
-     * A multi-role actor (e.g. primary Candidate + secondary Teacher) holds the
-     * union of both presets. Replies 401 if no ctx, 403 if the capability set
-     * lacks the permission.
-     *
-     * NOTE: this base decorator is capability-only. Resource-aware checks
-     * (org-anchor / ownership via resolvers) are layered on top in the route
-     * preHandler chain (Step 3 resolvers) — not here.
+     * capability set for a Phase 3 {@link PermissionKey} (union-of-assignments
+     * runtime authority). This is the capability gate replacing `requireRole`
+     * on sensitive routes.
      */
     fastify.decorate("requireCapability", (permission: PermissionKey) => {
       const preHandler: AuthzPreHandler = async (request, reply) => {

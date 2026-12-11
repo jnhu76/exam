@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RequestContext } from "@exam/domain";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { schema } from "../schema/pg.js";
 import { getIsolatedTestDb } from "../testDb.js";
@@ -14,11 +14,14 @@ import { createRecoveryRepo } from "./recoveryRepo.js";
  * Cross-org join-read contract (R-DB-1).
  *
  * The linked columns (candidate_profiles.user_id, exam_attempts.candidate_id,
- * attempt_grading_entries.attempt_id) are GLOBAL foreign keys, so a row in the
- * caller org can legitimately reference a row of ANOTHER org. Every read path
- * that joins across those edges must therefore carry the same-org predicate on
- * the joined table (or fail closed) — an org-scoped WHERE on the driving table
- * alone does not stop a foreign-org joined row from being projected.
+ * attempt_grading_entries.attempt_id) are foreign keys across tables that may
+ * be org-partitioned, so every read path that joins across those edges carries
+ * the same-org predicate on the joined table (or fails closed) — an org-scoped
+ * WHERE on the driving table alone does not stop a foreign-org joined row
+ * from being projected. Migration 0054 seals candidate_profiles.user_id at the
+ * composite-FK level; the cross-org fixtures below therefore materialize the
+ * legacy anomaly inside a rolled-back transaction (defense in depth for data
+ * written before the constraint or by a constraint-disabled repair path).
  *
  * The recovery aggregate already implements the convention (same-org User join
  * + null-displayName fail-closed); these tests pin the same contract for the
@@ -28,7 +31,6 @@ import { createRecoveryRepo } from "./recoveryRepo.js";
 
 function context(organizationId: string, actorId: string): RequestContext {
   return {
-    kind: "user" as const,
     actorId,
     organizationId,
     role: "Admin",
@@ -38,6 +40,32 @@ function context(organizationId: string, actorId: string): RequestContext {
 }
 
 const NOW = new Date("2026-01-01T00:00:00.000Z");
+const LEGACY_ROLLBACK = Symbol("legacy-cross-org-profile-rollback");
+
+/**
+ * Materializes a legacy cross-org candidate-profile anomaly for the read-guard
+ * tests. Migration 0054 makes the row unrepresentable in the live schema, so
+ * this fixture transaction drops the constraint, runs `fn` on the SAME
+ * transaction, then rolls the DDL and every row back.
+ */
+async function withLegacyCrossOrgProfile<T>(
+  handle: Database,
+  fn: (tx: Database) => Promise<T>,
+): Promise<T> {
+  let result!: T;
+  try {
+    await handle.transaction(async (tx) => {
+      await tx.execute(
+        sql`ALTER TABLE "candidate_profiles" DROP CONSTRAINT "candidate_profiles_org_user_fk"`,
+      );
+      result = await fn(tx as unknown as Database);
+      throw LEGACY_ROLLBACK;
+    });
+  } catch (err) {
+    if (err !== LEGACY_ROLLBACK) throw err;
+  }
+  return result;
+}
 
 interface Fixture {
   organizationId: string;
@@ -355,7 +383,6 @@ describe("cross-org join reads stay tenant-scoped", () => {
   }, 30_000);
 
   it("findCandidateWithUser does not project a foreign-org User through the candidate-profile join", async () => {
-    const repo = createGradingQueueRepo(db);
     const foreignOrgId = randomUUID();
     const foreignUserId = randomUUID();
     const brokenProfileId = randomUUID();
@@ -367,30 +394,36 @@ describe("cross-org join reads stay tenant-scoped", () => {
       role: "Candidate",
       passwordHash: "FOREIGN-HASH-B",
     });
-    // FK-legitimate anomaly: the profile is in the caller org, but its
-    // user_id points at another org's User (global FK, no org composite).
-    await db.insert(schema.candidateProfiles).values({
-      id: brokenProfileId,
-      organizationId: fx.organizationId,
-      userId: foreignUserId,
-      fields: {},
-      createdAt: NOW,
-      updatedAt: NOW,
-    });
     try {
-      const control = await repo.findCandidateWithUser(fx.ctx, fx.candidateId);
+      const { control, broken } = await withLegacyCrossOrgProfile(
+        db,
+        async (tx) => {
+          // Legacy anomaly: the profile is in the caller org, but its
+          // user_id points at another org's User.
+          await tx.insert(schema.candidateProfiles).values({
+            id: brokenProfileId,
+            organizationId: fx.organizationId,
+            userId: foreignUserId,
+            fields: {},
+            createdAt: NOW,
+            updatedAt: NOW,
+          });
+          const repo = createGradingQueueRepo(tx);
+          return {
+            control: await repo.findCandidateWithUser(fx.ctx, fx.candidateId),
+            broken: await repo.findCandidateWithUser(fx.ctx, brokenProfileId),
+          };
+        },
+      );
+
       expect(control).not.toBeNull();
       expect(control!.user?.organizationId).toBe(fx.organizationId);
       expect(control!.user?.name).toBe("Candidate A");
 
       // The foreign User's identity (name, passwordHash) must never be
       // projected into the caller's process through this join.
-      const broken = await repo.findCandidateWithUser(fx.ctx, brokenProfileId);
       expect(broken).toBeNull();
     } finally {
-      await db
-        .delete(schema.candidateProfiles)
-        .where(eq(schema.candidateProfiles.id, brokenProfileId));
       await db.delete(schema.users).where(eq(schema.users.id, foreignUserId));
       await db
         .delete(schema.organizations)
@@ -823,7 +856,6 @@ describe("cross-org join reads stay tenant-scoped", () => {
   });
 
   it("listIncidentQueue fails closed when an anchored candidate's user is foreign (RECOVERY_QUEUE_CANDIDATE_BROKEN)", async () => {
-    const repo = createRecoveryRepo(db);
     const foreignOrgId = randomUUID();
     const foreignUserId = randomUUID();
     const brokenProfileId = randomUUID();
@@ -834,43 +866,36 @@ describe("cross-org join reads stay tenant-scoped", () => {
       name: "FOREIGN-CANDIDATE-B-NAME",
       role: "Candidate",
     });
-    await db.insert(schema.candidateProfiles).values({
-      id: brokenProfileId,
-      organizationId: fx.organizationId,
-      userId: foreignUserId,
-      fields: {},
-      createdAt: NOW,
-      updatedAt: NOW,
-    });
-    const incidentId = await insertIncident(db, fx, {
-      examId: fx.examId,
-      candidateId: brokenProfileId,
-      description: "cross-org anchored candidate",
-    });
     try {
-      // Same corruption contract as the incident aggregate: a queue candidate
-      // whose same-org User cannot resolve is tenant-graph corruption and
-      // must fail closed, never project the foreign org's display name.
-      await expect(
-        repo.listIncidentQueue(fx.ctx, { limit: 20 }),
-      ).rejects.toMatchObject({
-        name: "AuthzUnavailableError",
-        code: "AUTHZ_UNAVAILABLE",
-        statusCode: 503,
-        message: expect.stringContaining("RECOVERY_QUEUE_CANDIDATE_BROKEN"),
+      await withLegacyCrossOrgProfile(db, async (tx) => {
+        await tx.insert(schema.candidateProfiles).values({
+          id: brokenProfileId,
+          organizationId: fx.organizationId,
+          userId: foreignUserId,
+          fields: {},
+          createdAt: NOW,
+          updatedAt: NOW,
+        });
+        await insertIncident(tx, fx, {
+          examId: fx.examId,
+          candidateId: brokenProfileId,
+          description: "cross-org anchored candidate",
+        });
+
+        // Same corruption contract as the incident aggregate: a queue
+        // candidate whose same-org User cannot resolve is tenant-graph
+        // corruption and must fail closed, never project the foreign org's
+        // display name.
+        await expect(
+          createRecoveryRepo(tx).listIncidentQueue(fx.ctx, { limit: 20 }),
+        ).rejects.toMatchObject({
+          name: "AuthzUnavailableError",
+          code: "AUTHZ_UNAVAILABLE",
+          statusCode: 503,
+          message: expect.stringContaining("RECOVERY_QUEUE_CANDIDATE_BROKEN"),
+        });
       });
     } finally {
-      await db
-        .delete(schema.examIncidents)
-        .where(
-          and(
-            eq(schema.examIncidents.organizationId, fx.organizationId),
-            eq(schema.examIncidents.id, incidentId),
-          ),
-        );
-      await db
-        .delete(schema.candidateProfiles)
-        .where(eq(schema.candidateProfiles.id, brokenProfileId));
       await db.delete(schema.users).where(eq(schema.users.id, foreignUserId));
       await db
         .delete(schema.organizations)

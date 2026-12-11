@@ -110,7 +110,11 @@ function ExamLayoutContent() {
               {t("examLayout.myExams")}
             </NavLink>
           </Button>
-          <NotificationBell />
+          {/* ADR-030 Q11-c: notifications are ACCOUNT-only. A roster
+              credential session must not poll them — the resulting
+              zero-oracle 401 would falsely land the candidate on the
+              session-ended page. */}
+          {!isCredentialSession(user) && <NotificationBell />}
           {/* The display name is the only unbounded-width header item; below
               sm it collapses into the avatar (trigger keeps its aria-label). */}
           <span className="mx-2 hidden h-4 w-px bg-border sm:block" />

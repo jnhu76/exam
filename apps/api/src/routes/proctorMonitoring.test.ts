@@ -22,7 +22,7 @@ import { createAuditLogRepo } from "@exam/db/repository/auditLogRepo";
  * admin/candidate sessions; the monitoring routes are the system under test.
  */
 const combinedPlugin: FastifyPluginAsync = async (fastify) => {
-  // Note: buildTestApp registers authPlugin (fastify.authenticate/requireRole)
+  // Note: buildTestApp registers authPlugin (fastify.authenticateAccount/requireRole)
   // automatically. We only need business routes here.
   await fastify.register(courseRoutes);
   await fastify.register(questionRoutes);
@@ -100,7 +100,6 @@ describe("proctor monitoring API", () => {
   ): Promise<void> {
     await createClientEventRepo(ctx.db).createMany(
       {
-        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate",
@@ -371,7 +370,6 @@ describe("proctor monitoring API", () => {
       // Verify audit event was written.
       const { items } = await createAuditLogRepo(ctx.db).listPaginatedFiltered(
         {
-          kind: "user" as const,
           actorId: ctx.admin.id,
           organizationId: ctx.org.id,
           targetOrganizationId: ctx.org.id,
@@ -468,7 +466,6 @@ describe("proctor monitoring API", () => {
 
       const { items } = await createAuditLogRepo(ctx.db).listPaginatedFiltered(
         {
-          kind: "user" as const,
           actorId: ctx.admin.id,
           organizationId: ctx.org.id,
           targetOrganizationId: ctx.org.id,
@@ -516,7 +513,6 @@ describe("proctor monitoring API", () => {
       expect(response.statusCode).toBe(400);
       const { items } = await createAuditLogRepo(ctx.db).listPaginatedFiltered(
         {
-          kind: "user" as const,
           actorId: ctx.admin.id,
           organizationId: ctx.org.id,
           targetOrganizationId: ctx.org.id,

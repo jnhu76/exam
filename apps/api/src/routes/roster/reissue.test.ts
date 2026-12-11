@@ -56,17 +56,26 @@ function adminCookies() {
   return { cookies: { "auth-token": ctx.adminToken } };
 }
 
-function cookieFrom(
+function setCookieLine(
   response: { headers: Record<string, unknown> },
   name: string,
 ): string {
   const setCookie = response.headers["set-cookie"] as unknown;
   const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
-  const line = lines.find((entry) => String(entry).startsWith(`${name}=`)) as
-    | string
-    | undefined;
+  const line = lines.find((entry) => String(entry).startsWith(`${name}=`));
   if (!line) throw new Error(`${name} cookie missing from response`);
-  return line.split(";")[0]!.split("=").slice(1).join("=");
+  return String(line);
+}
+
+function cookieFrom(
+  response: { headers: Record<string, unknown> },
+  name: string,
+): string {
+  return setCookieLine(response, name)
+    .split(";")[0]!
+    .split("=")
+    .slice(1)
+    .join("=");
 }
 
 function hasClearedCookie(
@@ -330,6 +339,9 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     expect(known.statusCode, known.body).toBe(200);
     const requestId = known.json().requestId as string;
     const recoveryDevice = cookieFrom(known, "recovery-device");
+    const recoveryDeviceLine = setCookieLine(known, "recovery-device");
+    expect(recoveryDeviceLine).toMatch(/HttpOnly/);
+    expect(recoveryDeviceLine).toContain("Path=/api/admission-sessions");
     expect(known.body).not.toMatch(/token|digest/i);
 
     const unknown = await recoveryRequest(fixture, "does-not-exist");
@@ -387,13 +399,33 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
         .statusCode,
     ).toBe(409);
 
+    // ADR-030 D3 dual-principal exclusion: a VALID account session blocks the
+    // claim (409 ACCOUNT_SESSION_ACTIVE) without consuming the request.
+    const blockedClaim = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-claim",
+      payload: { requestId },
+      cookies: {
+        "recovery-device": recoveryDevice!,
+        "auth-token": ctx.adminToken,
+      },
+    });
+    expect(blockedClaim.statusCode, blockedClaim.body).toBe(409);
+    expect(blockedClaim.json().error.code).toBe("ACCOUNT_SESSION_ACTIVE");
+
     // Correct device + request: exactly one new session, cookie-only delivery.
     const claimed = await claim(requestId, recoveryDevice);
     expect(claimed.statusCode, claimed.body).toBe(200);
     expect(claimed.json()).toEqual({ reissued: true, examId: fixture.examId });
     expect(claimed.body).not.toMatch(/token|digest/i);
     const newSessionCookie = cookieFrom(claimed, "admission-session");
+    expect(setCookieLine(claimed, "admission-session")).toMatch(/HttpOnly/);
     expect(hasClearedCookie(claimed, "recovery-device")).toBe(true);
+    // The clear must target the SAME path the recovery cookie was issued on,
+    // otherwise the browser keeps the stale scoped copy.
+    expect(setCookieLine(claimed, "recovery-device")).toContain(
+      "Path=/api/admission-sessions",
+    );
 
     const sessions = await ctx.db
       .select()
@@ -486,15 +518,17 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     });
     expect(rescan.statusCode, rescan.body).toBe(409);
 
-    // Q11-c regression: the admission-session principal has no client-events.
+    // Q11-c regression: client-events is an ACCOUNT-only route, so the
+    // roster principal is unauthenticated there. The zero-oracle 401 carries
+    // ADMISSION_SESSION_ENDED because the admission cookie was presented.
     const telemetry = await ctx.app.inject({
       method: "POST",
       url: "/api/client-events",
       payload: { events: [] },
       cookies: { "admission-session": newSessionCookie },
     });
-    expect(telemetry.statusCode, telemetry.body).toBe(403);
-    expect(telemetry.json().error.code).toBe("PERMISSION_DENIED");
+    expect(telemetry.statusCode, telemetry.body).toBe(401);
+    expect(telemetry.json().error.code).toBe("ADMISSION_SESSION_ENDED");
   });
 
   it("C2: session revoke blocks the old device but does not submit; recovery via reissue + takeover + claim", async () => {

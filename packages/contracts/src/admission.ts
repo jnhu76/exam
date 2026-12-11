@@ -195,3 +195,106 @@ export const AdmissionRecoveryClaimResponseSchema = z
     examId: z.string().uuid(),
   })
   .strict();
+
+// ── Admission console read model (ADR-030 D6, #645) ──────────────────
+//
+// The operator-facing, exam-scoped READ surface. It is the ONLY discovery
+// entry for rosterEntryId / sessionId / lease_generation: E2E and operations
+// must not depend on ids remembered from earlier command responses.
+//
+// SECURITY INVARIANTS: no credential/session/lease raw token or digest is
+// ever present in these shapes. The only token-shaped value on the whole
+// admission surface remains the one-time `IssuedAdmissionCredential.token`.
+
+export const AdmissionCredentialStatusEnum = z.enum([
+  "issued",
+  "consumed",
+  "revoked",
+  "expired",
+]);
+
+export const AdmissionConsoleCredentialSchema = z.object({
+  credentialId: z.string().uuid(),
+  rosterEntryId: z.string().uuid(),
+  /** Derived at read time: revoked > consumed > expired > issued. */
+  status: AdmissionCredentialStatusEnum,
+  issuedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  consumedAt: z.string().datetime().nullable(),
+  revokedAt: z.string().datetime().nullable(),
+});
+
+export const AdmissionConsoleCredentialListSchema = z.array(
+  AdmissionConsoleCredentialSchema,
+);
+
+export const AdmissionSessionStatusEnum = z.enum([
+  "active",
+  "revoked",
+  "expired",
+  "ended",
+]);
+
+export const AdmissionConsoleSessionSchema = z.object({
+  sessionId: z.string().uuid(),
+  rosterEntryId: z.string().uuid(),
+  candidateProfileId: z.string().uuid(),
+  boundAttemptId: z.string().uuid().nullable(),
+  /** Derived with ExamSessionPolicy: in-flight continuity beats expiresAt. */
+  status: AdmissionSessionStatusEnum,
+  issuedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  revokedAt: z.string().datetime().nullable(),
+});
+
+export const AdmissionConsoleSessionListSchema = z.array(
+  AdmissionConsoleSessionSchema,
+);
+
+export const AttemptLeaseHolderKindEnum = z.enum([
+  "account_session",
+  "admission_session",
+]);
+
+export const AdmissionConsoleLeaseSchema = z.object({
+  attemptId: z.string().uuid(),
+  /** The attempt's CURRENT generation — the authoritative expectedGeneration. */
+  leaseGeneration: z.number().int().nonnegative(),
+  holderKind: AttemptLeaseHolderKindEnum,
+  holderSessionId: z.string(),
+  issuedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  revokedAt: z.string().datetime().nullable(),
+  supersededAt: z.string().datetime().nullable(),
+  /** Liveness at the server's read instant. */
+  active: z.boolean(),
+});
+
+export const AdmissionConsoleLeaseListSchema = z.array(
+  AdmissionConsoleLeaseSchema,
+);
+
+export const AdmissionConsoleCredentialSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  issued: z.number().int().nonnegative(),
+  consumed: z.number().int().nonnegative(),
+  revoked: z.number().int().nonnegative(),
+  expired: z.number().int().nonnegative(),
+});
+
+export const AdmissionConsoleSessionSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  active: z.number().int().nonnegative(),
+  revoked: z.number().int().nonnegative(),
+  expired: z.number().int().nonnegative(),
+  ended: z.number().int().nonnegative(),
+});
+
+export const AdmissionConsoleRosterEntrySchema = RosterEntrySchema.extend({
+  credentialSummary: AdmissionConsoleCredentialSummarySchema,
+  sessionSummary: AdmissionConsoleSessionSummarySchema,
+});
+
+export const AdmissionConsoleRosterListSchema = z.array(
+  AdmissionConsoleRosterEntrySchema,
+);

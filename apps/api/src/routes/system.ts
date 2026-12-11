@@ -298,7 +298,7 @@ const systemRoutes: FastifyPluginAsync = async (fastify) => {
    */
   fastify.get("/system/health", {
     preHandler: [
-      fastify.authenticate,
+      fastify.authenticateAccount,
       fastify.requireCapability(Permission.SystemHealthView),
     ],
     schema: {
@@ -327,7 +327,7 @@ const systemRoutes: FastifyPluginAsync = async (fastify) => {
    */
   fastify.get("/system/dashboard", {
     preHandler: [
-      fastify.authenticate,
+      fastify.authenticateAccount,
       // The dashboard returns BUSINESS aggregates (questions/exams/
       // candidates/attempts) — gated by the Admin-only business-summary
       // capability, never by the operational health capability.
@@ -372,7 +372,7 @@ const systemRoutes: FastifyPluginAsync = async (fastify) => {
    */
   fastify.get("/system/diagnostics", {
     preHandler: [
-      fastify.authenticate,
+      fastify.authenticateAccount,
       fastify.requireCapability(Permission.SystemDiagnosticsView),
     ],
     schema: {

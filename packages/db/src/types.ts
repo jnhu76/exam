@@ -20,12 +20,25 @@ export type TransactionDatabase = Database & {
   readonly [transactionDatabaseBrand]: true;
 };
 
-/** Context for repository operations scoped to a specific organization (tenant). */
+/**
+ * Minimal context for repository and audit operations scoped to one
+ * organization (ADR-030 D9.3).
+ *
+ * `auditActorId` is ALREADY projected at the authentication boundary:
+ * `users.id` (or a closed synthetic system id) for account/system actions,
+ * `candidate:<candidateId>` for roster credential actions. Readers never
+ * infer a principal kind from the context, so no repository needs a
+ * `candidate_session` discriminant.
+ *
+ * The field is optional in the TYPE so an account `RequestContext` (which
+ * carries the same projection as its non-empty `actorId`) remains assignable
+ * to repository parameters; every roster producer supplies it explicitly and
+ * the single audit projection (`resolveAuditActor`) falls back to `actorId`
+ * only for account contexts. It never resolves to an empty id.
+ */
 export interface TenantContext {
   organizationId: string;
-  actorId: string;
-  role: Role;
-  permissions: Permission[];
+  auditActorId?: string;
   targetOrganizationId?: string;
 }
 
