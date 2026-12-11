@@ -82,9 +82,12 @@ export function createAdmissionCredentialRepo(db: Database) {
     ): Promise<{ row: AdmissionCredentialRow; newlyIssued: boolean }> {
       // ONE statement owns idempotency: the pre-generated id distinguishes
       // THIS insert from the concurrent winner in the same RETURNING row.
-      // `DO UPDATE` (a self-assignment) makes the conflicting committed row
-      // visible to the statement instead of relying on a follow-up SELECT
-      // whose REPEATABLE READ snapshot cannot see it.
+      // A concurrent same-operation INSERT that commits after this
+      // transaction's snapshot still raises 40001 (verified for BOTH
+      // `DO NOTHING` and `DO UPDATE`); `executeInTransaction` retries it, and
+      // the retried statement returns the winner row. This removes the old
+      // follow-up SELECT, whose REPEATABLE READ snapshot could miss the
+      // winner and surface a non-retryable internal error.
       const id = crypto.randomUUID();
       const rows = await db
         .insert(admissionCredentials)

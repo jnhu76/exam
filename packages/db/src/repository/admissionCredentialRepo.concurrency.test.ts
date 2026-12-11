@@ -13,9 +13,12 @@ import { createAdmissionCredentialRepo } from "./admissionCredentialRepo.js";
  *
  * The `(organization_id, operation_id)` unique index owns idempotency: two
  * concurrent commands with the same operation identity must converge on ONE
- * credential row. The pre-existing `ON CONFLICT DO NOTHING` + follow-up
- * `SELECT` broke under REPEATABLE READ because the loser's snapshot cannot
- * see the winner's committed INSERT — it fell through to a thrown 500.
+ * credential row. A raw REPEATABLE READ transaction raises 40001 for BOTH
+ * `ON CONFLICT DO NOTHING` and `DO UPDATE` when the winner commits after the
+ * loser's snapshot; the production `executeInTransaction` retry is what makes
+ * the operation converge. The single-statement upsert removes the old
+ * follow-up SELECT, whose snapshot could miss the winner and surface a
+ * non-retryable internal error.
  *
  * The required contract: both callers succeed with the SAME credential id and
  * exactly one reports `newlyIssued: true`.
