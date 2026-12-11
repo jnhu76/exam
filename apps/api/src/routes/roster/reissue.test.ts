@@ -56,17 +56,26 @@ function adminCookies() {
   return { cookies: { "auth-token": ctx.adminToken } };
 }
 
-function cookieFrom(
+function setCookieLine(
   response: { headers: Record<string, unknown> },
   name: string,
 ): string {
   const setCookie = response.headers["set-cookie"] as unknown;
   const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
-  const line = lines.find((entry) => String(entry).startsWith(`${name}=`)) as
-    | string
-    | undefined;
+  const line = lines.find((entry) => String(entry).startsWith(`${name}=`));
   if (!line) throw new Error(`${name} cookie missing from response`);
-  return line.split(";")[0]!.split("=").slice(1).join("=");
+  return String(line);
+}
+
+function cookieFrom(
+  response: { headers: Record<string, unknown> },
+  name: string,
+): string {
+  return setCookieLine(response, name)
+    .split(";")[0]!
+    .split("=")
+    .slice(1)
+    .join("=");
 }
 
 function hasClearedCookie(
@@ -330,6 +339,9 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     expect(known.statusCode, known.body).toBe(200);
     const requestId = known.json().requestId as string;
     const recoveryDevice = cookieFrom(known, "recovery-device");
+    const recoveryDeviceLine = setCookieLine(known, "recovery-device");
+    expect(recoveryDeviceLine).toMatch(/HttpOnly/);
+    expect(recoveryDeviceLine).toContain("Path=/api/admission-sessions");
     expect(known.body).not.toMatch(/token|digest/i);
 
     const unknown = await recoveryRequest(fixture, "does-not-exist");
@@ -407,7 +419,13 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     expect(claimed.json()).toEqual({ reissued: true, examId: fixture.examId });
     expect(claimed.body).not.toMatch(/token|digest/i);
     const newSessionCookie = cookieFrom(claimed, "admission-session");
+    expect(setCookieLine(claimed, "admission-session")).toMatch(/HttpOnly/);
     expect(hasClearedCookie(claimed, "recovery-device")).toBe(true);
+    // The clear must target the SAME path the recovery cookie was issued on,
+    // otherwise the browser keeps the stale scoped copy.
+    expect(setCookieLine(claimed, "recovery-device")).toContain(
+      "Path=/api/admission-sessions",
+    );
 
     const sessions = await ctx.db
       .select()

@@ -53,13 +53,9 @@ import {
  * persisted terminal facts (attempt/save-receipt/grading/command-receipt/
  * lease/handoff/audit shapes) moved down: the API takeover suite
  * (attempts/lease-takeover.test.ts) and the db lease/receipt repos own them.
- *
- * Recovery leg: ONLY the cookie-jar delivery facts survive the audit W3 cut —
- * the recovery-device cookie the request lands in the jar (HttpOnly,
- * path-scoped), and the claim replacing it with a fresh admission-session
- * cookie while clearing the recovery cookie from the jar. Same-shape
- * responses, approve-revokes-old-session, claim body/audit and the persisted
- * session/request rows are owned by roster/reissue.test.ts (L2).
+ * Recovery delivery (Set-Cookie attributes, HttpOnly, path scope, clear) is
+ * API-only and asserted in roster/reissue.test.ts (L2) — no browser page
+ * interaction means it does not belong in this suite.
  */
 
 const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
@@ -388,109 +384,6 @@ test.describe("roster candidate browser-level device takeover (#645 W5-c)", () =
         timeout: 15_000,
       });
       expect(takeAttemptId(newPage.url())).toBe(old.attemptId);
-    } finally {
-      await oldContext.close();
-      await newContext.close();
-    }
-  });
-
-  test("recovery delivery: the device cookie lands in the jar and the claim swaps it for the session cookie", async ({
-    request,
-    browser,
-  }) => {
-    test.setTimeout(180_000);
-    if (!(await rosterPilotEnabled(request))) {
-      test.skip(
-        true,
-        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane runs with the append pair and skips nothing",
-      );
-      return;
-    }
-    const unique = `roster-recovery-${Date.now()}`;
-    const seeded = await seedExam(request, unique, {
-      questionScore: 100,
-      objectiveQuestionCount: 1,
-      passingScore: 0,
-      totalScore: 100,
-    });
-    const adminToken = await adminApiToken(request);
-    const enable = await adminPost(
-      request,
-      adminToken,
-      `/api/exams/${seeded.examId}/roster-admission/enable`,
-    );
-    expect(enable.status(), await enable.text()).toBe(200);
-    const registrationKey = `${unique}-roster`;
-    const roster = await registerRosterEntry(
-      request,
-      adminToken,
-      seeded.examId,
-      registrationKey,
-      "Roster Recovery Candidate",
-    );
-    const credential = await issueRosterCredential(
-      request,
-      adminToken,
-      seeded.examId,
-      roster.id,
-    );
-
-    const oldContext = await browser.newContext();
-    const newContext = await browser.newContext();
-    try {
-      // The recovery request anchors to the candidate's latest session.
-      await redeemRosterInContext(oldContext, credential);
-
-      // ── New device requests recovery: the HttpOnly recovery-device cookie
-      // must actually LAND IN THE CONTEXT'S JAR. The cookie is path-scoped to
-      // /api/admission-sessions, so read the whole jar — a path-filtered read
-      // could not distinguish "stored" from "filtered out". Set-Cookie shape,
-      // same-shape unknown-selector responses and the persisted request row
-      // are owned by roster/reissue.test.ts (L2).
-      const recoveryRequest = await newContext.request.post(
-        `${BASE_URL}/api/admission-sessions/recovery-request`,
-        { data: { examId: seeded.examId, registrationKey } },
-      );
-      expect(recoveryRequest.status(), await recoveryRequest.text()).toBe(200);
-      const requestId = (
-        (await recoveryRequest.json()) as { requestId: string }
-      ).requestId;
-      const cookiesAfterRequest = await newContext.cookies();
-      expect(
-        cookiesAfterRequest.some(
-          (cookie) =>
-            cookie.name === "recovery-device" && cookie.httpOnly === true,
-        ),
-      ).toBe(true);
-
-      // ── Staff approval (flow step; the approve/claim protocol semantics —
-      // same-shape responses, old-session revocation, claim CAS, audit rows —
-      // are asserted in roster/reissue.test.ts).
-      const approve = await adminPost(
-        request,
-        adminToken,
-        `/api/exams/${seeded.examId}/admission-sessions/recovery-requests/${requestId}/approve`,
-      );
-      expect(approve.status(), await approve.text()).toBe(200);
-
-      // ── Claim: the fresh admission-session cookie lands in the jar AND the
-      // recovery-device cookie is actually CLEARED from it — the only facts a
-      // real browser context can prove that a Set-Cookie header read cannot.
-      const claim = await newContext.request.post(
-        `${BASE_URL}/api/admission-sessions/recovery-claim`,
-        { data: { requestId } },
-      );
-      expect(claim.status(), await claim.text()).toBe(200);
-      const cookiesAfterClaim = await newContext.cookies();
-      expect(
-        cookiesAfterClaim.some(
-          (cookie) =>
-            cookie.name === "admission-session" && cookie.httpOnly === true,
-        ),
-      ).toBe(true);
-      expect(
-        cookiesAfterClaim.some((cookie) => cookie.name === "recovery-device"),
-      ).toBe(false);
     } finally {
       await oldContext.close();
       await newContext.close();
