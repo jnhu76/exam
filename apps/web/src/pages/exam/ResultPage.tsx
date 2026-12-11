@@ -28,7 +28,7 @@ import { ContentRenderer } from "@/components/shared/content/ContentRenderer";
 import { ContentDocumentRenderer } from "@/components/shared/content/ContentDocumentRenderer";
 import { ContentScrollFocusContext } from "@/components/shared/content/ContentScrollViewport";
 import { useVerticalOverflowObservation } from "@/hooks/useVerticalOverflowObservation";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { useOptionalAuthContext } from "@/contexts/AuthContext";
 import { can } from "@/lib/capabilities";
 import { Permission } from "@exam/authz";
@@ -459,6 +459,8 @@ export function ResultPage() {
   const [failure, setFailure] = useState<{
     attemptId: string;
     message: string;
+    /** The request failed with the credential-session refusal (not a fault). */
+    noSelfServiceAccess: boolean;
   } | null>(null);
   const requestGenerationRef = useRef(0);
 
@@ -476,11 +478,19 @@ export function ResultPage() {
       );
       if (generation !== requestGenerationRef.current) return;
       setSnapshot({ attemptId: targetAttemptId, result });
-    } catch {
+    } catch (error) {
       if (generation !== requestGenerationRef.current) return;
+      // Only the designed account-only refusal is evidence of "no self-service
+      // result". A 5xx or transport failure carries no submission proof and
+      // must stay a retryable error.
+      const noSelfServiceAccess =
+        error instanceof ApiError &&
+        error.status === 401 &&
+        error.code === "ADMISSION_SESSION_ENDED";
       setFailure({
         attemptId: targetAttemptId,
         message: t("candidateResult.error.loadFailed"),
+        noSelfServiceAccess,
       });
     }
   }, [attemptId, t]);
@@ -506,7 +516,11 @@ export function ResultPage() {
     user !== null &&
     !can(user, Permission.ScoreOwnView) &&
     can(user, Permission.ExamTake);
-  if (currentFailure && noSelfServiceResult) {
+  if (
+    currentFailure &&
+    currentFailure.noSelfServiceAccess &&
+    noSelfServiceResult
+  ) {
     return (
       <PageContainer role="candidate" className="flex flex-col gap-6">
         <Card>

@@ -218,6 +218,17 @@ export async function resolveActiveInterruptionOnTerminalization(
 }
 
 /**
+ * Result of a route-supplied lease holder assertion at a protected entry:
+ * the CURRENT generation observed under the A lock plus a reader the restore
+ * command can re-check at its own validation point (same transaction, after
+ * its own Attempt lock).
+ */
+export interface RestoreHolderGeneration {
+  generation: number;
+  readCurrentGeneration: () => Promise<number>;
+}
+
+/**
  * Restore command options (ADR-030 D8, #645).
  *
  * `compensation` selects the lifecycle compensation semantics:
@@ -233,21 +244,10 @@ export async function resolveActiveInterruptionOnTerminalization(
  * `expectedGeneration` + `readCurrentGeneration` are the explicit generation
  * guard: when provided, the current generation is read AFTER the Attempt row
  * lock and BEFORE any state change/compensation, and a mismatch raises
- * `LeaseRevokedError` (the old-holder path). The two legacy restore entry
- * points do not present a generation yet (the per-entry lease slice adds
- * that); the takeover transaction always supplies both.
+ * `LeaseRevokedError` (the old-holder path). The composed and route restore
+ * entry points pass the pair whenever the attempt has a lease holder; the
+ * takeover transaction always supplies both.
  */
-/**
- * Result of a route-supplied lease holder assertion at a protected entry:
- * the CURRENT generation observed under the A lock plus a reader the restore
- * command can re-check at its own validation point (same transaction, after
- * its own Attempt lock).
- */
-export interface RestoreHolderGeneration {
-  generation: number;
-  readCurrentGeneration: () => Promise<number>;
-}
-
 export interface RestoreInterruptionOptions {
   compensation?: "frozen" | "none";
   expectedGeneration?: number;
@@ -255,9 +255,11 @@ export interface RestoreInterruptionOptions {
 }
 
 /**
- * Composed restore command for a disrupted attempt. Handles the full
- * lifecycle: policy evaluation, time grant (bounded_grace), deadline
- * reconciliation, and idempotency reconstruction (R10).
+ * Composed restore command for a disrupted attempt. On the frozen path
+ * (default) it handles policy evaluation, time grant (bounded_grace),
+ * deadline reconciliation, and idempotency reconstruction (R10); with
+ * `compensation: "none"` the policy/time-grant steps are skipped for the
+ * authorized takeover.
  *
  * Lock protocol: the caller must have already acquired the Enrollment lock
  * and hold the EA capability. This function acquires the Exam lock

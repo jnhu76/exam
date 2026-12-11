@@ -1233,3 +1233,43 @@ describe("A-07/A-09b — deadline interleavings and existing-outcome fail-closed
     expect(audits).toHaveLength(0);
   }, 15_000);
 });
+
+describe("#645 L2 — repeated takeover requests are idempotent per attempt+session", () => {
+  it("returns the same non-bearer request id and stores one pending row", async () => {
+    const started = await startAttempt();
+    const token = secondSessionToken();
+
+    const first = await takeoverRequest(started.attemptId, token);
+    const second = await takeoverRequest(started.attemptId, token);
+
+    expect(second.requestId).toBe(first.requestId);
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.attemptLeaseTakeoverRequests)
+      .where(
+        eq(schema.attemptLeaseTakeoverRequests.attemptId, started.attemptId),
+      );
+    expect(rows).toHaveLength(1);
+  }, 15_000);
+
+  it("converges two concurrent requests from the same session on one pending row", async () => {
+    const started = await startAttempt();
+    const token = secondSessionToken();
+
+    const [first, second] = await Promise.all([
+      takeoverRequest(started.attemptId, token),
+      takeoverRequest(started.attemptId, token),
+    ]);
+
+    expect(second.requestId).toBe(first.requestId);
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.attemptLeaseTakeoverRequests)
+      .where(
+        eq(schema.attemptLeaseTakeoverRequests.attemptId, started.attemptId),
+      );
+    expect(rows).toHaveLength(1);
+  }, 15_000);
+});

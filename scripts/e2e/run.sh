@@ -123,7 +123,7 @@ E2E_WORKER_BASE_PORT="${E2E_WORKER_BASE_PORT:-3100}"
 E2E_KEEP_WORKER_DB_ON_FAILURE="${E2E_KEEP_WORKER_DB_ON_FAILURE:-0}"
 
 
-usage() { sed -n '3,45p' "$0"; }
+usage() { sed -n '3,77p' "$0"; }
 
 while (( "$#" )); do
   case "$1" in

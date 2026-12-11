@@ -34,12 +34,20 @@ const LATE_ENTRY_BUFFER_MS = 30 * 60 * 1_000;
  * Session lifetime default used at redemption and reissue: the exam window
  * plus the late-entry buffer. No per-exam carrier exists in the frozen exam
  * policy (recorded gap), so this is the one derivation both paths use.
+ *
+ * Once the late-entry window itself is past, the 60s issuance floor must not
+ * resurrect a new entry window: a closed exam with no live attempt gets an
+ * already-ended session (`now`), not `now + 60s`. `now` (rather than the past
+ * `closeAt + buffer`) also satisfies `expires_at >= issued_at`.
  */
 export function admissionSessionExpiry(exam: Exam, now: Date): Date {
   const closeAt = exam.closeAt ? exam.closeAt.getTime() : null;
   const base = closeAt ?? now.getTime() + 24 * 60 * 60 * 1_000;
+  const lateEntryExpiry = base + LATE_ENTRY_BUFFER_MS;
   return new Date(
-    Math.max(base + LATE_ENTRY_BUFFER_MS, now.getTime() + 60_000),
+    lateEntryExpiry <= now.getTime()
+      ? now.getTime()
+      : Math.max(lateEntryExpiry, now.getTime() + 60_000),
   );
 }
 

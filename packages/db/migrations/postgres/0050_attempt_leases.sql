@@ -2,8 +2,9 @@
 --
 -- ADR-030 D8 (#645, ACCEPTED 2026-11-26) — answer leases, generation, and the
 -- authorized device-takeover handoff entities. This migration ships the
--- STORAGE + the receipt-command vocabulary extension only; lease issuance
--- and per-entry enforcement land in the API slices (W3-a/W3-b).
+-- STORAGE + the receipt-command vocabulary extension; lease issuance,
+-- per-entry holder proof and the takeover command are implemented in the API
+-- slices (W3-a/W3-b).
 --
 -- exam_attempts.lease_generation is the CURRENT generation authority. It is
 -- an attempt column, not only a lease column, because the `revoke` mode

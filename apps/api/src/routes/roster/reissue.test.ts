@@ -650,3 +650,82 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     expect(terminal.submissionReason).not.toBeNull();
   });
 });
+
+describe("recovery-request idempotency (same recovery device)", () => {
+  it("reuses the pending request instead of accumulating unclaimable rows", async () => {
+    const fixture = await setupRosterCandidate();
+
+    const first = await recoveryRequest(fixture);
+    expect(first.statusCode, first.body).toBe(200);
+    const recoveryDevice = cookieFrom(first, "recovery-device");
+
+    const second = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-request",
+      payload: { examId: fixture.examId, registrationKey: REGISTRATION_KEY },
+      cookies: { "recovery-device": recoveryDevice },
+    });
+    expect(second.statusCode, second.body).toBe(200);
+    expect(second.json().requestId).toBe(first.json().requestId);
+    expect(second.json().expiresAt).toBe(first.json().expiresAt);
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.admissionSessionRecoveryRequests)
+      .where(
+        eq(schema.admissionSessionRecoveryRequests.examId, fixture.examId),
+      );
+    expect(rows).toHaveLength(1);
+  });
+});
+
+describe("recovery reissue after closeAt + late-entry buffer", () => {
+  it("keeps a live bound attempt recoverable without minting a new entry window", async () => {
+    const fixture = await setupRosterCandidate();
+    const now = Date.now();
+    await ctx.db
+      .update(schema.exams)
+      .set({ closeAt: new Date(now - 45 * 60 * 1_000) })
+      .where(eq(schema.exams.id, fixture.examId));
+    // The operator-extended/live attempt remains the continuity authority
+    // even though the exam's new-entry window closed more than 30 minutes ago.
+    await ctx.db
+      .update(schema.examAttempts)
+      .set({ deadlineAt: new Date(now + 60 * 60 * 1_000) })
+      .where(eq(schema.examAttempts.id, fixture.attemptId));
+
+    const requested = await recoveryRequest(fixture);
+    expect(requested.statusCode, requested.body).toBe(200);
+    const requestId = requested.json().requestId as string;
+    const recoveryDevice = cookieFrom(requested, "recovery-device");
+
+    const approved = await approve(requestId, fixture.examId);
+    expect(approved.statusCode, approved.body).toBe(200);
+
+    const claimed = await claim(requestId, recoveryDevice);
+    expect(claimed.statusCode, claimed.body).toBe(200);
+    const reissued = cookieFrom(claimed, "admission-session");
+
+    // The reissued session authenticates despite the born-expired entry
+    // window because the bound attempt is still live; only the OLD answer
+    // lease refuses protected access (409, not 401).
+    const read = await ctx.app.inject({
+      method: "GET",
+      url: `/api/attempts/${fixture.attemptId}`,
+      cookies: { "admission-session": reissued },
+    });
+    expect(read.statusCode, read.body).toBe(409);
+    expect(read.json().error.code).toBe("LEASE_REVOKED");
+
+    const sessions = await ctx.db
+      .select()
+      .from(schema.admissionSessions)
+      .where(eq(schema.admissionSessions.examId, fixture.examId));
+    const replacement = sessions.find((row) => row.id !== fixture.sessionId);
+    expect(replacement).toBeDefined();
+    expect(replacement!.boundAttemptId).toBe(fixture.attemptId);
+    // Born-expired entry window; live continuity comes from the bound
+    // attempt deadline, not from a fresh session expiry.
+    expect(replacement!.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+});

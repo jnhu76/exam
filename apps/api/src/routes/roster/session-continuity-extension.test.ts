@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { LightMyRequestResponse } from "fastify";
+import { eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
@@ -84,13 +85,17 @@ async function seedCourseAndQuestion(): Promise<void> {
  * deadline remains start + 48h; extending closeAt therefore revives the
  * effective deadline without rewriting the attempt.
  */
-async function seedExtendableRosterExam(): Promise<{
+async function seedExtendableRosterExam(
+  overrides: { openAt?: Date; closeAt?: Date } = {},
+): Promise<{
   examId: string;
   oldCloseAt: Date;
 }> {
   const now = new Date();
   const id = randomUUID();
-  const oldCloseAt = new Date(now.getTime() + 60 * 60 * 1_000);
+  const openAt = overrides.openAt ?? now;
+  const oldCloseAt =
+    overrides.closeAt ?? new Date(now.getTime() + 60 * 60 * 1_000);
   await ctx.db.insert(schema.exams).values({
     id,
     organizationId: ctx.org.id,
@@ -100,7 +105,7 @@ async function seedExtendableRosterExam(): Promise<{
     status: "published",
     timingMode: "timed_window",
     durationMinutes: 48 * 60,
-    openAt: now,
+    openAt,
     closeAt: oldCloseAt,
     passingScore: 0,
     totalScore: 50,
@@ -305,6 +310,37 @@ describe("extended closeAt keeps a bound in-flight session alive", () => {
     expect(submitted.statusCode, submitted.body).toBe(200);
 
     ctx.setNow(new Date(oldCloseAt.getTime() + 35 * 60 * 1_000));
+    const me = await ctx.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      cookies: { [SESSION_COOKIE]: session },
+    });
+    expect(me.statusCode, me.body).toBe(401);
+    expect(me.json().error.code).toBe("ADMISSION_SESSION_ENDED");
+  });
+});
+
+describe("a long-closed exam does not mint a new entry window", () => {
+  it("redeems into an already-ended session instead of failing the expiry invariant", async () => {
+    ctx.setNow(null);
+    const now = Date.now();
+    const { examId } = await seedExtendableRosterExam({
+      openAt: new Date(now - 3 * 60 * 60 * 1_000),
+      closeAt: new Date(now - 2 * 60 * 60 * 1_000),
+    });
+
+    const session = await redeemFreshSession(examId);
+
+    const sessions = await ctx.db
+      .select()
+      .from(schema.admissionSessions)
+      .where(eq(schema.admissionSessions.examId, examId));
+    expect(sessions).toHaveLength(1);
+    // The late-entry window is over: the session is born expired, not
+    // `now + 60s` (which would extend new entry) and not a past timestamp
+    // (which would violate `expires_at >= issued_at`).
+    expect(sessions[0]!.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+
     const me = await ctx.app.inject({
       method: "GET",
       url: "/api/auth/me",

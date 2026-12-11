@@ -1,5 +1,5 @@
 import type { RequestContext } from "@exam/domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { admissionSessionRecoveryRequests } from "../schema/pg.js";
 import type { Database, TenantContext } from "../types.js";
 import { resolveOrganizationId } from "./baseRepo.js";
@@ -131,6 +131,54 @@ export function createAdmissionRecoveryRepo(db: Database) {
             eq(admissionSessionRecoveryRequests.id, requestId),
           ),
         );
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Latest unexpired, unconsumed recovery request for one recovered device
+     * (exam + candidate + previous session + `recovery-device` digest). Used
+     * to make `recovery-request` idempotent per device: a retried request
+     * returns the SAME non-bearer locator instead of rotating the device
+     * cookie and orphaning the prior row.
+     */
+    async findPendingByDeviceDigest(
+      ctx: TenantContext | RequestContext,
+      input: {
+        examId: string;
+        candidateProfileId: string;
+        previousSessionId: string;
+        deviceTokenDigest: string;
+        now: Date;
+      },
+    ): Promise<AdmissionRecoveryRequestRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionSessionRecoveryRequests)
+        .where(
+          and(
+            eq(admissionSessionRecoveryRequests.organizationId, orgId(ctx)),
+            eq(admissionSessionRecoveryRequests.examId, input.examId),
+            eq(
+              admissionSessionRecoveryRequests.candidateProfileId,
+              input.candidateProfileId,
+            ),
+            eq(
+              admissionSessionRecoveryRequests.previousSessionId,
+              input.previousSessionId,
+            ),
+            eq(
+              admissionSessionRecoveryRequests.deviceTokenDigest,
+              input.deviceTokenDigest,
+            ),
+            isNull(admissionSessionRecoveryRequests.consumedAt),
+            sql`${admissionSessionRecoveryRequests.expiresAt} > ${input.now.toISOString()}::timestamptz`,
+          ),
+        )
+        .orderBy(
+          desc(admissionSessionRecoveryRequests.createdAt),
+          desc(admissionSessionRecoveryRequests.id),
+        )
+        .limit(1);
       return rows[0] ? toRow(rows[0]) : null;
     },
 
