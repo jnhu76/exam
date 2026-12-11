@@ -129,6 +129,14 @@ export function emitSubmitCompleted(
  * {@link emitSubmitCompleted}. Callers without a real HTTP request (demo
  * seed grader) omit the handle and emit nothing.
  *
+ * The optional `lease` argument opts the command into the ADR-030 D8 holder
+ * guard: when present, every non-`graded` status proves the caller holds the
+ * attempt's answer lease (asserting the token the request presented — null
+ * when none) BEFORE the first write, and the result carries the token that
+ * guard minted for the route to deliver. The guard itself is inert for an
+ * exam without single-device answering. Callers with no request of their own
+ * (demo seed grader) omit it.
+ *
  * Does NOT handle: request validation, candidate profile lookup, or
  * HTTP response serialization.
  */

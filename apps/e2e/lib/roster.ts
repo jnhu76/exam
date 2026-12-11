@@ -101,6 +101,36 @@ export async function redeemRosterInContext(
   }
 }
 
+/**
+ * Ends a roster candidate's session the way staff do: the candidate's
+ * recovery request on the registration key, then the staff approval, which
+ * revokes the previous admission session in the same transaction (ADR-030
+ * D3). Besides the candidate's own logout it is the only revocation
+ * trigger, so it is the realistic way to put an old device in the "session
+ * ended elsewhere" state.
+ */
+export async function endRosterSessionViaRecovery(
+  request: APIRequestContext,
+  adminToken: string,
+  examId: string,
+  registrationKey: string,
+): Promise<void> {
+  // Deliberately neither authenticated nor bound to the old device's
+  // context: in the real flow the NEW device raises the request; the old
+  // device only observes the revocation.
+  const recovery = await request.post(
+    `${BASE_URL}/api/admission-sessions/recovery-request`,
+    { data: { examId, registrationKey } },
+  );
+  await assertStatus(recovery, 200, "recovery request");
+  const { requestId } = (await recovery.json()) as { requestId: string };
+  const approval = await request.post(
+    `${BASE_URL}/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+    { headers: { Cookie: `auth-token=${adminToken}` }, data: {} },
+  );
+  await assertStatus(approval, 200, "recovery approval");
+}
+
 /** Joins the durable queue over the API (pacer/anchor role). */
 export async function queueRosterViaApi(
   request: APIRequestContext,

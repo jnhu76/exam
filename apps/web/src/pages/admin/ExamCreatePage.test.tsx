@@ -110,6 +110,7 @@ function renderPage(withProductTime = true) {
     <MemoryRouter initialEntries={["/admin/exams/new"]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "1",
           username: "admin",
           name: "Admin",

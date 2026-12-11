@@ -7,6 +7,9 @@ export const routes = {
   inviteAccept: "/invite/accept",
   forgotPassword: "/forgot-password",
   resetPassword: "/reset-password",
+  // Public end state of a roster candidate's credential session (ADR-030
+  // D3): account-less, so neither the login form nor the exam shell fits.
+  admissionSessionEnded: "/admission/ended",
   admin: {
     root: "/admin",
     dashboard: "/admin/dashboard",

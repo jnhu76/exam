@@ -565,6 +565,7 @@ describe("ExamListPage — product time zone rendering (#971 W3)", () => {
 
   function sessionUser(role: "Admin" | "Candidate"): MeResponse {
     return {
+      principal: "user",
       id: "00000000-0000-4000-8000-000000000001",
       username: role.toLowerCase(),
       name: role,

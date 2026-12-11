@@ -69,6 +69,7 @@ function renderPageForScope(
     <MemoryRouter initialEntries={["/admin/proctor/recovery"]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "user-1",
           username: "actor",
           name: "Actor",

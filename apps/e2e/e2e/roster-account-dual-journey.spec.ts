@@ -15,6 +15,7 @@ import {
   issueRosterCredential,
   queueRosterViaApi,
   redeemRosterInContext,
+  endRosterSessionViaRecovery,
   registerRosterEntry,
 } from "../lib/roster";
 
@@ -33,7 +34,9 @@ import {
  *   - the ROSTER path: redeem inside the browser context (no login — the
  *     HttpOnly admission-session cookie in that context's jar is the whole
  *     principal), queue panel WAITING, product-polling release, take + save
- *     ack, submit, and the truthful no-self-service result (Q8-a);
+ *     ack, submit, the truthful no-self-service result (Q8-a), the
+ *     account-less landing for BOTH ways a session ends (staff revocation
+ *     learned on a reload, own logout), and the refused pre-logout cookie;
  *   - the ACCOUNT path: real login → exam list → start → the SAME queue's
  *     later batch → take + save ack → submit → the self-service pending
  *     result.
@@ -180,6 +183,75 @@ test.describe("roster + account dual-browser journey (#645 W4-c)", () => {
     await expect(
       rosterPage.getByTestId("result-no-self-service"),
     ).toBeVisible();
+
+    // ── 5. A session ended by STAFF, then a full reload. Approving a
+    // recovery request revokes the previous session server-side; the old
+    // device only learns it from the 401 of its first request after the
+    // reload — the anonymous /auth/me probe, which runs on freshly
+    // re-created modules. The tab must still know which lifecycle ended, or
+    // the account-less candidate is sent back to the username/password form
+    // this journey exists to keep them out of.
+    const ended = await registerRosterEntry(
+      request,
+      adminToken,
+      seeded.examId,
+      "e2e-dual-ended",
+      "Dual Ended Candidate",
+    );
+    const endedCredential = await issueRosterCredential(
+      request,
+      adminToken,
+      seeded.examId,
+      ended.id,
+    );
+    const endedContext: BrowserContext = await browser.newContext();
+    const endedPage = await endedContext.newPage();
+    await redeemRosterInContext(endedContext, endedCredential);
+    await endedPage.goto(`${BASE_URL}/exam/${seeded.examId}/start`);
+    await expect(endedPage.getByTestId("exam-start-btn")).toBeVisible();
+    await endRosterSessionViaRecovery(
+      request,
+      adminToken,
+      seeded.examId,
+      "e2e-dual-ended",
+    );
+
+    await endedPage.reload();
+
+    await endedPage.waitForURL(`${BASE_URL}/admission/ended`);
+    await expect(endedPage.getByRole("heading", { level: 1 })).toHaveText(
+      "考试会话已结束",
+    );
+    await expect(endedPage.getByLabel("用户名")).toHaveCount(0);
+    await endedContext.close();
+
+    // ── 6. The roster candidate logs out. The session is account-less, so
+    // it ends on its OWN page — never on the username/password form this
+    // candidate could never leave — and the account-only menu entry is not
+    // offered. The replayed pre-logout cookie must be refused: logout ended
+    // the session server-side, it did not merely navigate away.
+    const sessionBeforeLogout = (await rosterContext.cookies(BASE_URL)).find(
+      (cookie) => cookie.name === "admission-session",
+    );
+    expect(sessionBeforeLogout).toBeTruthy();
+
+    await rosterPage.getByRole("button", { name: "账号菜单" }).click();
+    await expect(rosterPage.getByText("退出登录")).toBeVisible();
+    await expect(rosterPage.getByText("账号设置")).toHaveCount(0);
+    await rosterPage.getByText("退出登录").click();
+
+    await rosterPage.waitForURL(`${BASE_URL}/admission/ended`);
+    await expect(rosterPage.getByRole("heading", { level: 1 })).toHaveText(
+      "考试会话已结束",
+    );
+    await expect(rosterPage.getByText(/请联系考务人员/)).toBeVisible();
+    // No username/password form on the end state.
+    await expect(rosterPage.getByLabel("用户名")).toHaveCount(0);
+
+    const replay = await request.get(`${BASE_URL}/api/auth/me`, {
+      headers: { Cookie: `admission-session=${sessionBeforeLogout!.value}` },
+    });
+    expect(replay.status()).toBe(401);
 
     await rosterContext.close();
   });

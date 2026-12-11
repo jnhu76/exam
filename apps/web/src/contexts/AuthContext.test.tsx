@@ -6,6 +6,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
+import {
+  getSessionPrincipal,
+  setSessionPrincipal,
+} from "@/lib/sessionPrincipal";
 import { AuthProvider, useAuthContext } from "./AuthContext";
 
 vi.mock("sonner", () => ({
@@ -13,6 +17,7 @@ vi.mock("sonner", () => ({
 }));
 
 const adminUser: MeResponse = {
+  principal: "user",
   id: "admin",
   username: "admin",
   name: "管理员",
@@ -46,6 +51,21 @@ const proctorUser: MeResponse = {
   name: "监考员",
   role: Role.Proctor,
   capabilities: [...permissionsForRole("Proctor")],
+};
+
+/**
+ * A roster candidate's credential session (ADR-030 D3): the /auth/me
+ * projection has no account behind it — same Candidate role as an account
+ * candidate, distinguished ONLY by `principal`.
+ */
+const rosterCandidate: MeResponse = {
+  ...adminUser,
+  principal: "candidate_session",
+  id: "00000000-0000-4000-8000-000000000002",
+  username: "roster-00000000",
+  name: "名册考生",
+  role: Role.Candidate,
+  capabilities: [...permissionsForRole("Candidate")],
 };
 
 function AuthProbe() {
@@ -84,10 +104,10 @@ function LocationProbe() {
   return <span data-testid="current-path">{location.pathname}</span>;
 }
 
-function renderAuth(route = "/") {
+function renderAuth(route = "/", initialUser?: MeResponse) {
   return render(
     <MemoryRouter initialEntries={[route]}>
-      <AuthProvider>
+      <AuthProvider initialUser={initialUser}>
         <AuthProbe />
       </AuthProvider>
     </MemoryRouter>,
@@ -106,6 +126,7 @@ function deferred<T>() {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  setSessionPrincipal(null);
 });
 
 describe("AuthContext", () => {
@@ -317,6 +338,59 @@ describe("AuthContext", () => {
       });
 
       expect(screen.getByTestId("current-path")).toHaveTextContent("/login");
+    });
+
+    it("lands a credential session on the session-ended page, never on the account login (#645)", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response(null, { status: 204 })),
+      );
+
+      render(
+        <MemoryRouter initialEntries={["/exam/list"]}>
+          <AuthProvider initialUser={rosterCandidate}>
+            <AuthProbe />
+            <Routes>
+              <Route path="/exam/list" element={null} />
+              <Route path="/login" element={<LocationProbe />} />
+              <Route path="/admission/ended" element={<LocationProbe />} />
+            </Routes>
+          </AuthProvider>
+        </MemoryRouter>,
+      );
+
+      await act(async () => {
+        await userEvent.click(screen.getByText("logout"));
+      });
+
+      expect(screen.getByTestId("user-name")).toHaveTextContent("未登录");
+      // The username/password form is a dead end for an account-less
+      // candidate: there is nothing they could type to come back.
+      expect(screen.getByTestId("current-path")).toHaveTextContent(
+        "/admission/ended",
+      );
+    });
+
+    // The tab's principal is overwritten by the next known session and
+    // never forgotten: in the render logout clears the user, the exam
+    // shell's unauthenticated guard is still mounted and reads it to name
+    // the same landing logout itself navigates to (see the layout suite's
+    // composed race case).
+    it("keeps the tab's last known principal through logout", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response(null, { status: 204 })),
+      );
+
+      renderAuth("/exam/list", rosterCandidate);
+      expect(getSessionPrincipal()).toBe("candidate_session");
+
+      await act(async () => {
+        await userEvent.click(screen.getByText("logout"));
+      });
+
+      expect(screen.getByTestId("user-name")).toHaveTextContent("未登录");
+      expect(getSessionPrincipal()).toBe("candidate_session");
     });
 
     it("logout failure keeps the session and surfaces a retryable error (#1079 WP-01)", async () => {
@@ -640,6 +714,25 @@ describe("AuthContext", () => {
         expect(screen.getByTestId("is-restoring")).toHaveTextContent("false");
       });
       expect(screen.getByTestId("user-name")).toHaveTextContent("未登录");
+    });
+
+    // A reload after the session ended server-side (staff recovery approval,
+    // expiry): the tab still knows which lifecycle its session had, and the
+    // restore probe's 401 is the request that reports the end. An anonymous
+    // probe means "not restored", not "ended by logout" — erasing the
+    // principal here would send a reloaded credential session to the account
+    // login, the page it can never leave.
+    it("an anonymous probe does not erase the tab's last known principal", async () => {
+      setSessionPrincipal("candidate_session");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
+
+      renderWithRestore();
+
+      await waitFor(() => {
+        expect(screen.getByTestId("is-restoring")).toHaveTextContent("false");
+      });
+      expect(screen.getByTestId("user-name")).toHaveTextContent("未登录");
+      expect(getSessionPrincipal()).toBe("candidate_session");
     });
 
     it("probe 200 restores the session", async () => {

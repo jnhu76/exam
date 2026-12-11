@@ -8,6 +8,7 @@ import {
 } from "@/components/layout/leaveGuard";
 import { useAuth } from "@/hooks/useAuth";
 import { routes } from "@/lib/routes";
+import { unauthenticatedLanding } from "@/lib/sessionPrincipal";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +25,7 @@ import {
   canAccessExamRuntime,
   canAccessAdminConsole,
   adminLandingPath,
+  isCredentialSession,
 } from "@/lib/capabilities";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 
@@ -54,8 +56,13 @@ function ExamLayoutContent() {
       </div>
     );
   }
+  // The landing of a tab that lost its session comes from the ONE authority
+  // the api client's 401 interceptor uses. Logout renders this guard while
+  // its own navigation is still in flight, so the two must agree: a
+  // hard-coded /login here pulls an account-less candidate (ADR-030 D3)
+  // back into the form that candidate can never leave.
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={unauthenticatedLanding()} replace />;
   }
   if (!canAccessExamRuntime(user)) {
     // Multi-role user with admin-console capabilities but no ExamTake:
@@ -125,18 +132,23 @@ function ExamLayoutContent() {
             <DropdownMenuContent align="end">
               <DropdownMenuLabel>{user.name}</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onSelect={() => void exit(routes.exam.settings)}
-              >
-                {t("examLayout.accountSettings")}
-              </DropdownMenuItem>
+              {/* Account-only: the page changes an account password, which
+                  a credential session (ADR-030 D3) does not have. */}
+              {!isCredentialSession(user) && (
+                <DropdownMenuItem
+                  onSelect={() => void exit(routes.exam.settings)}
+                >
+                  {t("examLayout.accountSettings")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 className="text-destructive focus:bg-destructive focus:text-destructive-foreground"
                 onSelect={() => {
                   void (async () => {
                     // Logging out IS leaving the page: the save guard runs
                     // first, then the authoritative logout command performs
-                    // its own navigation to /login.
+                    // its own navigation (login page for an account, the
+                    // session end state for a credential session).
                     if (await exitGuard()) await logout();
                   })();
                 }}
@@ -159,7 +171,8 @@ function ExamLayoutContent() {
 /**
  * Shell layout for candidate-facing exam pages. Renders a top header
  * with branding, exam list link, user info, and logout.
- * Redirects non-candidate users to /login.
+ * Sends a tab without a session to the shared unauthenticated landing and
+ * non-exam users to their own console.
  *
  * OWNERSHIP: the shell owns the main gutter (p-4 sm:p-6);
  * page width is declared by each page through <PageContainer role="…">. The

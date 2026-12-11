@@ -57,6 +57,7 @@ function renderPage(
     <MemoryRouter initialEntries={[`/admin/attempts/${attemptId}`]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "1",
           username: "actor",
           name: "Actor",
@@ -1062,6 +1063,7 @@ describe("AttemptDetailPage", () => {
       <MemoryRouter initialEntries={["/admin/attempts/attempt-1"]}>
         <AuthProvider
           initialUser={{
+            principal: "user",
             id: "1",
             username: "actor",
             name: "Actor",
@@ -1128,6 +1130,7 @@ describe("AttemptDetailPage", () => {
         <MemoryRouter initialEntries={["/admin/attempts/attempt-1"]}>
           <AuthProvider
             initialUser={{
+              principal: "user",
               id: "1",
               username: "actor",
               name: "Actor",

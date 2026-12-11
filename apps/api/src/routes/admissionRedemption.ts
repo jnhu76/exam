@@ -28,9 +28,11 @@ import {
  *   1. CAS-consume the credential by SHA-256 digest (single-statement
  *      arbiter: two devices redeeming the same credential yield exactly one
  *      winner; the loser gets the same-shape rejection);
- *   2. materialize the roster profile if the entry was registered-but-not-
+ *   2. re-verify the roster entry under a row lock (a revocation that
+ *      committed while this redemption was in flight loses here);
+ *   3. materialize the roster profile if the entry was registered-but-not-
  *      materialized (the single roster-profile write path, source='roster');
- *   3. create the pre-attempt admission session row.
+ *   4. create the pre-attempt admission session row.
  *
  * EXISTENCE NON-DISCLOSURE: every failure (unknown token, already consumed,
  * revoked credential, revoked roster entry, expired credential, roster not
@@ -116,7 +118,8 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Read the roster entry + exam to anchor the session before the
-      // transaction (post-CAS reads inside the transaction re-verify).
+      // transaction. This read is only a fast refusal: the lifecycle
+      // decision is re-made under a lock inside the transaction (step 2).
       const anchorCtx: RequestContext = {
         kind: "user",
         actorId: "",
@@ -170,14 +173,29 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           if (!consumed) {
             throw new RedemptionConflictError();
           }
-          // 2. Materialize (single roster-profile write path; idempotent).
+          // 2. Re-verify the roster entry UNDER A LOCK. The pre-transaction
+          //    read cannot see a revocation that commits while this
+          //    redemption is in flight, and a plain read would answer from
+          //    the REPEATABLE READ snapshot taken at the consume — minting a
+          //    session for a revoked entry. The lock serializes the decision
+          //    against the revocation: a snapshot that predates it fails
+          //    this read with a serialization error, the transaction is
+          //    retried, and the retried run observes the terminal status.
+          const entry = await createExamRosterRepo(tx).findByIdForUpdate(
+            anchorCtx,
+            consumed.rosterEntryId,
+          );
+          if (!entry || entry.status === "revoked") {
+            throw new RedemptionConflictError();
+          }
+          // 3. Materialize (single roster-profile write path; idempotent).
           const { candidateProfileId } = await createExamRosterRepo(
             tx,
           ).materializeProfile(anchorCtx, {
             rosterEntryId: consumed.rosterEntryId,
             now,
           });
-          // 3. Converge the eligibility authority (ADR-030 D3, #645): the
+          // 4. Converge the eligibility authority (ADR-030 D3, #645): the
           // roster subject joins the ONE enrollment system here — same
           // transaction as the CAS consumption — with an idempotent
           // conflict-targeted write. This is the ONLY enrollment write on
@@ -189,7 +207,7 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
             candidateId: candidateProfileId,
             now,
           });
-          // 4. Create the pre-attempt session (token digest only).
+          // 5. Create the pre-attempt session (token digest only).
           const rawSessionToken = generateToken();
           await createAdmissionSessionRepo(tx).create(anchorCtx, {
             examId: consumed.examId,

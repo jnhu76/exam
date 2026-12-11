@@ -51,6 +51,7 @@ vi.mock("sonner", () => ({
 }));
 
 const adminUser = {
+  principal: "user" as const,
   id: "admin-1",
   username: "admin",
   name: "Admin",

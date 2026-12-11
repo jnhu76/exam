@@ -983,6 +983,7 @@ describe("ResultPage — credential-session candidates have no self-service resu
       <MemoryRouter initialEntries={["/exam/attempt-1/result"]}>
         <AuthProvider
           initialUser={{
+            principal: "user",
             id: "11111111-1111-4111-8111-111111111111",
             username: "roster-1111",
             name: "名册考生",

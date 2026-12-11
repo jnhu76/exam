@@ -56,6 +56,7 @@ const getMock = vi.mocked(api.get);
 const postMock = vi.mocked(api.post);
 
 const adminUser: MeResponse = {
+  principal: "user",
   id: "admin-1",
   username: "admin",
   name: "Admin",

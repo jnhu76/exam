@@ -13,7 +13,7 @@ import {
   ErrorResponseSchema,
 } from "@exam/contracts";
 import { Permission, AuditAction } from "@exam/authz";
-import { executeInTransaction } from "@exam/db/types";
+import { executeInTransaction, hasPostgresErrorCode } from "@exam/db/types";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import {
   ConflictError,
@@ -56,17 +56,6 @@ import { ensureTargetOrg, getRequestContext } from "./helpers.js";
 const candidateIdParamsSchema = z.object({ id: z.string().uuid() });
 
 const cookieAuth = [{ cookieAuth: [] }] as const;
-
-/** Walks drizzle's error-cause chain for the driver SQLSTATE. */
-function pgCode(err: unknown): string | undefined {
-  let current: unknown = err;
-  while (current && typeof current === "object") {
-    const code = (current as { code?: string }).code;
-    if (code) return code;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return undefined;
-}
 
 const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
   /**
@@ -216,7 +205,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
         source: updated.source,
       });
     } catch (err: unknown) {
-      if (pgCode(err) === "23505") {
+      if (hasPostgresErrorCode(err, "23505")) {
         // (organization_id, user_id) unique: the target account already owns
         // a profile in this org — D2 rejection, never an auto-unbind/merge.
         return reply

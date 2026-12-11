@@ -185,11 +185,9 @@ export const AuditAction = {
   AdmissionCredentialIssue: "admission.credential.issue",
   AdmissionCredentialRevoke: "admission.credential.revoke",
   // Admission-session lifecycle: revoke is the explicit C2 "revoke current
-  // answering authorization" command (not a submission). REISSUE is the W3
-  // recovery-request/claim surface: registered vocabulary + audit seam ONLY
-  // in this slice — no emitter exists yet, so the policy layer keeps it
-  // reserved (EXSEM-19: no supported-capability claim before the flow
-  // ships).
+  // answering authorization" command (not a submission). REISSUE records
+  // the staff approval of a recovery request, emitted in the same
+  // transaction that revokes the old session (ADR-030 D3).
   AdmissionSessionRevoke: "admission.session.revoke",
   AdmissionSessionReissue: "admission.session.reissue",
   // Candidate binding event ledger (ADR-030 D2/D5): every event records

@@ -291,13 +291,6 @@ export function createExamRepo(db: Database) {
     },
 
     /**
-     * Finds an exam by `id` with `FOR UPDATE` row lock, scoped to the tenant.
-     *
-     * ADR-005 construction hard rule: every admin operation (close, extend,
-     * unpublish, archive, ...) must lock the exam row before reconciling and
-     * mutating, so no concurrent admin op or scanner races the decision.
-     */
-    /**
      * Unanchored exam lookup by id. Reserved for UNAUTHENTICATED selector
      * anchoring (e.g. admission-session recovery-request): the exam id is the
      * public locator, and the caller MUST use the returned row's
@@ -314,6 +307,13 @@ export function createExamRepo(db: Database) {
       return rows[0] ?? null;
     },
 
+    /**
+     * Finds an exam by `id` with `FOR UPDATE` row lock, scoped to the tenant.
+     *
+     * ADR-005 construction hard rule: every admin operation (close, extend,
+     * unpublish, archive, ...) must lock the exam row before reconciling and
+     * mutating, so no concurrent admin op or scanner races the decision.
+     */
     async findByIdForUpdate(
       ctx: TenantContext | RequestContext,
       examId: string,

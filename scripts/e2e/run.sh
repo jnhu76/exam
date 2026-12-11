@@ -106,12 +106,14 @@ err()  { printf '\033[1;31m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
 # E2E_WORKER_BASE_PORT：并行 shard 的 API server 起始端口，默认 3100。
 # E2E_KEEP_WORKER_DB_ON_FAILURE：失败时保留 worker 库便于 debug（1/0）。
 E2E_PILOT_LANE="${E2E_PILOT_LANE:-0}"
-if [[ -n "${E2E_WORKERS:-}" ]]; then
-  E2E_WORKERS="$E2E_WORKERS"
-elif [[ "$E2E_PILOT_LANE" == "1" ]]; then
-  E2E_WORKERS=1
-else
-  E2E_WORKERS=2
+# 调用者显式给出的 E2E_WORKERS 原样生效；未给出时：pilot lane 固定 1，
+# 其余默认 2。
+if [[ -z "${E2E_WORKERS:-}" ]]; then
+  if [[ "$E2E_PILOT_LANE" == "1" ]]; then
+    E2E_WORKERS=1
+  else
+    E2E_WORKERS=2
+  fi
 fi
 if [[ "$E2E_WORKERS" -gt 16 ]]; then
   err "E2E_WORKERS=${E2E_WORKERS} 超过上限 16，拒绝启动（防资源耗尽）"

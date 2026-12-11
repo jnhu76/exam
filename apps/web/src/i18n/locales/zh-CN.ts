@@ -3278,6 +3278,17 @@ const zhCN = {
       goLogin: "前往登录",
       backToLogin: "返回登录",
     },
+    /**
+     * Public end state of a roster candidate's credential session (ADR-030
+     * D3), reached by the candidate's own logout and by a 401 that ends the
+     * session. Account-less: the page offers no sign-in.
+     */
+    admissionEnded: {
+      title: "考试会话已结束",
+      description:
+        "本次考试会话已经结束，无法在此页面继续作答。会话结束不等于交卷：已保存的答案会保留，考试计时不会因此暂停。",
+      reentry: "如需重新进入考试，请联系考务人员。",
+    },
     /** AuthContext fallback messages (used only when no error.message). */
     errors: {
       loginFailed: "登录失败",
@@ -3417,6 +3428,7 @@ const zhCN = {
       inviteAccept: "激活账号",
       forgotPassword: "忘记密码",
       resetPassword: "重置密码",
+      admissionEnded: "考试会话已结束",
       dashboard: "仪表盘",
       users: "用户管理",
       candidates: "考生管理",

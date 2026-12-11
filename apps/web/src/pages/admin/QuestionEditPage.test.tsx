@@ -97,6 +97,7 @@ function renderNew(apiImpl?: (...args: unknown[]) => Promise<unknown>) {
     <MemoryRouter initialEntries={["/admin/questions/new"]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "1",
           username: "admin",
           name: "Admin",
@@ -135,6 +136,7 @@ function renderEdit() {
     <MemoryRouter initialEntries={["/admin/questions/q1/edit"]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "1",
           username: "admin",
           name: "Admin",
@@ -627,6 +629,7 @@ describe("QuestionEditPage — text_response authoring", () => {
       <MemoryRouter initialEntries={["/admin/questions/q1/edit"]}>
         <AuthProvider
           initialUser={{
+            principal: "user",
             id: "1",
             username: "admin",
             name: "Admin",
@@ -746,6 +749,7 @@ describe("QuestionEditPage — text_response authoring", () => {
       <MemoryRouter initialEntries={["/admin/questions/q1/edit"]}>
         <AuthProvider
           initialUser={{
+            principal: "user",
             id: "1",
             username: "admin",
             name: "Admin",

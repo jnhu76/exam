@@ -103,6 +103,7 @@ function renderPage(attemptId = "att-1") {
     <MemoryRouter initialEntries={[`/admin/grading-queue/${attemptId}`]}>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "admin-1",
           username: "admin",
           name: "Admin",

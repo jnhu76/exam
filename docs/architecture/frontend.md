@@ -58,7 +58,9 @@ via the `layoutGlobs` config).
 React Router v7 nested layout routes (`apps/web/src/App.tsx`):
 
 - `/login`, `/launchpad` (first-install bootstrap), `/invite/accept`,
-  `/forgot-password`, `/reset-password` (no layout).
+  `/forgot-password`, `/reset-password`, `/admission/ended` (the anonymous
+  end state of a roster candidate's credential session, ADR-030 D3) (no
+  layout).
 - `/admin` → `<AdminLayout>` layout route; index (`AdminIndexRoute`, redirects by
   capability) plus child routes: `dashboard`, `system`, `operations`,
   `diagnostics`, `settings`, `candidate-fields`, `users`, `candidates`,
@@ -178,26 +180,59 @@ chain exists to prevent.
   with get/post/patch/delete helpers). Supporting modules: `apiErrors.ts`, telemetry
   (`clientEvents.ts` / `clientEventBuffer.ts` / `clientSessionId.ts` /
   `sanitizeClientEvent.ts`), `download.ts`, `examTelemetry.ts`, `dateTime.ts`,
-  `pageMeta.ts`, `routes.ts`, `logger.ts`.
+  `pageMeta.ts`, `routes.ts`, `sessionPrincipal.ts`, `logger.ts`.
 - **Cookie-based auth.** Every request sets `credentials: "include"`. No
   `Authorization: Bearer` header, no client-side token storage.
+- **Unauthenticated landing.** `unauthenticatedLanding()`
+  (`sessionPrincipal.ts`) is the one authority for where a tab without a
+  session goes: an account returns to `/login`; a credential session
+  (ADR-030 D3 — account-less, it cannot sign in again) lands on
+  `/admission/ended`, as does its own logout. Two readers route through it —
+  the api client's 401 interceptor and `ExamLayout`'s no-user guard — and
+  they must agree: logout is two navigations racing for one tab
+  (`AuthProvider`'s own and the shell guard's, which is still mounted for
+  the render in which the user is already cleared), so a guard with its own
+  hard-coded target wins that race for the candidate who can never leave
+  the login form. The registry holds the principal kind of the session the
+  tab LAST held: `AuthProvider` publishes each known session and nothing
+  forgets it (mount, the anonymous restore probe and logout all render "no
+  user" while the landing still depends on it); the next known session
+  replaces it. A full reload re-creates the module, and the first request
+  after a reload is the 401 that reports a staff revocation or expiry — so
+  the one fact the default landing cannot express is mirrored in the tab's
+  `sessionStorage` as the credential-session marker (`exam.credentialSession`).
+  An account session is never written: that storage is keyed by name and
+  other features own their key count. The mirror is tab-scoped and a UX
+  routing hint only — the server stays the sole session authority, and a
+  tab that never held a credential session (or a fresh tab) lands on
+  `/login`.
 - **401 handling.** On HTTP 401 the client calls a registered
-  `navigateFn?.("/login")` unless the request's caller already aborted it
-  (`init.signal?.aborted` — a superseded request must not navigate on the
-  caller's behalf, e.g. the session-restore probe revoked by login/logout)
-  or the current location is an anonymous-legal surface
+  `navigateFn?.(unauthenticatedLanding())` unless the request's caller already
+  aborted it (`init.signal?.aborted` — a superseded request must not navigate
+  on the caller's behalf, e.g. the session-restore probe revoked by
+  login/logout) or the current location is an anonymous-legal surface
   (`ANONYMOUS_LEGAL_PATHS` in `api.ts`: login, launchpad, invite accept,
-  forgot/reset password). Error codes come from `@exam/contracts`
+  forgot/reset password, admission session ended). Error codes come from
+  `@exam/contracts`
   (`isErrorCode`, `ErrorResponse`); known-code presentation resolves through
   Web i18n (C3 browser message authority) and the server compatibility
   message is only the unknown-code fallback.
+- **Client events.** `clientEvents.ts` is the only module that calls
+  `/api/client-events`. A credential session's tab sends nothing (ADR-030
+  Q11-c: the server keeps that entry account-only and answers 403); the
+  transport settles such batches without a round-trip, so the buffer never
+  retries what the server will always refuse. The roster path's facts live
+  in server-side audit.
 - **Base URL** from `import.meta.env.VITE_API_BASE_URL`.
 
 ## Authentication and authorization projection
 
 - **Auth context:** `AuthProvider restoreSession`
   (`apps/web/src/contexts/AuthContext.tsx`) exposes `useAuth()` → `{ user, … }`.
-  `user` carries role + capability set. The anonymous `/api/auth/me` restore
+  `user` carries role, the capability set and `principal` — the only
+  lifecycle discriminator (`user` vs `candidate_session`; role and name look
+  the same for both). `isCredentialSession` keys the logout landing and
+  account-only shell entries on it. The anonymous `/api/auth/me` restore
   probe is superseded by login/logout commits and by effect teardown (session
   epoch + `AbortSignal`); a late probe settlement can never write session
   state.

@@ -153,9 +153,9 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   // (bind/claim share CandidateBindingBind; unbind = Q5.1 ruling; rebind =
   // privileged correction). Teacher's ExamEnrollmentManage still covers
   // account-profile enrollment only; Proctor/Grader/Candidate get nothing
-  // here. Session REISSUE (recovery-request/claim, W3) is NOT granted yet —
-  // no route consumes it (EXSEM-19: vocabulary without a consumer grants
-  // nothing).
+  // here. Session REISSUE gates only the staff approval half of the recovery
+  // flow (ADR-030 D3): the candidate's request/claim halves are
+  // unauthenticated by design and carry no capability (EXSEM-19).
   Permission.ExamRosterManage,
   Permission.ExamAdmissionCredentialIssue,
   Permission.ExamAdmissionCredentialRevoke,

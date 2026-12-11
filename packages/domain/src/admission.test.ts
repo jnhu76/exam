@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { InvalidStateTransitionError, ValidationError } from "./errors.js";
 import {
+  ROSTER_SNAPSHOT_MAX_BYTES,
   normalizeRosterRegistrationKey,
   planCandidateBindingTransition,
   validateRosterSnapshot,
@@ -50,6 +51,24 @@ describe("validateRosterSnapshot (Q10-a write-once frozen snapshot)", () => {
     expect(() => validateRosterSnapshot({ blob: "x".repeat(4_096) })).toThrow(
       ValidationError,
     );
+  });
+
+  it("measures the serialized envelope in UTF-8 bytes, not UTF-16 code units", () => {
+    // 1_400 CJK characters are 1_400 code units — UNDER the envelope if the
+    // length were miscounted as code units — but 4_200 bytes serialized.
+    const cjkBlob = "中".repeat(1_400);
+    expect(cjkBlob.length).toBeLessThan(ROSTER_SNAPSHOT_MAX_BYTES);
+    expect(() => validateRosterSnapshot({ blob: cjkBlob })).toThrow(
+      ValidationError,
+    );
+    // The bound is inclusive in bytes: an ASCII blob sitting exactly on the
+    // envelope (JSON quoting included) is still accepted.
+    const quoting = JSON.stringify({ blob: "" }).length;
+    expect(() =>
+      validateRosterSnapshot({
+        blob: "x".repeat(ROSTER_SNAPSHOT_MAX_BYTES - quoting),
+      }),
+    ).not.toThrow();
   });
 });
 

@@ -23,6 +23,7 @@ describe("page metadata", () => {
     expect(getPageTitle(routes.inviteAccept)).toBe("激活账号");
     expect(getPageTitle(routes.forgotPassword)).toBe("忘记密码");
     expect(getPageTitle(routes.resetPassword)).toBe("重置密码");
+    expect(getPageTitle(routes.admissionSessionEnded)).toBe("考试会话已结束");
   });
 
   it("returns the grading queue title for its registered route", () => {

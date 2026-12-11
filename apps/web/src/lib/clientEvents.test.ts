@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorResponseSchema, type ClientEvent } from "@exam/contracts";
 import { postClientEvents, KEEPALIVE_MAX_BODY_BYTES } from "./clientEvents";
+import { setSessionPrincipal } from "./sessionPrincipal";
 
 function makeEvent(name = "test.event"): ClientEvent {
   return {
@@ -360,5 +361,58 @@ describe("postClientEvents — send result classification (#874 PR-W)", () => {
     });
     // Two round trips: [a] then [b, c].
     expect(fn.mock.calls.length).toBe(2);
+  });
+});
+
+describe("postClientEvents — session principal (ADR-030 Q11-c, #645)", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setSessionPrincipal(null);
+  });
+
+  // The server keeps this entry closed to a credential session and answers
+  // every batch with one generic 403. A 403 is an UNCONFIRMED outcome, so
+  // sending anyway would make a roster candidate's tab re-send the same
+  // undeliverable events with backoff for the whole exam. The roster path
+  // carries its facts in server-side audit; nothing needs to leave the tab.
+  it("sends nothing for a credential session and settles the batch", async () => {
+    setSessionPrincipal("candidate_session");
+    const { fn } = mockFetch(() => ({
+      ok: false,
+      status: 403,
+      json: () => ({}),
+    }));
+
+    const result = await postClientEvents([makeEvent(), makeEvent()]);
+
+    expect(fn).not.toHaveBeenCalled();
+    expect(result).toEqual({ acknowledgedCount: 2, rejected: [] });
+  });
+
+  it("still sends for an account principal", async () => {
+    setSessionPrincipal("user");
+    const { fn } = mockFetch(() => ({
+      ok: true,
+      status: 200,
+      json: () => ({ accepted: 1 }),
+    }));
+
+    const result = await postClientEvents([makeEvent()]);
+
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ acknowledgedCount: 1, rejected: [] });
+  });
+
+  it("still sends when no session is known", async () => {
+    const { fn } = mockFetch(() => ({
+      ok: true,
+      status: 200,
+      json: () => ({ accepted: 1 }),
+    }));
+
+    await postClientEvents([makeEvent()]);
+
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });

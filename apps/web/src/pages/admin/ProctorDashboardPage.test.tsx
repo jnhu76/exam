@@ -140,6 +140,7 @@ function makeCandidate(overrides: Record<string, unknown> = {}) {
 }
 
 const adminUser: MeResponse = {
+  principal: "user",
   id: "admin-1",
   username: "admin",
   name: "Admin",
@@ -156,6 +157,7 @@ const adminUser: MeResponse = {
 // preset has zero business permissions, so this user provably lacks the
 // capability while still being an authenticated non-Candidate identity.
 const maintainerUser: MeResponse = {
+  principal: "user",
   id: "maint-1",
   username: "maint",
   name: "Maintainer",

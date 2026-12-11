@@ -1,4 +1,9 @@
-import { FastifyPluginAsync } from "fastify";
+import {
+  FastifyPluginAsync,
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import { z } from "zod";
 import {
   LoginRequestSchema,
@@ -29,16 +34,30 @@ import { generateToken, hashToken } from "@exam/auth/tokens";
 import { signJWT, verifyJWT } from "@exam/auth/session";
 import { createUserRepo } from "@exam/db/repository/userRepo";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createUserRoleAssignmentRepo } from "@exam/db/repository/userRoleAssignmentRepo";
 import { createOrganizationRepo } from "@exam/db/repository/organizationRepo";
 import { createStaffInvitationRepo } from "@exam/db/repository/staffInvitationRepo";
 import { createPasswordResetTokenRepo } from "@exam/db/repository/passwordResetTokenRepo";
 import { createEmailOutboxRepo } from "@exam/db/repository/emailOutboxRepo";
 import { executeInTransaction } from "@exam/db/types";
-import type { PublicBrandingContext, RequestContext, Role } from "@exam/domain";
-import { NotFoundError } from "@exam/domain";
-import { ROLE_PRESETS } from "@exam/authz";
+import {
+  createCandidateSessionRequestContext,
+  NotFoundError,
+  type PublicBrandingContext,
+  type RequestContext,
+  type Role,
+} from "@exam/domain";
+import { AuditAction, ROLE_PRESETS } from "@exam/authz";
 import { mutateWithAuthorityInvariants } from "../authz/adminMaintainerExclusion.js";
+import {
+  ADMISSION_SESSION_COOKIE,
+  admissionSessionCookieOptions,
+} from "../lib/admissionSession.js";
+import {
+  ATTEMPT_LEASE_COOKIE,
+  attemptLeaseCookieOptions,
+} from "../lib/attemptLease.js";
 import {
   buildInviteAcceptLink,
   buildPasswordResetLink,
@@ -92,6 +111,99 @@ type PasswordResetRequestRejection =
   | "no_email"
   | "disabled_user"
   | "cooldown";
+
+/**
+ * Logout of a credential session (ADR-030 D3, #645).
+ *
+ * A roster candidate has no account and no epoch: the HttpOnly
+ * `admission-session` cookie is the WHOLE principal. Logout must therefore
+ * revoke that row durably before the cookie is cleared — the same
+ * revoke-first / fail-closed contract as the account path (#1079 WP-01). A
+ * logout that only navigated away would leave the next person on a shared
+ * device inside the previous candidate's exam.
+ *
+ * INVARIANT: this revokes the session only. It is not a submission — the
+ * attempt, its confirmed answers and its deadline are untouched — and it
+ * does not cancel a queued admission (that is the operator's explicit C2
+ * command). Re-entry needs the staff-verified reissue flow.
+ *
+ * An unknown, expired or already-revoked session is an idempotent no-op (the
+ * browser cookies are still cleared). Only a revocation that cannot be
+ * durably written fails closed: the returned 503 reply is sent as-is and
+ * nothing is cleared. On success the device's credential cookies are
+ * cleared here and the caller completes the shared logout tail.
+ */
+async function logoutAdmissionSession(
+  fastify: FastifyInstance,
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<FastifyReply | null> {
+  const failClosed = (err: unknown) => {
+    fastify.log.error(
+      { err, requestId: request.id, event: "logout.session_revocation_failed" },
+      "logout: admission-session revocation failed — failing closed with 503",
+    );
+    return reply
+      .code(503)
+      .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+  };
+
+  const presented = request.cookies[ADMISSION_SESSION_COOKIE];
+  let session: Awaited<
+    ReturnType<
+      ReturnType<typeof createAdmissionSessionRepo>["findByIdByTokenDigest"]
+    >
+  >;
+  try {
+    // Digest lookup (never the raw token); the row's own organization is the
+    // tenant anchor for the revocation, exactly as at authentication time.
+    session = presented
+      ? await createAdmissionSessionRepo(fastify.db).findByIdByTokenDigest(
+          hashToken(presented),
+        )
+      : null;
+  } catch (err) {
+    return failClosed(err);
+  }
+
+  if (session && session.revokedAt === null) {
+    const ctx: RequestContext = createCandidateSessionRequestContext({
+      organizationId: session.organizationId,
+      candidateId: session.candidateProfileId,
+      examId: session.examId,
+      sessionId: session.id,
+    });
+    try {
+      await executeInTransaction(fastify.db, async (tx) => {
+        const revoked = await createAdmissionSessionRepo(tx).revokeById(
+          ctx,
+          session.id,
+          fastify.now(),
+        );
+        // A concurrent revocation won the CAS: it owns the audit row.
+        if (!revoked) return;
+        await recordAtomicHttpAudit(tx, request, ctx, {
+          action: AuditAction.AdmissionSessionRevoke,
+          targetType: "admission_session",
+          targetId: session.id,
+          metadata: {
+            examId: session.examId,
+            sessionId: session.id,
+            terminatedAdmissionId: null,
+          },
+        });
+      });
+    } catch (err) {
+      return failClosed(err);
+    }
+  }
+
+  reply.clearCookie(ADMISSION_SESSION_COOKIE, admissionSessionCookieOptions());
+  // The device forgets its lease token too: it is useless without the
+  // session and must not be presented on a later, different session.
+  reply.clearCookie(ATTEMPT_LEASE_COOKIE, attemptLeaseCookieOptions());
+  return null;
+}
 
 const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post(
@@ -443,6 +555,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         role: primaryRole,
         organizationId: user.organizationId,
         capabilities: authority.authority.capabilities,
+        principal: "user",
       });
 
       return reply.code(200).send(response);
@@ -480,8 +593,19 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
      * Audit records the event best-effort (valid-token paths); audit
      * availability never blocks the logout outcome, and `revoked` in the
      * audit metadata always reflects whether the CAS actually advanced.
+     *
+     * Credential sessions (ADR-030 D3, #645): when NO account cookie is
+     * presented, an `admission-session` cookie is the credential being
+     * logged out — same precedence as authentication — and is revoked
+     * durably by {@link logoutAdmissionSession} under the same contract.
      */
     async (request, reply) => {
+      if (request.cookies["auth-token"] === undefined) {
+        // Fail-closed: the 503 reply goes out untouched and no cookie is
+        // cleared below.
+        const failed = await logoutAdmissionSession(fastify, request, reply);
+        if (failed) return failed;
+      }
       // Phase 1 — credential validation. Failures (absent/invalid/expired
       // token) are idempotent 204: the browser cookie still gets cleared.
       // INVARIANT: the revocation phase below deliberately lives OUTSIDE
@@ -569,23 +693,27 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     /**
-     * GET /me — return the currently authenticated user's profile.
+     * GET /me — return the currently authenticated principal's profile.
      *
-     * Requires a valid auth-token cookie. The response shape is owned by
-     * MeResponseSchema; 404 if the user no longer exists.
+     * Requires an authenticated session: an account cookie, or — for a
+     * credential session (ADR-030 D3) — an admission-session cookie. The
+     * response shape is owned by MeResponseSchema; 404 if an account user no
+     * longer exists.
      */
     async (request, reply) => {
       const ctx = getRequestContext(request);
       // ADR-030 D3 (#645): a credential-session principal is a first-class
       // request subject (no users row). Its /auth/me projection is the
       // session identity: the materialized candidate profile id, a stable
-      // roster label (the frozen snapshot's name when present), the fixed
-      // Candidate role and the ADR-fixed capability subset resolved at
-      // authenticate time. The SPA's session-restore probe consumes this.
+      // roster label (the session's OWN exam snapshot name when present),
+      // the fixed Candidate role and the ADR-fixed capability subset
+      // resolved at authenticate time. The SPA's session-restore probe
+      // consumes this; `principal` is what tells it this session has no
+      // account behind it (it cannot be signed into again).
       if ("kind" in ctx && ctx.kind === "candidate_session") {
         const rosterEntry = await createExamRosterRepo(
           fastify.db,
-        ).findByCandidateProfileId(ctx, ctx.candidateId);
+        ).findByCandidateProfileId(ctx, ctx.examId, ctx.candidateId);
         const snapshotName = rosterEntry?.snapshot?.name;
         const displayName =
           typeof snapshotName === "string" && snapshotName.trim() !== ""
@@ -599,6 +727,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             role: "Candidate",
             organizationId: ctx.organizationId,
             capabilities: ctx.capabilities,
+            principal: "candidate_session",
           }),
         );
       }
@@ -627,6 +756,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         // visibility from presetFor(user.role) — which would hide secondary-
         // role capabilities from multi-role actors on session restore.
         capabilities: ctx.capabilities,
+        principal: "user",
       });
       return reply.code(200).send(response);
     },
@@ -773,6 +903,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         role: ctx.role,
         organizationId: updated.organizationId,
         capabilities: ctx.capabilities,
+        principal: "user",
       };
       const validated = MeResponseSchema.safeParse(profile);
       return validated.success ? validated.data : profile;

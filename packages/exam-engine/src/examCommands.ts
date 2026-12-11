@@ -351,42 +351,34 @@ export async function publishExam(
   if (exam.controlFlags.requireRosterAdmission) {
     requiredCapabilities.add("admission.roster");
     requiredCapabilities.add("attempt.single_device");
-    // Q4-d ruling: first-round roster exams are limited to attachment-free
-    // papers, judged on the ACTUAL material being frozen (the rows re-read
-    // inside this transaction). "Enable roster first, then publish" lands
-    // HERE; the reverse order lands in the enable command, which re-checks
-    // the already-frozen snapshot. Ordinary account exams keep the current
-    // attachment rules untouched.
-    const withAttachments = questions.filter(
-      (question) => question.attachments.length > 0,
-    );
-    if (withAttachments.length > 0) {
-      throw new ValidationError(
-        `roster admission requires an attachment-free paper; questions with attachments: ${withAttachments
-          .map((question) => question.id)
-          .join(", ")}`,
-      );
-    }
   }
   // ADR-030 D8 (#645): `requireSingleActiveDevice` is the explicit
   // single-device policy carrier. Freezing it commits the deployment to the
-  // `attempt.single_device` capability for this exam's whole lifecycle, and
-  // Q4-d limits the first round to attachment-free papers — judged on the
-  // ACTUAL material being frozen (the rows re-read inside this transaction),
-  // naming every offending question. Ordinary account exams that leave the
-  // flag false keep the current attachment rules untouched.
+  // `attempt.single_device` capability for this exam's whole lifecycle.
   if (exam.controlFlags.requireSingleActiveDevice) {
     requiredCapabilities.add("attempt.single_device");
-    const withAttachments = questions.filter(
-      (question) => question.attachments.length > 0,
-    );
-    if (withAttachments.length > 0) {
-      const offendingQuestionIds = withAttachments.map(
-        (question) => question.id,
-      );
-      // Q4-d: the rejection names every offending question on the wire.
+  }
+  // Q4-d (ADR-030 D3/D8, #645): EITHER single-device flag limits the paper
+  // to attachment-free questions, judged on the ACTUAL material being frozen
+  // (the question rows re-read inside this transaction). No snapshot exists
+  // yet at this point, so this is the row-form twin of the enable command's
+  // check over the already-frozen snapshot
+  // (`findRosterAttachmentViolations`). Either rejection names every
+  // offending question on the wire. Ordinary account exams that leave both
+  // flags false keep the current attachment rules untouched.
+  if (
+    exam.controlFlags.requireRosterAdmission ||
+    exam.controlFlags.requireSingleActiveDevice
+  ) {
+    const offendingQuestionIds = questions
+      .filter((question) => question.attachments.length > 0)
+      .map((question) => question.id);
+    if (offendingQuestionIds.length > 0) {
+      const policy = exam.controlFlags.requireRosterAdmission
+        ? "roster admission"
+        : "single-device answering";
       throw new ValidationError(
-        `single-device answering requires an attachment-free paper; questions with attachments: ${offendingQuestionIds.join(", ")}`,
+        `${policy} requires an attachment-free paper; questions with attachments: ${offendingQuestionIds.join(", ")}`,
         { questions: offendingQuestionIds },
       );
     }

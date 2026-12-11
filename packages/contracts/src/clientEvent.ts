@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utf8ByteLength } from "@exam/domain";
 
 /**
  * Client event categories. `log` is the general frontend logger category,
@@ -56,24 +57,6 @@ function measureDepth(value: unknown): number {
     }
   }
   return max;
-}
-
-/**
- * Returns the UTF-8 byte length of a string WITHOUT relying on `TextEncoder`
- * or `Buffer`, so it type-checks in every consumer (Node and browser) under a
- * plain ES2022 lib. The technique collapses UTF-16 surrogate pairs first
- * (each astral-plane code point is 4 UTF-8 bytes), then expands the BMP ranges
- * to one '#' per UTF-8 byte they consume (2-byte, 3-byte), leaving ASCII at 1.
- *
- * This is used for the metadata size cap so multi-byte payloads (CJK, emoji)
- * are measured in bytes rather than UTF-16 code units — preventing a payload
- * from inflating to up to 4x the byte limit by char count.
- */
-export function utf8ByteLength(str: string): number {
-  return str
-    .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "####") // astral pair = 4 bytes
-    .replace(/[\u0800-\uFFFF]/g, "###") // 3-byte BMP range
-    .replace(/[\u0080-\u07FF]/g, "##").length; // 2-byte range // remaining chars (ASCII + the substituted '#'s) are 1 byte each
 }
 
 /**

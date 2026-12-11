@@ -30,6 +30,7 @@ import {
   defaultLandingPath,
   isAdmin,
   isCandidate,
+  isCredentialSession,
   hasManagementCapability,
 } from "./capabilities";
 
@@ -451,5 +452,34 @@ describe("shell reachability matrix", () => {
       const u = userWith("Teacher", ["exam.view"]);
       expect(defaultLandingPath(u)).toBe("/admin/exams");
     });
+  });
+});
+
+describe("session principal — the only lifecycle discriminator", () => {
+  // A credential session projects the Candidate role and the roster
+  // snapshot's name, so neither `role` nor `name` can tell the two kinds
+  // apart; `principal` is the contract's single discriminator.
+  const accountCandidate: MeResponse = {
+    principal: "user",
+    id: "00000000-0000-4000-8000-000000000002",
+    organizationId: "00000000-0000-4000-8000-000000000010",
+    username: "candidate",
+    name: "考生",
+    role: "Candidate",
+    capabilities: [...permissionsForRole("Candidate")],
+  };
+  const rosterCandidate: MeResponse = {
+    ...accountCandidate,
+    principal: "candidate_session",
+  };
+
+  it("isCredentialSession is true only for the credential principal", () => {
+    expect(isCredentialSession(rosterCandidate)).toBe(true);
+    expect(isCredentialSession(accountCandidate)).toBe(false);
+  });
+
+  it("does not infer the kind from the Candidate role", () => {
+    expect(isCandidate(accountCandidate)).toBe(true);
+    expect(isCredentialSession(accountCandidate)).toBe(false);
   });
 });

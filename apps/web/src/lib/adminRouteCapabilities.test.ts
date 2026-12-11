@@ -24,6 +24,7 @@ function positionalShape(pattern: string): string {
 }
 
 const baseUser = (overrides: Partial<MeResponse> = {}): MeResponse => ({
+  principal: "user",
   id: "00000000-0000-4000-8000-000000000001",
   organizationId: "00000000-0000-4000-8000-000000000010",
   username: "x",

@@ -1,4 +1,5 @@
 import { InvalidStateTransitionError, ValidationError } from "./errors.js";
+import { utf8ByteLength } from "./utf8.js";
 
 /**
  * Roster admission domain rules (ADR-030 D3 / D2, #645) — pure, DB-free
@@ -56,8 +57,9 @@ export function validateRosterSnapshot(
       );
     }
   }
-  const serialized = JSON.stringify(snapshot);
-  if (serialized.length > ROSTER_SNAPSHOT_MAX_BYTES) {
+  // The envelope is a byte envelope: serialized length is measured in
+  // UTF-8 bytes, never in UTF-16 code units.
+  if (utf8ByteLength(JSON.stringify(snapshot)) > ROSTER_SNAPSHOT_MAX_BYTES) {
     throw new ValidationError(
       `Roster snapshot must be at most ${ROSTER_SNAPSHOT_MAX_BYTES} bytes serialized`,
     );

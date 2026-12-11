@@ -10,7 +10,7 @@ import {
 } from "@exam/contracts";
 import { Permission, AuditAction } from "@exam/authz";
 import { generateToken, hashToken } from "@exam/auth/tokens";
-import { executeInTransaction } from "@exam/db/types";
+import { executeInTransaction, hasPostgresErrorCode } from "@exam/db/types";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
@@ -88,17 +88,6 @@ const revokedResponseSchema = z.object({
   revoked: z.literal(true),
   id: z.string().uuid(),
 });
-
-/** Walks drizzle's error-cause chain for the driver SQLSTATE. */
-function pgCode(err: unknown): string | undefined {
-  let current: unknown = err;
-  while (current && typeof current === "object") {
-    const code = (current as { code?: string }).code;
-    if (code) return code;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return undefined;
-}
 
 /**
  * Wire projection of a roster-entry repo row: the DB row's timestamps are
@@ -208,7 +197,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         });
         return reply.code(201).send(toWireRosterEntry(entry));
       } catch (err: unknown) {
-        if (pgCode(err) === "23505") {
+        if (hasPostgresErrorCode(err, "23505")) {
           return reply
             .code(409)
             .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
@@ -312,7 +301,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         }
         return reply.code(200).send(toWireRosterEntry(entry));
       } catch (err: unknown) {
-        if (pgCode(err) === "23505") {
+        if (hasPostgresErrorCode(err, "23505")) {
           return reply
             .code(409)
             .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));

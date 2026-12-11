@@ -48,6 +48,19 @@ export function isCandidate(user: Pick<MeResponse, "role">): boolean {
 }
 
 /**
+ * Whether the session is a roster candidate's credential session (ADR-030
+ * D3) rather than an account. UX-only like every predicate here, and the
+ * ONLY lifecycle discriminator: a credential session projects the Candidate
+ * role and a display name just like an account, so `role`/`name` cannot tell
+ * them apart. Only this kind cannot sign in again by itself.
+ */
+export function isCredentialSession(
+  user: Pick<MeResponse, "principal">,
+): boolean {
+  return user.principal === "candidate_session";
+}
+
+/**
  * Returns true if the user has any admin-console capability (is gated into the
  * admin shell). Derived from adminLandingPath: if there is any console surface
  * the user can reach, console access is granted.

@@ -138,6 +138,7 @@ function renderPage() {
     <MemoryRouter>
       <AuthProvider
         initialUser={{
+          principal: "user",
           id: "admin-1",
           username: "admin",
           name: "Admin",

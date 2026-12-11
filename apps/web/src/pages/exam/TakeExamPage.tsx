@@ -1134,9 +1134,11 @@ export function TakeExamPage() {
           // Q7-a: save keeps 200 + {accepted:false, reason}. The old end
           // stops this attempt's writes/retries and shows the persistent
           // "continued on another device" prompt.
+          // No saveRejection write: this signal owns its own surface (the
+          // lease prompt), so the rejection state and its id stay the pair
+          // the last business rejection left (INVARIANT above).
           markLeaseRevoked();
           rejected = true;
-          setSaveRejectionRequestId(meta.requestId);
           trackExamEvent(
             "answer_autosave_failed",
             {
@@ -2114,8 +2116,12 @@ export function TakeExamPage() {
         {/* A div, not <main>: ExamLayout already owns the page's main landmark. */}
         <div className="min-w-0 flex-1">
           <div className="mx-auto flex max-w-4xl flex-col gap-4">
+            {/* ADR-030 D8 (#645): suppressed while the lease is revoked — the
+                stopped device shows one surface (the lease prompt below), and
+                a rejection this device can no longer act on is moot. */}
             {saveRejection &&
               !isDisconnected &&
+              !leaseRevoked &&
               (() => {
                 const display = getSaveRejectionDisplay(saveRejection);
                 return (

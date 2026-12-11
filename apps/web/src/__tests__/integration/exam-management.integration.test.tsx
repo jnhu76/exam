@@ -30,6 +30,7 @@ describe("考试管理请求状态", () => {
       <BrowserRouter>
         <AuthProvider
           initialUser={{
+            principal: "user",
             id: "user-1",
             username: "admin",
             name: "管理员",

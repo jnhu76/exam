@@ -218,26 +218,6 @@ export async function resolveActiveInterruptionOnTerminalization(
 }
 
 /**
- * Composed restore command for a disrupted attempt. Handles the full
- * lifecycle: policy evaluation, time grant (bounded_grace), deadline
- * reconciliation, and idempotency reconstruction (R10).
- *
- * Lock protocol: the caller must have already acquired the Enrollment lock
- * and hold the EA capability. This function acquires the Exam lock
- * internally.
- *
- * @param examRepo - Exam repository (FOR UPDATE capable).
- * @param attemptRepo - Attempt repository (FOR UPDATE capable).
- * @param enrollmentRepo - Enrollment repository.
- * @param episodeRepo - Interruption episode repository.
- * @param eventRepo - Interruption event repository.
- * @param adjustmentRepo - Time adjustment repository.
- * @param gradingWorksetRepo - Grading workset repository.
- * @param capability - EA lock capability from the canonical seam.
- * @param now - The single authoritative restore timestamp.
- * @returns The restore result with lifecycle outcome and compensation.
- */
-/**
  * Restore command options (ADR-030 D8, #645).
  *
  * `compensation` selects the lifecycle compensation semantics:
@@ -274,6 +254,26 @@ export interface RestoreInterruptionOptions {
   readCurrentGeneration?: () => Promise<number>;
 }
 
+/**
+ * Composed restore command for a disrupted attempt. Handles the full
+ * lifecycle: policy evaluation, time grant (bounded_grace), deadline
+ * reconciliation, and idempotency reconstruction (R10).
+ *
+ * Lock protocol: the caller must have already acquired the Enrollment lock
+ * and hold the EA capability. This function acquires the Exam lock
+ * internally.
+ *
+ * @param examRepo - Exam repository (FOR UPDATE capable).
+ * @param attemptRepo - Attempt repository (FOR UPDATE capable).
+ * @param enrollmentRepo - Enrollment repository.
+ * @param episodeRepo - Interruption episode repository.
+ * @param eventRepo - Interruption event repository.
+ * @param adjustmentRepo - Time adjustment repository.
+ * @param gradingWorksetRepo - Grading workset repository.
+ * @param capability - EA lock capability from the canonical seam.
+ * @param now - The single authoritative restore timestamp.
+ * @returns The restore result with lifecycle outcome and compensation.
+ */
 export async function restoreInterruptedAttempt(
   examRepo: ExamRepository,
   attemptRepo: AttemptRepository,
