@@ -561,14 +561,19 @@ describe("candidate identity invariants — deterministic concurrency (#1066)", 
           createdAt: new Date(),
         });
       });
+      // Attach the rejection handler at creation: T2 can hit the index
+      // violation as soon as T1 commits, potentially before this test reaches
+      // the later await. A handler attached only afterwards would leave that
+      // rejection unhandled and fail the run even when the assertions pass.
+      const t2Settled = t2.catch((err: unknown) => {
+        pgErr = err;
+      });
       const blocked = await waitForBackendBlocked(observer, pidB);
       expect(blocked.blockedOnLocktype).toBe("transactionid");
 
       if (!releaseT1.isSettled()) releaseT1.resolve(undefined);
       await t1;
-      await t2.catch((err) => {
-        pgErr = err;
-      });
+      await t2Settled;
       expect(hasPostgresErrorCode(pgErr, "23505")).toBe(true);
       // The route's index-violation mapping must classify this REAL 23505:
       // postgres.js v3 exposes the violated constraint as `constraint_name`.
