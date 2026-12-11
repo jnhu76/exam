@@ -68,10 +68,14 @@ function leaseCookieFrom(response: {
   const setCookie = response.headers["set-cookie"] as unknown;
   const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
   const line = lines.find((entry) =>
-    String(entry).startsWith("attempt-lease="),
+    String(entry).startsWith("attempt-lease."),
   ) as string | undefined;
   if (!line) throw new Error("attempt-lease cookie missing from response");
   return line.split(";")[0]!.split("=").slice(1).join("=");
+}
+
+function leaseCookie(attemptId: string, token: string): Record<string, string> {
+  return { [`attempt-lease.${attemptId}`]: token };
 }
 
 function secondSessionToken(): string {
@@ -341,7 +345,7 @@ describe("save — A-01/A-02 persistence-boundary proof", () => {
     const started = await startAttempt();
     const oldCookies = {
       "auth-token": ctx.candidateToken,
-      "attempt-lease": started.leaseToken,
+      ...leaseCookie(started.attemptId, started.leaseToken),
     };
 
     const s1 = await save(
@@ -359,7 +363,7 @@ describe("save — A-01/A-02 persistence-boundary proof", () => {
     } = await takeoverAndClaim(started.attemptId);
     const newCookies = {
       "auth-token": newSession,
-      "attempt-lease": newLease,
+      ...leaseCookie(started.attemptId, newLease),
     };
     // A-01: the new holder's take shows the confirmed answer and the SAME
     // deadline as before the takeover.
@@ -456,7 +460,7 @@ describe("save — A-01/A-02 persistence-boundary proof", () => {
         { answer: false, clientSeq: 1, baseVersion: 0 },
         {
           "auth-token": ctx.candidateToken,
-          "attempt-lease": started.leaseToken,
+          ...leaseCookie(started.attemptId, started.leaseToken),
         },
       );
       expect(oldSave.statusCode, oldSave.body).toBe(200);
@@ -492,11 +496,11 @@ describe("per-entry holder proof — old end vs new end", () => {
     );
     const oldCookies = {
       "auth-token": ctx.candidateToken,
-      "attempt-lease": started.leaseToken,
+      ...leaseCookie(started.attemptId, started.leaseToken),
     };
     const newCookies = {
       "auth-token": newToken,
-      "attempt-lease": newLease,
+      ...leaseCookie(started.attemptId, newLease),
     };
 
     const getOld = await ctx.app.inject({
@@ -605,7 +609,7 @@ describe("per-entry holder proof — old end vs new end", () => {
       url: "/api/candidate/exams",
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": started.leaseToken,
+        ...leaseCookie(started.attemptId, started.leaseToken),
       },
     });
     expect(oldList.statusCode, oldList.body).toBe(200);
@@ -623,7 +627,7 @@ describe("per-entry holder proof — old end vs new end", () => {
       url: `/api/candidate/exams/${started.examId}`,
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": started.leaseToken,
+        ...leaseCookie(started.attemptId, started.leaseToken),
       },
     });
     expect(oldDetail.statusCode, oldDetail.body).toBe(200);
@@ -638,7 +642,10 @@ describe("per-entry holder proof — old end vs new end", () => {
     const newDetail = await ctx.app.inject({
       method: "GET",
       url: `/api/candidate/exams/${started.examId}`,
-      cookies: { "auth-token": newToken, "attempt-lease": newLease },
+      cookies: {
+        "auth-token": newToken,
+        ...leaseCookie(started.attemptId, newLease),
+      },
     });
     expect(newDetail.statusCode, newDetail.body).toBe(200);
     expect(newDetail.json()).toMatchObject({
@@ -704,7 +711,7 @@ describe("per-entry holder proof — old end vs new end", () => {
         url,
         cookies: {
           "auth-token": outsiderToken,
-          "attempt-lease": forged,
+          ...leaseCookie(started.attemptId, forged),
         },
       });
       expect(res.statusCode, `${method} ${url}: ${res.body}`).toBe(404);
@@ -721,7 +728,7 @@ describe("per-entry holder proof — old end vs new end", () => {
       url: `/api/attempts/${started.attemptId}/submit`,
       cookies: {
         "auth-token": newSession,
-        "attempt-lease": newLease,
+        ...leaseCookie(started.attemptId, newLease),
       },
     });
     expect(submit.statusCode, submit.body).toBe(200);
@@ -731,7 +738,7 @@ describe("per-entry holder proof — old end vs new end", () => {
     for (const cookies of [
       {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": started.leaseToken,
+        ...leaseCookie(started.attemptId, started.leaseToken),
       },
       { "auth-token": ctx.candidateToken },
     ]) {
@@ -766,7 +773,7 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
       url: `/api/attempts/${started.attemptId}/submit`,
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": started.leaseToken,
+        ...leaseCookie(started.attemptId, started.leaseToken),
       },
     });
     expect(firstSubmit.statusCode, firstSubmit.body).toBe(200);
@@ -823,7 +830,7 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
       url: `/api/attempts/${started.attemptId}/submit`,
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": started.leaseToken,
+        ...leaseCookie(started.attemptId, started.leaseToken),
       },
     });
     expect(replay.statusCode, replay.body).toBe(200);
@@ -835,7 +842,7 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
     const started = await startAttempt();
     const oldCookies = {
       "auth-token": ctx.candidateToken,
-      "attempt-lease": started.leaseToken,
+      ...leaseCookie(started.attemptId, started.leaseToken),
     };
     const s1 = await save(
       started.attemptId,
@@ -853,7 +860,10 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
     const newSubmit = await ctx.app.inject({
       method: "POST",
       url: `/api/attempts/${started.attemptId}/submit`,
-      cookies: { "auth-token": newToken, "attempt-lease": newLease },
+      cookies: {
+        "auth-token": newToken,
+        ...leaseCookie(started.attemptId, newLease),
+      },
     });
     expect(newSubmit.statusCode, newSubmit.body).toBe(200);
     expect(newSubmit.json().status).toBe("graded");
@@ -930,7 +940,7 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
       url: `/api/attempts/${started.attemptId}/submit`,
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": started.leaseToken,
+        ...leaseCookie(started.attemptId, started.leaseToken),
       },
     });
     expect(oldSubmit.statusCode, oldSubmit.body).toBe(409);
@@ -941,7 +951,10 @@ describe("A-03/A-04 — submit race and crash-recovery grading", () => {
     const newSubmit = await ctx.app.inject({
       method: "POST",
       url: `/api/attempts/${started.attemptId}/submit`,
-      cookies: { "auth-token": newToken, "attempt-lease": newLease },
+      cookies: {
+        "auth-token": newToken,
+        ...leaseCookie(started.attemptId, newLease),
+      },
     });
     expect(newSubmit.statusCode, newSubmit.body).toBe(200);
     expect(newSubmit.headers["cache-control"]).toBe("no-store");
@@ -990,7 +1003,7 @@ describe("A-10 — takeover refreshes lastActivityAt monotonically", () => {
         url: `/api/attempts/${started.attemptId}/heartbeat`,
         cookies: {
           "auth-token": newSession,
-          "attempt-lease": newLease,
+          ...leaseCookie(started.attemptId, newLease),
         },
       });
       expect(heartbeat.statusCode, heartbeat.body).toBe(200);
@@ -1023,7 +1036,7 @@ describe("A-07/A-09b — deadline interleavings and existing-outcome fail-closed
         url: `/api/attempts/${started.attemptId}/submit`,
         cookies: {
           "auth-token": ctx.candidateToken,
-          "attempt-lease": started.leaseToken,
+          ...leaseCookie(started.attemptId, started.leaseToken),
         },
       });
       expect(submit.statusCode, submit.body).toBe(200);
@@ -1069,7 +1082,7 @@ describe("A-07/A-09b — deadline interleavings and existing-outcome fail-closed
         url: `/api/attempts/${started.attemptId}/submit`,
         cookies: {
           "auth-token": ctx.candidateToken,
-          "attempt-lease": started.leaseToken,
+          ...leaseCookie(started.attemptId, started.leaseToken),
         },
       });
       expect(submit.statusCode, submit.body).toBe(200);
@@ -1107,7 +1120,7 @@ describe("A-07/A-09b — deadline interleavings and existing-outcome fail-closed
         url: `/api/attempts/${started.attemptId}/submit`,
         cookies: {
           "auth-token": ctx.candidateToken,
-          "attempt-lease": started.leaseToken,
+          ...leaseCookie(started.attemptId, started.leaseToken),
         },
       });
       expect(oldSubmit.statusCode, oldSubmit.body).toBe(200);

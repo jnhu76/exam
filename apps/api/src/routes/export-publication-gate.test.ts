@@ -152,9 +152,10 @@ async function startAttempt(
     cookies: { [session.cookieName]: session.cookieValue },
   });
   expect(start.statusCode, start.body).toBe(201);
+  const attemptId = start.json().id as string;
   return {
-    attemptId: start.json().id as string,
-    leaseToken: maybeCookieFrom(start, "attempt-lease"),
+    attemptId,
+    leaseToken: maybeCookieFrom(start, `attempt-lease.${attemptId}`),
   };
 }
 
@@ -178,7 +179,9 @@ async function saveAnswer(
     },
     cookies: {
       [session.cookieName]: session.cookieValue,
-      ...(leaseToken === null ? {} : { "attempt-lease": leaseToken }),
+      ...(leaseToken === null
+        ? {}
+        : { [`attempt-lease.${attemptId}`]: leaseToken }),
     },
   });
   expect(save.statusCode, save.body).toBe(200);
@@ -196,7 +199,9 @@ async function submitAttempt(
     url: `/api/attempts/${attemptId}/submit`,
     cookies: {
       [session.cookieName]: session.cookieValue,
-      ...(leaseToken === null ? {} : { "attempt-lease": leaseToken }),
+      ...(leaseToken === null
+        ? {}
+        : { [`attempt-lease.${attemptId}`]: leaseToken }),
     },
   });
   expect(submit.statusCode, submit.body).toBe(200);

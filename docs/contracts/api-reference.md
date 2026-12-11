@@ -110,7 +110,7 @@
 
 `principal` 标识会话的主体类型：登录只会建立账号会话（`user`）。
 
-**Cookie**: 设置 `auth-token` HTTP-only Cookie
+**Cookie**: 设置 `auth-token` HTTP-only Cookie；同时 clear-only 清除残留的 `admission-session`、所有请求呈现的 `attempt-lease.<attemptId>` Cookie 以及旧版裸 `attempt-lease` Cookie（不撤销服务端会话或租约）。
 
 ---
 
@@ -120,7 +120,7 @@
 
 **请求体**: `{}`
 
-**响应** (204): 无响应体。服务端对请求呈现的**全部**主体执行吊销：有效 `auth-token` 推进账号会话的 `auth_epoch`（幂等 CAS）；有效 `admission-session`（名册凭证会话，ADR-030 D3）写入 `revoked_at`，并在同一事务写入一条 `admission.session.revoke` 审计（操作者为该考生）。`attempt-lease` 为 clear-only：只清除 Cookie，不推进租约代际。仅当全部服务端吊销都成功后，才一次性清除 `auth-token`、`admission-session`、`attempt-lease` 三个 Cookie。登出不是交卷：作答记录与已保存答案不受影响。无 token / 无效 / 过期 Cookie 为幂等 204（无可吊销主体时仍清除 Cookie）。
+**响应** (204): 无响应体。服务端对请求呈现的**全部**主体执行吊销：有效 `auth-token` 推进账号会话的 `auth_epoch`（幂等 CAS）；有效 `admission-session`（名册凭证会话，ADR-030 D3）写入 `revoked_at`，并在同一事务写入一条 `admission.session.revoke` 审计（操作者为该考生）。租约 Cookie 按 attempt 隔离（`attempt-lease.<attemptId>`）且为 clear-only：清除请求呈现的每一个 `attempt-lease.<attemptId>` 与旧版裸 `attempt-lease`，不推进租约代际。仅当全部服务端吊销都成功后，才一次性清除 `auth-token`、`admission-session` 和上述租约 Cookie。登出不是交卷：作答记录与已保存答案不受影响。无 token / 无效 / 过期 Cookie 为幂等 204（无可吊销主体时仍清除 Cookie）。
 
 **响应** (503): 任一有效会话（账号 token / 准入会话）的服务端撤销写入失败（fail-closed，#1079 WP-01）。返回标准错误体（`AUTHZ_UNAVAILABLE`），**不清除任何 Cookie**、不宣称登出成功；客户端应呈现失败并允许用户重试。
 
@@ -134,7 +134,9 @@
 }
 ```
 
-**Cookie**: 204 时一次性清除 `auth-token`、`admission-session`、`attempt-lease`；503 时全部保留
+**Cookie**: 204 时一次性清除 `auth-token`、`admission-session`、请求呈现的全部 `attempt-lease.<attemptId>` 与旧版裸 `attempt-lease`；503 时全部保留
+
+旧版裸 `attempt-lease` 仅用于 per-attempt 命名上线前已开始的 attempt 的读取兼容（当前代码不再写入）；登录/登出会清除，待这类 attempt 全部结束后可移除该兼容读取。
 
 ---
 
@@ -851,6 +853,28 @@
 ```
 
 **响应** (200): 同 GET /exams/:id/enrolls 数组
+
+---
+
+## 考生准入
+
+### POST /admission-sessions/redeem
+
+**权限**: 可匿名调用（一次性准考凭证即证明；禁止把凭证放入 URL/query）
+
+**请求体**: `{ "token": "<一次性凭证>" }`（16–512 字符）
+
+**响应** (200): `{ "redeemed": true, "examId": "exam-uuid" }`。`admission-session` 令牌只通过 HttpOnly + SameSite=Strict Cookie 下发，响应体和 URL 均不包含令牌。
+
+**单浏览器单活跃名册会话**: 同一浏览器只保留一个 `admission-session`。请求已呈现**有效** `admission-session` 时，兑换第二场名册考试返回 `409 ADMISSION_SESSION_ACTIVE`，不消费凭证、不覆盖进行中考试的会话；需先调用 `POST /auth/logout` 结束当前名册会话再兑换。无效/已结束/已吊销的 Cookie 视为缺失，不阻塞新兑换。不得在同一浏览器同时驱动两场名册考试。
+
+**响应** (409): 凭证、名册、考试或部署能力不可用时统一返回 `RESOURCE_CONFLICT`（同形，不区分具体原因）；有效账号会话返回 `ACCOUNT_SESSION_ACTIVE`；已有有效名册会话返回 `ADMISSION_SESSION_ACTIVE`。
+
+**响应** (503): `AUTHZ_UNAVAILABLE`（账号或名册会话状态无法判定时 fail-closed）。
+
+### POST /admission-sessions/recovery-claim
+
+同一单槽约束：请求已呈现有效 `admission-session` 时返回 `409 ADMISSION_SESSION_ACTIVE`，不覆盖旧会话。
 
 ---
 

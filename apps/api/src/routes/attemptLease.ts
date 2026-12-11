@@ -27,7 +27,7 @@ import { generateToken } from "@exam/auth/tokens";
 import { lockEnrollmentAndAttempt } from "@exam/exam-engine";
 import { createExamEngineRepos } from "../adapters/repoAdapters.js";
 import {
-  ATTEMPT_LEASE_COOKIE,
+  attemptLeaseCookieName,
   attemptLeaseCookieOptions,
   attemptLeaseExpiry,
 } from "../lib/attemptLease.js";
@@ -317,7 +317,7 @@ export async function registerAttemptLeaseRoutes(fastify: FastifyInstance) {
       });
 
       reply.setCookie(
-        ATTEMPT_LEASE_COOKIE,
+        attemptLeaseCookieName(attemptId),
         claimed.token,
         attemptLeaseCookieOptions(),
       );

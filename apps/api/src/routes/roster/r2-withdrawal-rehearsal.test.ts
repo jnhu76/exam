@@ -412,7 +412,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
     const cStart = await startWithSession(appA, cSession);
     expect(cStart.statusCode, cStart.body).toBe(201);
     const cAttemptId = cStart.json().id as string;
-    const cLease = cookieFrom(cStart, "attempt-lease");
+    const cLease = cookieFrom(cStart, `attempt-lease.${cAttemptId}`);
     const cSave = await appA.app.inject({
       method: "POST",
       url: `/api/attempts/${cAttemptId}/answers/${questionId}`,
@@ -426,7 +426,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
       },
       cookies: {
         "admission-session": cSession,
-        "attempt-lease": cLease,
+        [`attempt-lease.${cAttemptId}`]: cLease,
       },
     });
     expect(cSave.statusCode, cSave.body).toBe(200);
@@ -607,7 +607,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
     const startRes = await startWithSession(app, prepared.bSession);
     expect(startRes.statusCode, startRes.body).toBe(201);
     const bAttemptId = startRes.json().id as string;
-    const bLease = cookieFrom(startRes, "attempt-lease");
+    const bLease = cookieFrom(startRes, `attempt-lease.${bAttemptId}`);
 
     // Frozen exam policy, not the withdrawn deployment ceiling, mints the lease.
     const bAttempt = await attemptRow(app, bAttemptId);
@@ -632,7 +632,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
       },
       cookies: {
         "admission-session": prepared.bSession,
-        "attempt-lease": bLease,
+        [`attempt-lease.${bAttemptId}`]: bLease,
       },
     });
     expect(saveRes.statusCode, saveRes.body).toBe(200);
@@ -643,7 +643,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
       url: `/api/attempts/${bAttemptId}/submit`,
       cookies: {
         "admission-session": prepared.bSession,
-        "attempt-lease": bLease,
+        [`attempt-lease.${bAttemptId}`]: bLease,
       },
     });
     expect(submitRes.statusCode, submitRes.body).toBe(200);
@@ -672,7 +672,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
       url: `/api/candidate/attempts/${attemptId}/take`,
       cookies: {
         "admission-session": prepared.cSession,
-        "attempt-lease": prepared.cLease,
+        [`attempt-lease.${attemptId}`]: prepared.cLease,
       },
     });
     expect(oldTake.statusCode, oldTake.body).toBe(200);
@@ -757,14 +757,14 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
     });
     expect(leaseClaim.statusCode, leaseClaim.body).toBe(200);
     expect(leaseClaim.json()).toMatchObject({ claimed: true, generation: 1 });
-    const newLease = cookieFrom(leaseClaim, "attempt-lease");
+    const newLease = cookieFrom(leaseClaim, `attempt-lease.${attemptId}`);
 
     const newTake = await app.app.inject({
       method: "GET",
       url: `/api/candidate/attempts/${attemptId}/take`,
       cookies: {
         "admission-session": newSession,
-        "attempt-lease": newLease,
+        [`attempt-lease.${attemptId}`]: newLease,
       },
     });
     expect(newTake.statusCode, newTake.body).toBe(200);
@@ -781,7 +781,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
       url: `/api/attempts/${attemptId}/submit`,
       cookies: {
         "admission-session": newSession,
-        "attempt-lease": newLease,
+        [`attempt-lease.${attemptId}`]: newLease,
       },
     });
     expect(submit.statusCode, submit.body).toBe(200);

@@ -99,6 +99,7 @@ import {
 } from "./attempts.shared.js";
 import {
   applyAttemptLeaseCookie,
+  clearAttemptLeaseCookie,
   readPresentedAttemptLease,
 } from "../lib/attemptLease.js";
 import { createAttemptExecutionGate } from "../lib/attemptExecutionGate.js";
@@ -202,7 +203,7 @@ async function readCandidateExamAttempts(
   exam: Exam,
   candidateId: string,
   now: Date,
-  presentedToken: string | null,
+  presentedLeaseFor: (attemptId: string) => string | null,
 ): Promise<{
   rows: ExamAttempt[];
   active: ExamAttempt | null;
@@ -222,7 +223,7 @@ async function readCandidateExamAttempts(
     attempt: null,
     examPolicy: exam,
     entry: "load",
-    presentedToken,
+    presentedToken: presentedLeaseFor,
     now,
   });
   if (!gateProbe.active) {
@@ -247,7 +248,7 @@ async function readCandidateExamAttempts(
         attempt,
         examPolicy: exam,
         entry: "load",
-        presentedToken,
+        presentedToken: presentedLeaseFor(attempt.id),
         now,
       }).isHolder(attempt.id);
     let hidden: ExamAttempt | null = null;
@@ -402,7 +403,8 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       const actor = getCandidateActor(request);
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLeaseFor = (attemptId: string) =>
+        readPresentedAttemptLease(request, attemptId);
       const enrollmentRepo = createEnrollmentRepo(fastify.db);
       const allEnrollments = await enrollmentRepo.findByCandidate(
         actor,
@@ -440,7 +442,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
             exam,
             actor.candidateId,
             now,
-            presentedLease,
+            presentedLeaseFor,
           );
           const holderHidden = snapshot.hiddenAttemptId !== null;
           const allAttempts = snapshot.rows;
@@ -580,7 +582,8 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       const actor = getCandidateActor(request);
       // ADR-006: one operation now, threaded through the whole request.
       const now = fastify.now();
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLeaseFor = (attemptId: string) =>
+        readPresentedAttemptLease(request, attemptId);
       const statusResult = await reconcileExamForRead(
         fastify.db,
         parsed.data.examId,
@@ -610,7 +613,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         exam,
         actor.candidateId,
         now,
-        presentedLease,
+        presentedLeaseFor,
       );
       const allAttempts = snapshot.rows;
       const activeAttempt = snapshot.hiddenAttemptId ? null : snapshot.active;
@@ -777,7 +780,8 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // ADR-006: one operation now, captured once at the route entry.
       const now = fastify.now();
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLeaseFor = (attemptId: string) =>
+        readPresentedAttemptLease(request, attemptId);
 
       const statusResult = await reconcileExamForRead(
         fastify.db,
@@ -833,7 +837,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
               attempt: null,
               examPolicy: exam,
               entry: "start",
-              presentedToken: presentedLease,
+              presentedToken: presentedLeaseFor,
               now,
             });
             const result = await startOrRestoreAttempt(
@@ -896,7 +900,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw error;
       }
 
-      applyAttemptLeaseCookie(reply, issuedLeaseToken);
+      applyAttemptLeaseCookie(reply, attempt.id, issuedLeaseToken);
       reply.header("Cache-Control", "no-store");
       if (isNew) {
         return reply
@@ -946,7 +950,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       }
       const actor = getCandidateActor(request);
       const now = fastify.now();
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLease = readPresentedAttemptLease(request, parsed.data.id);
 
       // Ownership and existence are established on direct reads (the
       // preHandler 404s non-owners first). Only an in-flight attempt of an exam
@@ -1014,6 +1018,9 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         : { attempt, exam };
 
       reply.header("Cache-Control", "no-store");
+      if (isTerminalAttemptStatus(loaded.attempt.status)) {
+        clearAttemptLeaseCookie(reply, loaded.attempt.id);
+      }
       return LoadAttemptResponseSchema.parse(
         toCandidateAttemptResponse(loaded.attempt, now, loaded.exam),
       );
@@ -1057,7 +1064,10 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // request. A pre-lease in-flight attempt gets its first holder lease
       // here (M-01: never lock a deploy-time candidate out).
       const now = fastify.now();
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLease = readPresentedAttemptLease(
+        request,
+        parsed.data.attemptId,
+      );
 
       // Lazy deadline reconciliation. The take endpoint is the
       // primary entry point; run reconciliation inside a locked tx so an
@@ -1172,7 +1182,11 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
 
       // Cache-Control: no-store — GET may trigger deadline reconciliation
       reply.header("Cache-Control", "no-store");
-      applyAttemptLeaseCookie(reply, taken.leaseToken);
+      if (isTerminalAttemptStatus(attempt.status)) {
+        clearAttemptLeaseCookie(reply, attempt.id);
+      } else {
+        applyAttemptLeaseCookie(reply, attempt.id, taken.leaseToken);
+      }
 
       return CandidateTakeSnapshotSchema.parse(snapshot);
     },
@@ -1223,7 +1237,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       if (body.attemptId !== attemptId || body.questionId !== questionId) {
         throw new ValidationError("Path and body identifiers must match");
       }
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLease = readPresentedAttemptLease(request, attemptId);
 
       let leaseToken: string | null = null;
       let saved: Awaited<ReturnType<typeof saveAnswer>>;
@@ -1403,7 +1417,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw err;
       }
 
-      applyAttemptLeaseCookie(reply, leaseToken);
+      applyAttemptLeaseCookie(reply, attemptId, leaseToken);
 
       if (saved.accepted) {
         return SaveAnswerAcceptedSchema.parse({
@@ -1485,7 +1499,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       const { attemptId } = parsed.data;
 
       const now = fastify.now();
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLease = readPresentedAttemptLease(request, attemptId);
       const executionPolicy = getAttemptExecutionPolicy(request);
       const { attempt, leaseToken } = await submitAndGradeAttempt(
         fastify.db,
@@ -1512,7 +1526,11 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       }
 
       reply.header("Cache-Control", "no-store");
-      applyAttemptLeaseCookie(reply, leaseToken);
+      if (isTerminalAttemptStatus(attempt.status)) {
+        clearAttemptLeaseCookie(reply, attemptId);
+      } else {
+        applyAttemptLeaseCookie(reply, attemptId, leaseToken);
+      }
       return LoadAttemptResponseSchema.parse(
         toCandidateAttemptResponse(attempt, now, exam),
       );
@@ -1550,7 +1568,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // ADR-006: one operation now for the heartbeat — used for both the
       // lastActivityAt stamp and the returned serverNow so they cannot drift.
       const now = fastify.now();
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLease = readPresentedAttemptLease(request, attemptId);
       const attemptRepo = createAttemptRepo(fastify.db);
 
       // Ownership gate FIRST (authenticate → capability/ownership → holder).
@@ -1642,7 +1660,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         }
         throw new LeaseRevokedError();
       }
-      applyAttemptLeaseCookie(reply, recovered.leaseToken);
+      applyAttemptLeaseCookie(reply, attemptId, recovered.leaseToken);
       return { ok: true as const, serverNow: now.toISOString() };
     },
   );
@@ -1693,7 +1711,7 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
       // ADR-006: one operation now, captured once at the route entry and
       // threaded through the entire restore transaction.
       const now = fastify.now();
-      const presentedLease = readPresentedAttemptLease(request);
+      const presentedLease = readPresentedAttemptLease(request, attemptId);
 
       const restored = await executeInTransaction(fastify.db, async (tx) => {
         const { exams, attempts, enrollments } = createExamEngineRepos(
@@ -1789,7 +1807,11 @@ export async function registerCandidateAttemptRoutes(fastify: FastifyInstance) {
         throw new NotFoundError("Exam not found");
       }
       reply.header("Cache-Control", "no-store");
-      applyAttemptLeaseCookie(reply, restored.leaseToken);
+      if (isTerminalAttemptStatus(restoreResult.attempt.status)) {
+        clearAttemptLeaseCookie(reply, attemptId);
+      } else {
+        applyAttemptLeaseCookie(reply, attemptId, restored.leaseToken);
+      }
       return RestoreAttemptResponseSchema.parse({
         lifecycle: restoreResult.lifecycle,
         compensation: {

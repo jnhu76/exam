@@ -637,10 +637,10 @@ describe("W-02 断线重连 — the same session token reconnects at every stage
     expect(start.statusCode, start.body).toBe(201);
     const attemptId = start.json().id as string;
     // The lease holder token rides the start response cookie.
-    const leaseToken = cookieFrom(start, "attempt-lease");
+    const leaseToken = cookieFrom(start, `attempt-lease.${attemptId}`);
     const sessionLeaseCookies = {
       "admission-session": session,
-      "attempt-lease": leaseToken,
+      [`attempt-lease.${attemptId}`]: leaseToken,
     };
 
     // Save an identifiable answer and get its confirmation.

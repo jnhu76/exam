@@ -16,7 +16,10 @@ import {
   admissionSessionCookieOptions,
 } from "../lib/admissionSession.js";
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
-import { accountSessionTokenStatus } from "../plugins/auth.js";
+import {
+  accountSessionTokenStatus,
+  admissionSessionCookieStatus,
+} from "../plugins/auth.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 
@@ -113,6 +116,26 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
             .code(409)
             .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
         }
+      }
+
+      // ADR-030 D3 (single-browser single-active-roster-session): the
+      // browser holds ONE admission-session cookie. A second redemption
+      // would overwrite the in-progress exam's session, so refuse explicitly
+      // instead of silently evicting it. Invalid/ended cookies count as
+      // absent and never block a fresh entry.
+      const admissionStatus = await admissionSessionCookieStatus(
+        { db: fastify.db, now: fastify.now },
+        request,
+      );
+      if (admissionStatus === "unavailable") {
+        return reply
+          .code(503)
+          .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+      }
+      if (admissionStatus === "valid") {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "ADMISSION_SESSION_ACTIVE"));
       }
 
       const token = parsed.data.token;

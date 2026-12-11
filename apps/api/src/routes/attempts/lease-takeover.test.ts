@@ -58,10 +58,14 @@ function leaseCookieFrom(response: {
   const setCookie = response.headers["set-cookie"] as unknown;
   const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
   const line = lines.find((entry) =>
-    String(entry).startsWith("attempt-lease="),
+    String(entry).startsWith("attempt-lease."),
   ) as string | undefined;
   if (!line) throw new Error("attempt-lease cookie missing from response");
   return line.split(";")[0]!.split("=").slice(1).join("=");
+}
+
+function leaseCookie(attemptId: string, token: string): Record<string, string> {
+  return { [`attempt-lease.${attemptId}`]: token };
 }
 
 /** A second login session for the SAME candidate account (different JWT). */
@@ -369,7 +373,7 @@ describe("answer-lease issuance (ADR-030 D8)", () => {
       url: `/api/attempts/${started.examId}/start`,
       cookies: {
         "auth-token": ctx.candidateToken,
-        "attempt-lease": newLeaseToken,
+        ...leaseCookie(started.attemptId, newLeaseToken),
       },
     });
     expect(newEnd.statusCode, newEnd.body).toBe(200);

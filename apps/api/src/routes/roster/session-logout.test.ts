@@ -295,6 +295,28 @@ describe("logout of a credential session", () => {
     });
   });
 
+  it("clears every attempt-scoped lease cookie on logout (clear-only)", async () => {
+    const attemptA = randomUUID();
+    const attemptB = randomUUID();
+    const out = await logout({
+      [`attempt-lease.${attemptA}`]: "lease-token-a",
+      [`attempt-lease.${attemptB}`]: "lease-token-b",
+    });
+    expect(out.statusCode).toBe(204);
+
+    // Per-attempt delivery names are all presented in the Cookie header, so
+    // logout can clear each one without touching the lease table.
+    for (const name of [
+      `attempt-lease.${attemptA}`,
+      `attempt-lease.${attemptB}`,
+    ]) {
+      expect(clearedCookie(out, name), name).toEqual({
+        value: "",
+        expired: true,
+      });
+    }
+  });
+
   it("is idempotent for an unknown session cookie", async () => {
     const out = await logout({
       [SESSION_COOKIE]: "not-a-issued-session-token",

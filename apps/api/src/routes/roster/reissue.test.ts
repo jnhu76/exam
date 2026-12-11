@@ -194,7 +194,7 @@ async function setupRosterCandidate(): Promise<RosterFixture> {
   });
   expect(start.statusCode, start.body).toBe(201);
   const attemptId = start.json().id as string;
-  const leaseToken = cookieFrom(start, "attempt-lease");
+  const leaseToken = cookieFrom(start, `attempt-lease.${attemptId}`);
 
   const save = await ctx.app.inject({
     method: "POST",
@@ -209,7 +209,7 @@ async function setupRosterCandidate(): Promise<RosterFixture> {
     },
     cookies: {
       "admission-session": sessionCookie,
-      "attempt-lease": leaseToken,
+      [`attempt-lease.${attemptId}`]: leaseToken,
     },
   });
   expect(save.statusCode, save.body).toBe(200);
@@ -490,14 +490,17 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
       cookies: { "admission-session": newSessionCookie },
     });
     expect(leaseClaim.statusCode, leaseClaim.body).toBe(200);
-    const newLeaseToken = cookieFrom(leaseClaim, "attempt-lease");
+    const newLeaseToken = cookieFrom(
+      leaseClaim,
+      `attempt-lease.${fixture.attemptId}`,
+    );
 
     const restoredTake = await ctx.app.inject({
       method: "GET",
       url: `/api/candidate/attempts/${fixture.attemptId}/take`,
       cookies: {
         "admission-session": newSessionCookie,
-        "attempt-lease": newLeaseToken,
+        [`attempt-lease.${fixture.attemptId}`]: newLeaseToken,
       },
     });
     expect(restoredTake.statusCode, restoredTake.body).toBe(200);
@@ -620,7 +623,10 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
       url: `/api/candidate/attempts/${fixture.attemptId}/take`,
       cookies: {
         "admission-session": newSessionCookie,
-        "attempt-lease": cookieFrom(leaseClaim, "attempt-lease"),
+        [`attempt-lease.${fixture.attemptId}`]: cookieFrom(
+          leaseClaim,
+          `attempt-lease.${fixture.attemptId}`,
+        ),
       },
     });
     expect(take.statusCode, take.body).toBe(200);

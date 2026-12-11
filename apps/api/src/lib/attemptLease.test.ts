@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { FastifyRequest } from "fastify";
 import type { Exam } from "@exam/domain";
 import type { CandidateActor } from "../types/candidateActor.js";
 import type { Database } from "@exam/db/types";
-import { createAttemptLeaseGuard } from "./attemptLease.js";
+import {
+  createAttemptLeaseGuard,
+  presentedAttemptLeaseCookieNames,
+  readPresentedAttemptLease,
+} from "./attemptLease.js";
 
 const NOW = new Date("2026-01-01T01:00:00.000Z");
 const ATTEMPT_ID = "attempt-1";
@@ -61,10 +66,55 @@ function policyOffGuard(sessionId?: string) {
     actor: accountActor(sessionId),
     exam: makeExam(),
     now: NOW,
-    presentedToken: null,
+    presentedTokenFor: () => null,
   });
   return { guard, ...recorded };
 }
+
+describe("attempt lease cookie selection", () => {
+  function requestWithCookies(
+    cookies: Record<string, string>,
+    headers: Record<string, string> = {},
+  ): FastifyRequest {
+    return { cookies, headers } as unknown as FastifyRequest;
+  }
+
+  it("reads the attempt-scoped cookie even when the legacy bare cookie is present", () => {
+    const request = requestWithCookies({
+      "attempt-lease": "legacy-token",
+      "attempt-lease.attempt-1": "scoped-token",
+    });
+    expect(readPresentedAttemptLease(request, "attempt-1")).toBe(
+      "scoped-token",
+    );
+  });
+
+  it("falls back to the legacy bare cookie only when no scoped cookie exists", () => {
+    const request = requestWithCookies({ "attempt-lease": "legacy-token" });
+    expect(readPresentedAttemptLease(request, "attempt-1")).toBe(
+      "legacy-token",
+    );
+  });
+
+  it("falls back to the explicit kiosk header when no cookie is presented", () => {
+    const request = requestWithCookies({}, { "x-attempt-lease": "header" });
+    expect(readPresentedAttemptLease(request, "attempt-1")).toBe("header");
+  });
+
+  it("enumerates only legacy and attempt-scoped delivery names", () => {
+    const request = requestWithCookies({
+      "attempt-lease": "legacy-token",
+      "attempt-lease.attempt-1": "scoped-token",
+      "attempt-lease.attempt-2": "other-token",
+      "auth-token": "not-a-lease",
+    });
+    expect(presentedAttemptLeaseCookieNames(request)).toEqual([
+      "attempt-lease",
+      "attempt-lease.attempt-1",
+      "attempt-lease.attempt-2",
+    ]);
+  });
+});
 
 describe("attempt lease guard — single-device policy off", () => {
   it("answers isHolder without consulting the database", async () => {
@@ -115,7 +165,7 @@ describe("attempt lease guard — single-device policy on", () => {
         actor: accountActor(),
         exam: makeExam(flags),
         now: NOW,
-        presentedToken: null,
+        presentedTokenFor: () => null,
       });
 
       await expect(guard.isHolder(ATTEMPT_ID)).rejects.toThrow(

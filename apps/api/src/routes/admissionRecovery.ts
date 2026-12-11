@@ -27,7 +27,10 @@ import {
 } from "../lib/admissionSession.js";
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
-import { accountSessionTokenStatus } from "../plugins/auth.js";
+import {
+  accountSessionTokenStatus,
+  admissionSessionCookieStatus,
+} from "../plugins/auth.js";
 import { formatZodError } from "./helpers.js";
 
 /**
@@ -248,6 +251,22 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             .code(409)
             .send(buildErrorResponse(request.id, "ACCOUNT_SESSION_ACTIVE"));
         }
+      }
+      // ADR-030 D3 single-slot gate: a valid admission session presented by
+      // this browser must not be overwritten by the recovery delivery.
+      const admissionStatus = await admissionSessionCookieStatus(
+        { db: fastify.db, now: fastify.now },
+        request,
+      );
+      if (admissionStatus === "unavailable") {
+        return reply
+          .code(503)
+          .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+      }
+      if (admissionStatus === "valid") {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "ADMISSION_SESSION_ACTIVE"));
       }
       const rawDeviceToken = request.cookies?.[RECOVERY_DEVICE_COOKIE];
       const reject = () =>

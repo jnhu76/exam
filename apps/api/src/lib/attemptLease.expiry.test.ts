@@ -174,7 +174,7 @@ describe("attempt lease guard — expired active lease re-issue (real PostgreSQL
         closeAt: CLOSE_AT,
       } as unknown as Exam,
       now,
-      presentedToken: null,
+      presentedTokenFor: () => null,
     });
 
     // The current implementation revokes the expired row and then inserts at

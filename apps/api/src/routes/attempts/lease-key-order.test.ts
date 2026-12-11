@@ -100,10 +100,14 @@ function leaseCookieFrom(response: {
   const setCookie = response.headers["set-cookie"] as unknown;
   const lines = Array.isArray(setCookie) ? setCookie : [setCookie];
   const line = lines.find((entry) =>
-    String(entry).startsWith("attempt-lease="),
+    String(entry).startsWith("attempt-lease."),
   ) as string | undefined;
   if (!line) throw new Error("attempt-lease cookie missing from response");
   return line.split(";")[0]!.split("=").slice(1).join("=");
+}
+
+function leaseCookie(attemptId: string, token: string): Record<string, string> {
+  return { [`attempt-lease.${attemptId}`]: token };
 }
 
 function candidateSessionToken(): string {
@@ -579,7 +583,7 @@ describe("D8 matrix — takeover before the old end's writes", () => {
     const started = await startAttempt();
     const oldCookies = {
       "auth-token": ctx.candidateToken,
-      "attempt-lease": started.leaseToken,
+      ...leaseCookie(started.attemptId, started.leaseToken),
     };
 
     // Reference fact: the old end's last accepted save is durable before the
@@ -601,7 +605,7 @@ describe("D8 matrix — takeover before the old end's writes", () => {
     } = await takeoverAndClaim(started.attemptId);
     const newCookies = {
       "auth-token": newSession,
-      "attempt-lease": newLease,
+      ...leaseCookie(started.attemptId, newLease),
     };
 
     // Sanity on the takeover facts this case is built on.
@@ -644,7 +648,10 @@ describe("D8 matrix — takeover before the old end's writes", () => {
     const newTake = await ctx.app.inject({
       method: "GET",
       url: `/api/candidate/attempts/${started.attemptId}/take`,
-      cookies: { "auth-token": newSession, "attempt-lease": newLease },
+      cookies: {
+        "auth-token": newSession,
+        ...leaseCookie(started.attemptId, newLease),
+      },
     });
     expect(newTake.statusCode, newTake.body).toBe(200);
     const takenQuestion = (
@@ -779,7 +786,7 @@ describe("D8 matrix — same operationId on a second connection", () => {
         url: `/api/candidate/attempts/${started.attemptId}/take`,
         cookies: {
           "auth-token": target.token,
-          "attempt-lease": newLeaseToken,
+          ...leaseCookie(started.attemptId, newLeaseToken),
         },
       });
       expect(take.statusCode, take.body).toBe(200);
@@ -835,7 +842,7 @@ async function runThreeWayRace(spec: ThreeWayCase): Promise<void> {
   const started = await startAttempt();
   const oldCookies = {
     "auth-token": ctx.candidateToken,
-    "attempt-lease": started.leaseToken,
+    ...leaseCookie(started.attemptId, started.leaseToken),
   };
   const s1 = await save(ctx, started.attemptId, oldCookies, {
     answer: true,

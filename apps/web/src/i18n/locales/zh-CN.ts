@@ -274,6 +274,8 @@ const zhCN = {
       // ADR-030 D3 (2026-12-10 revision): dual-principal and session-ended.
       admissionSessionEnded: "本次名册会话已结束，请重新入场或联系考务",
       accountSessionActive: "当前浏览器已登录账号，请先退出账号",
+      admissionSessionActive:
+        "当前浏览器已有进行中的名册会话，请先退出当前会话",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:

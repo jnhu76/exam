@@ -64,6 +64,7 @@ import {
 import {
   ATTEMPT_LEASE_COOKIE,
   attemptLeaseCookieOptions,
+  presentedAttemptLeaseCookieNames,
 } from "../lib/attemptLease.js";
 import {
   buildInviteAcceptLink,
@@ -517,7 +518,14 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         ADMISSION_SESSION_COOKIE,
         admissionSessionCookieOptions(),
       );
-      reply.clearCookie(ATTEMPT_LEASE_COOKIE, attemptLeaseCookieOptions());
+      // Lease delivery is attempt-scoped; every presented name plus the
+      // legacy bare name is cleared, still without a lease-table write.
+      for (const name of new Set([
+        ATTEMPT_LEASE_COOKIE,
+        ...presentedAttemptLeaseCookieNames(request),
+      ])) {
+        reply.clearCookie(name, attemptLeaseCookieOptions());
+      }
 
       const response = LoginResponseSchema.parse({
         id: user.id,
@@ -632,7 +640,12 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         ADMISSION_SESSION_COOKIE,
         admissionSessionCookieOptions(),
       );
-      reply.clearCookie(ATTEMPT_LEASE_COOKIE, attemptLeaseCookieOptions());
+      for (const name of new Set([
+        ATTEMPT_LEASE_COOKIE,
+        ...presentedAttemptLeaseCookieNames(request),
+      ])) {
+        reply.clearCookie(name, attemptLeaseCookieOptions());
+      }
       return reply.code(204).send();
     },
   );

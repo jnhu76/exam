@@ -550,6 +550,13 @@ candidate-runtime 认证边界在验证会话后直接构造 `CandidateActor`（
   `ACCOUNT_SESSION_ACTIVE`，提示先退出当前账号，防止考务在同一浏览器
   误覆盖或混用身份。无效/过期 token 不构成双主体，按缺失处理；不得因
   残留的失效 Cookie 阻塞名册入场。
+- **单浏览器单活跃名册会话（2026-12-11 显式化）。** 浏览器只持有一个
+  `admission-session` Cookie。`redeem` / `recovery-claim` 在请求呈现
+  **有效** `admission-session` 时 fail-closed 返回 `409
+  ADMISSION_SESSION_ACTIVE`，不消费凭证、不覆盖旧会话；无效/结束/吊销
+  Cookie 按缺失处理。进行中的考试因此不会被第二场兑换驱逐；切换名册
+  考试必须先 `POST /api/auth/logout` 结束当前会话。不得提供无需求支撑的
+  多会话切换器（YAGNI）。
 - **账号登录清退名册残留（2026-12-11 Owner 裁决）。** `POST /api/auth/login`
   成功后，服务端主动清除可能残留的 `admission-session` 与
   `attempt-lease` Cookie；这是 **clear-only**，不在登录路径服务端撤销
@@ -579,8 +586,9 @@ candidate-runtime 认证边界在验证会话后直接构造 `CandidateActor`（
   是否存在，因此不构成存在性 oracle；前端不得再依赖单标签页
   `sessionStorage` 猜测主体类型。
 
-`ACCOUNT_SESSION_ACTIVE` 与 `ADMISSION_SESSION_ENDED` 必须登记到错误码/
-OpenAPI 与前端分支；未登记即视为未实现。
+`ACCOUNT_SESSION_ACTIVE`、`ADMISSION_SESSION_ACTIVE` 与
+`ADMISSION_SESSION_ENDED` 必须登记到错误码/OpenAPI 与前端分支；未登记即
+视为未实现。
 
 **凭证生命周期：** 核验发放（`issued`）→ 首次兑换（`consumed`，同事务创建
 准入会话）→ 已消费凭证不兑换成绩、不签发第二份会话/租约 → 撤销（`revoked`）
