@@ -28,6 +28,7 @@ export const staticRouteTitleKeys = new Map<string, string>([
   [routes.forgotPassword, "pageMeta.static.forgotPassword"],
   [routes.resetPassword, "pageMeta.static.resetPassword"],
   [routes.admissionSessionEnded, "pageMeta.static.admissionEnded"],
+  [routes.admissionRedeem, "pageMeta.static.admissionRedeem"],
   [routes.admin.dashboard, "pageMeta.static.dashboard"],
   [routes.admin.users, "pageMeta.static.users"],
   [routes.admin.candidates, "pageMeta.static.candidates"],
@@ -95,6 +96,10 @@ export const dynamicRouteTitleKeys: RouteTitleRule[] = [
   {
     pattern: /^\/admin\/exams\/[^/]+\/scores$/,
     titleKey: "pageMeta.dynamic.examScores",
+  },
+  {
+    pattern: /^\/admin\/exams\/[^/]+\/admission$/,
+    titleKey: "pageMeta.dynamic.examAdmission",
   },
   {
     pattern: /^\/admin\/exams\/[^/]+\/proctor$/,

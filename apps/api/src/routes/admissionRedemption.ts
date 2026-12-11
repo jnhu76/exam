@@ -1,6 +1,9 @@
 import { FastifyPluginAsync } from "fastify";
-import { z } from "zod";
-import { ErrorResponseSchema } from "@exam/contracts";
+import {
+  ErrorResponseSchema,
+  RedeemAdmissionCredentialRequestSchema,
+  RedeemAdmissionCredentialResponseSchema,
+} from "@exam/contracts";
 import { AuditAction, createCandidateActorId } from "@exam/authz";
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { executeInTransaction } from "@exam/db/types";
@@ -58,15 +61,6 @@ import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
  * lease entities of W3.
  */
 
-const redeemRequestSchema = z.object({
-  token: z.string().min(16).max(512),
-});
-
-const redeemResponseSchema = z.object({
-  redeemed: z.literal(true),
-  examId: z.string().uuid(),
-});
-
 // Admission-session cookie name/expiry/transport authority lives in
 // ../lib/admissionSession.ts (shared with the recovery-request/claim flow).
 
@@ -75,9 +69,9 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
     "/admission-sessions/redeem",
     {
       schema: {
-        body: redeemRequestSchema,
+        body: RedeemAdmissionCredentialRequestSchema,
         response: {
-          200: redeemResponseSchema,
+          200: RedeemAdmissionCredentialResponseSchema,
           400: ErrorResponseSchema,
           409: ErrorResponseSchema,
           503: ErrorResponseSchema,
@@ -85,7 +79,9 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     async (request, reply) => {
-      const parsed = redeemRequestSchema.safeParse(request.body);
+      const parsed = RedeemAdmissionCredentialRequestSchema.safeParse(
+        request.body,
+      );
       if (!parsed.success) {
         return reply.code(400).send({
           error: {

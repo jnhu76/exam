@@ -49,6 +49,18 @@ const zhCN = {
       expired: "已过期",
       stale: "过期数据",
     },
+    /** Roster admission entity states (ADR-030 D3/D6, #645). */
+    admission: {
+      registered: "已登记",
+      claimed: "已认领",
+      revoked: "已撤销",
+      issued: "已签发",
+      consumed: "已消费",
+      ended: "已结束",
+      sessionActive: "进行中",
+      leaseActive: "活动中",
+      leaseInactive: "已失效",
+    },
     connection: {
       connected: "连接正常",
       degraded: "连接不稳定",
@@ -2153,6 +2165,7 @@ const zhCN = {
         closing: "关闭中...",
         extend: "延长时间",
         proctor: "监考",
+        admission: "准入管理",
         unpublish: "撤回发布",
         unpublishing: "撤回中...",
         archive: "归档",
@@ -2252,6 +2265,92 @@ const zhCN = {
         extended: "已延长 {{minutes}} 分钟",
         archived: "考试已归档",
         canceled: "考试已取消",
+      },
+    },
+    /**
+     * Exam-scoped admission console (ADR-030 D6, #645). Every command is
+     * gated by its own capability; the read sections are only fetched under
+     * the matching backend read gate.
+     */
+    admissionConsole: {
+      title: "考务准入控制台",
+      description: "管理本场考试的名册、准考凭证、准入会话与作答设备。",
+      tabs: {
+        roster: "名册与凭证",
+        sessions: "会话",
+        leases: "作答设备",
+      },
+      roster: {
+        title: "名册",
+        registrationKey: "登记标识",
+        name: "姓名",
+        status: "状态",
+        actions: "操作",
+        emptyTitle: "暂无登记记录",
+        emptyDescription: "登记考生后，可在此签发准考凭证。",
+        issue: "签发/重发凭证",
+        issuing: "签发中...",
+      },
+      credentials: {
+        title: "准考凭证",
+        status: "状态",
+        expiresAt: "有效期至",
+        actions: "操作",
+        emptyTitle: "暂无凭证",
+        emptyDescription: "从名册签发凭证后，将在此处显示。",
+        revoke: "撤销凭证",
+      },
+      sessions: {
+        title: "准入会话",
+        status: "状态",
+        boundAttempt: "绑定作答",
+        issuedAt: "签发时间",
+        actions: "操作",
+        emptyTitle: "暂无会话",
+        emptyDescription: "考生兑换凭证后，将在此处显示会话。",
+        revoke: "撤销会话",
+      },
+      leases: {
+        title: "作答设备租约",
+        attempt: "作答",
+        generation: "代际",
+        holder: "持有会话",
+        status: "状态",
+        actions: "操作",
+        emptyTitle: "暂无租约",
+        emptyDescription: "启用作答后，将在此处显示设备租约。",
+        takeover: "授权换机",
+      },
+      issueDialog: {
+        title: "准考凭证已签发",
+        description: "凭证码只显示一次，请立即交给考生。",
+        tokenLabel: "凭证码",
+        done: "完成",
+        replay: "该操作未产生新的凭证码。",
+      },
+      recovery: {
+        title: "恢复请求审批",
+        description: "输入考生新设备上的恢复请求 ID，批准后旧会话将被撤销。",
+        requestIdLabel: "恢复请求 ID",
+        approve: "批准恢复请求",
+        approving: "批准中...",
+        approved: "已批准恢复请求，请让考生在新设备上继续。",
+      },
+      takeoverDialog: {
+        title: "授权换机",
+        description: "输入新设备发起的换机请求 ID，并填写本次授权的依据。",
+        requestIdLabel: "换机请求 ID",
+        basisLabel: "授权依据",
+        basisPlaceholder: "例如：考生设备故障，考务现场核实",
+        confirm: "确认换机",
+        confirming: "换机中...",
+      },
+      toast: {
+        credentialIssued: "凭证已签发",
+        credentialRevoked: "凭证已撤销",
+        sessionRevoked: "会话已撤销",
+        takeoverApplied: "换机已授权",
+        operationFailed: "操作失败，请稍后重试",
       },
     },
     attemptDetail: {
@@ -3297,6 +3396,27 @@ const zhCN = {
         "本次考试会话已经结束，无法在此页面继续作答。会话结束不等于交卷：已保存的答案会保留，考试计时不会因此暂停。",
       reentry: "如需重新进入考试，请联系考务人员。",
     },
+    /**
+     * Public credential redemption (ADR-030 D3). The credential itself is the
+     * proof; a QR code lands here with #code=<credential> and the fragment is
+     * cleared immediately, while manual entry posts the same value in the
+     * request body.
+     */
+    admissionRedeem: {
+      title: "准考凭证兑换",
+      description:
+        "请输入考务人员发放的准考凭证码，或扫描凭证上的二维码进入考试。",
+      codeLabel: "准考凭证码",
+      codePlaceholder: "请输入准考凭证码",
+      codeRequired: "请输入准考凭证码",
+      submit: "兑换并入场",
+      submitting: "兑换中...",
+      // One opaque state for unknown/consumed/revoked/expired/failed-lookup:
+      // the server deliberately returns the same 409 for all of them.
+      invalidCredential: "准考凭证无效、已撤销或已过期",
+      networkError: "网络连接失败，请稍后重试",
+      failed: "兑换失败，请稍后重试",
+    },
     /** AuthContext fallback messages (used only when no error.message). */
     errors: {
       loginFailed: "登录失败",
@@ -3437,6 +3557,7 @@ const zhCN = {
       forgotPassword: "忘记密码",
       resetPassword: "重置密码",
       admissionEnded: "考试会话已结束",
+      admissionRedeem: "准考凭证兑换",
       dashboard: "仪表盘",
       users: "用户管理",
       candidates: "考生管理",
@@ -3468,6 +3589,7 @@ const zhCN = {
       examDetail: "考试详情",
       examEdit: "编辑考试",
       examScores: "成绩列表",
+      examAdmission: "考务准入控制台",
       examProctor: "监考",
       examMonitor: "考试监控",
       examProfileEdit: "编辑策略模板",

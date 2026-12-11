@@ -41,11 +41,15 @@ export const API_STATIC_SEGMENTS = new Set([
   "accept",
   "actions",
   "admin",
+  "admission-credentials",
+  "admission-sessions",
   "answer-save-receipt-summary",
   "answers",
   "api",
+  "approve",
   "archive",
   "assignable",
+  "attempt-leases",
   "attempts",
   "audit-log",
   "audit-logs",
@@ -83,6 +87,7 @@ export const API_STATIC_SEGMENTS = new Set([
   "incidents",
   "invitations",
   "launchpad",
+  "lease",
   "login",
   "logout",
   "me",
@@ -103,6 +108,8 @@ export const API_STATIC_SEGMENTS = new Set([
   "read",
   "read-all",
   "recovery",
+  "recovery-requests",
+  "redeem",
   "request",
   "reset-password",
   "restore",
@@ -117,6 +124,7 @@ export const API_STATIC_SEGMENTS = new Set([
   "system",
   "tags",
   "take",
+  "takeover",
   "template",
   "time-grants",
   "timeline",
@@ -177,6 +185,8 @@ const ANONYMOUS_LEGAL_PATHS = new Set<string>([
   routes.resetPassword,
   // The end state of a credential session is anonymous by construction.
   routes.admissionSessionEnded,
+  // Credential redemption is anonymous too: the credential IS the proof.
+  routes.admissionRedeem,
 ]);
 
 /**

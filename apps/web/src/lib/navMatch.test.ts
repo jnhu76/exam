@@ -41,6 +41,7 @@ const EXPECTED_ROUTE_FAMILY: Record<string, string> = {
   "/admin/exams/new": "/admin/exams",
   "/admin/exams/:id": "/admin/exams",
   "/admin/exams/:id/edit": "/admin/exams",
+  "/admin/exams/:id/admission": "/admin/exams",
   "/admin/exams/:id/scores": "/admin/exams",
   "/admin/exams/:id/proctor": "/admin/exams",
   "/admin/exams/:id/proctor/monitor": "/admin/exams",

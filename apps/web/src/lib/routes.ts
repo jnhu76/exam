@@ -10,6 +10,9 @@ export const routes = {
   // Public end state of a roster candidate's credential session (ADR-030
   // D3): account-less, so neither the login form nor the exam shell fits.
   admissionSessionEnded: "/admission/ended",
+  // Public credential redemption entry (ADR-030 D3): the credential is the
+  // proof, so the page never sits behind an account session.
+  admissionRedeem: "/admission/redeem",
   admin: {
     root: "/admin",
     dashboard: "/admin/dashboard",
@@ -25,6 +28,7 @@ export const routes = {
     exams: "/admin/exams",
     examsNew: "/admin/exams/new",
     examDetail: (id: string) => `/admin/exams/${id}`,
+    examAdmission: (id: string) => `/admin/exams/${id}/admission`,
     examEdit: (id: string) => `/admin/exams/${id}/edit`,
     examScores: (id: string) => `/admin/exams/${id}/scores`,
     examProfiles: "/admin/exam-profiles",

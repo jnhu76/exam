@@ -36,6 +36,11 @@ export const ROUTE_PAGE_ROLES: readonly RoutePageRole[] = [
     page: "AdmissionSessionEndedPage",
     role: "auth",
   },
+  {
+    route: "/admission/redeem",
+    page: "AdmissionRedeemPage",
+    role: "auth",
+  },
 
   // /admin (AdminLayout owns the gutter; each page declares its role)
   { route: "/admin/dashboard", page: "DashboardPage", role: "admin-standard" },
@@ -90,6 +95,11 @@ export const ROUTE_PAGE_ROLES: readonly RoutePageRole[] = [
     route: "/admin/exams/:id/scores",
     page: "ScoreListPage",
     role: "admin-standard",
+  },
+  {
+    route: "/admin/exams/:id/admission",
+    page: "AdmissionConsolePage",
+    role: "admin-wide",
   },
   {
     route: "/admin/exam-profiles",

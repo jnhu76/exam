@@ -27,9 +27,11 @@ async function assertStatus(
 
 /**
  * Staff-side roster fixture helpers for the browser pilot specs. These wrap
- * the production admin endpoints (the roster console has no UI yet — R-29
- * precedent); they intentionally do not touch the database or mint sessions
- * outside the real redemption/recovery flows.
+ * the production admin endpoints; the browser lane seeds staff state through
+ * the API so each spec stays focused on its candidate-device behavior (the
+ * staff console UI has its own component coverage). They intentionally do not
+ * touch the database or mint sessions outside the real redemption/recovery
+ * flows.
  */
 export async function registerRosterEntry(
   request: APIRequestContext,
@@ -79,8 +81,9 @@ export async function issueRosterCredential(
 
 /**
  * Redeems a roster credential INSIDE the browser context, so the HttpOnly
- * admission-session cookie lands in that context's cookie jar (there is no
- * redemption page — S5 paradigm).
+ * admission-session cookie lands in that context's cookie jar. The public
+ * page journey is owned by roster-redemption.spec.ts; this helper keeps
+ * API-level specs deterministic by using the context's request jar directly.
  */
 export async function redeemRosterInContext(
   context: BrowserContext,

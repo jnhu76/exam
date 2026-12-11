@@ -136,6 +136,55 @@ export const statusMeta = {
     tone: "muted",
     icon: XCircle,
   },
+  // Roster admission entity states (ADR-030 D3/D6, #645). Prefixed keys keep
+  // the roster/credential/session vocabularies distinct from the account
+  // `active` state and the generic lifecycle `expired`.
+  admissionRegistered: {
+    labelKey: "status.admission.registered",
+    tone: "primary",
+    icon: Circle,
+  },
+  admissionClaimed: {
+    labelKey: "status.admission.claimed",
+    tone: "success",
+    icon: CheckCircle2,
+  },
+  admissionRevoked: {
+    labelKey: "status.admission.revoked",
+    tone: "destructive",
+    icon: Ban,
+    iconPolicy: "show",
+  },
+  admissionIssued: {
+    labelKey: "status.admission.issued",
+    tone: "info",
+    icon: Send,
+  },
+  admissionConsumed: {
+    labelKey: "status.admission.consumed",
+    tone: "secondary",
+    icon: CheckCircle2,
+  },
+  admissionEnded: {
+    labelKey: "status.admission.ended",
+    tone: "muted",
+    icon: XCircle,
+  },
+  admissionSessionActive: {
+    labelKey: "status.admission.sessionActive",
+    tone: "success",
+    icon: Radio,
+  },
+  admissionLeaseActive: {
+    labelKey: "status.admission.leaseActive",
+    tone: "success",
+    icon: Radio,
+  },
+  admissionLeaseInactive: {
+    labelKey: "status.admission.leaseInactive",
+    tone: "muted",
+    icon: WifiOff,
+  },
   saving: {
     labelKey: "status.save.saving",
     tone: "warning",

@@ -774,4 +774,23 @@ describe("ExamDetailPage", () => {
       expect(screen.queryByText("untimed")).not.toBeInTheDocument();
     });
   });
+
+  // ADR-030 D6 (#645 C1.3): the exam detail page is the staff entry into the
+  // exam-scoped admission console. It is a UX mount only — the console route
+  // re-gates on exam.roster.manage and the backend stays authoritative.
+  describe("admission console entry", () => {
+    it("links roster managers to the exam-scoped admission console", async () => {
+      renderPage("Admin");
+
+      const link = await screen.findByRole("link", { name: "准入管理" });
+      expect(link).toHaveAttribute("href", "/admin/exams/exam-1/admission");
+    });
+
+    it("does not offer the entry without exam.roster.manage", async () => {
+      renderPage("Teacher");
+      expect(await screen.findByText("期末能力测评")).toBeInTheDocument();
+
+      expect(screen.queryByRole("link", { name: "准入管理" })).toBeNull();
+    });
+  });
 });
