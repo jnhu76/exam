@@ -42,8 +42,21 @@
 #                       minimal-* 外的全部 spec；minimal 仅运行 minimal-* spec
 #                       （它们断言 presentation === "minimal"）。跨预设点名 spec
 #                       会在发现阶段失败（no tests found），不会跑错部署。
+#   PRODUCT_CAPABILITIES_APPEND
+#                       静态能力追加清单（ADR-022 D4 / ADR-030 D7）：逗号分隔的
+#                       ProductCapabilityId，随 PRODUCT_PRESET 一起透传给 API
+#                       server（组合根唯一取值点；领域 resolver 校验最终组合）。
+#                       默认空 = 不追加（既有 spec 的部署行为不变）；名册试点
+#                       部署传 admission.roster,attempt.single_device。
 #   KEEP_SERVER=1     等价于 --keep-server
-#   E2E_WORKERS       并行 shard 数；--keep-server / --no-reseed 仅支持 =1
+#   E2E_WORKERS       并行 shard 数；默认 2，E2E_PILOT_LANE=1 且未显式设置时
+#                     默认 1；--keep-server / --no-reseed 仅支持 =1
+#   E2E_PILOT_LANE    1 = roster 试点 lane（W5-b）：点名串行 lane（E2E_WORKERS
+#                     未显式设置时默认 1，显式 >1 被拒绝）、
+#                     PRODUCT_CAPABILITIES_APPEND 显式含
+#                     admission.roster,attempt.single_device、点名运行试点
+#                     spec；启动后核验服务端 public-config 已启用两项能力，
+#                     任何试点用例被 skip 都使 lane 失败（guard reporter）。
 #
 # 数据库生命周期（issue #256-A review；#330 取证/执行分离）：
 #   - 并行 worker 库 exam_e2e_w<N> 为 ephemeral：每次运行结束（stop server 后）
@@ -77,15 +90,29 @@ GREP_PATTERN=""
 SPEC_KEYS=()
 EXTRA_PW_ARGS=()
 
+log()  { printf '\033[1;36m[e2e-wsl]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
+err()  { printf '\033[1;31m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
+
 # ── 并行控制 ──────────────────────────────────────────────────────────
-# E2E_WORKERS：并行 shard 数。默认 2（与 CI 对齐）。
+# E2E_WORKERS：并行 shard 数。默认 2（与 CI 对齐）；E2E_PILOT_LANE=1 且未
+#   显式设置时默认 1 —— 试点 lane 是点名串行 lane，串行属性属于 lane 本身，
+#   不要求调用者额外记住第二个变量（显式 E2E_WORKERS>1 + pilot 仍会被拒绝，
+#   见下方 pilot lane 校验）。
 #   >1 时：为每个 shard 启动独立 exam_e2e_w{N} 库 + 独立 API server（端口
 #          E2E_WORKER_BASE_PORT+i），跑 npx playwright test --shard=i/N。
 #          shard 之间完全隔离（DB/server/端口），文件级 serial 仍被尊重。
 #   =1 时：走原有单 server 单 exam_e2e 库路径（单 shard 模式）。
 # E2E_WORKER_BASE_PORT：并行 shard 的 API server 起始端口，默认 3100。
 # E2E_KEEP_WORKER_DB_ON_FAILURE：失败时保留 worker 库便于 debug（1/0）。
-E2E_WORKERS="${E2E_WORKERS:-2}"
+E2E_PILOT_LANE="${E2E_PILOT_LANE:-0}"
+if [[ -n "${E2E_WORKERS:-}" ]]; then
+  E2E_WORKERS="$E2E_WORKERS"
+elif [[ "$E2E_PILOT_LANE" == "1" ]]; then
+  E2E_WORKERS=1
+else
+  E2E_WORKERS=2
+fi
 if [[ "$E2E_WORKERS" -gt 16 ]]; then
   err "E2E_WORKERS=${E2E_WORKERS} 超过上限 16，拒绝启动（防资源耗尽）"
   exit 2
@@ -93,9 +120,6 @@ fi
 E2E_WORKER_BASE_PORT="${E2E_WORKER_BASE_PORT:-3100}"
 E2E_KEEP_WORKER_DB_ON_FAILURE="${E2E_KEEP_WORKER_DB_ON_FAILURE:-0}"
 
-log()  { printf '\033[1;36m[e2e-wsl]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
-err()  { printf '\033[1;31m[e2e-wsl]\033[0m %s\n' "$*" >&2; }
 
 usage() { sed -n '3,45p' "$0"; }
 
@@ -722,9 +746,42 @@ validate_run_flags() {
   return 0
 }
 
+# pilot_append_configured → 0 iff PRODUCT_CAPABILITIES_APPEND declares BOTH
+# pilot capabilities (comma-separated; whitespace tolerated). The domain
+# resolver would reject a half-pair at server boot, but the lane must fail
+# BEFORE any DB/server side effect with a lane-specific message.
+pilot_append_configured() {
+  local raw="${PRODUCT_CAPABILITIES_APPEND:-}" item has_roster=0 has_single=0
+  local IFS=','
+  for item in $raw; do
+    item="${item// /}"
+    [[ "$item" == "admission.roster" ]] && has_roster=1
+    [[ "$item" == "attempt.single_device" ]] && has_single=1
+  done
+  [[ "$has_roster" == "1" && "$has_single" == "1" ]]
+}
+
 # ── 参数组合校验（fail fast，任何副作用之前）────────────────────────────
 # --keep-server / --no-reseed 的保留/复用语义只在单 server 串行路径有定义。
 validate_run_flags "$RESEED" "$E2E_WORKERS" "$KEEP_SERVER" || exit 2
+
+# Roster pilot lane (W5-b): serial only, explicit append pair, named specs.
+# Skipping is forbidden there (guard reporter); the default lane is the only
+# lane allowed to skip, and only after the fail-closed public-config probe.
+if [[ "$E2E_PILOT_LANE" == "1" ]]; then
+  if [[ "$E2E_WORKERS" -gt 1 ]]; then
+    err "E2E_PILOT_LANE=1 仅支持 E2E_WORKERS=1（试点 lane 为点名串行 lane）"
+    exit 2
+  fi
+  if [[ ${#SPEC_KEYS[@]} -eq 0 ]]; then
+    err "E2E_PILOT_LANE=1 必须点名运行试点 spec（例如 roster-account-dual-journey roster-device-takeover）"
+    exit 2
+  fi
+  if ! pilot_append_configured; then
+    err "E2E_PILOT_LANE=1 需要 PRODUCT_CAPABILITIES_APPEND 显式包含 admission.roster 与 attempt.single_device"
+    exit 2
+  fi
+fi
 
 # ensure_db_exists <db_name>：幂等创建库（连 exam 库执行 CREATE DATABASE）。
 ensure_db_exists() {
@@ -770,6 +827,7 @@ launch_api() {
     PUBLIC_WEB_ORIGIN="http://localhost:${port}" \
     APP_MODE=e2e \
     PRODUCT_PRESET="${PRODUCT_PRESET:-standard}" \
+    PRODUCT_CAPABILITIES_APPEND="${PRODUCT_CAPABILITIES_APPEND:-}" \
     HEARTBEAT_TIMEOUT_MS=15000 HEARTBEAT_SCAN_INTERVAL_MS=5000 DEADLINE_SCAN_INTERVAL_MS=5000 \
     setsid "${cmd[@]}" >"$logfile" 2>&1 &
   LAUNCHED_PID=$!
@@ -786,6 +844,26 @@ wait_health() {
     sleep 1
   done
   err "api(:${port}) 60s 内未健康。日志："; tail -30 "$logfile" >&2; return 1
+}
+
+# verify_pilot_capabilities <port>：pilot lane 启动核验（沿用 Minimal lane 的
+# public-config 投影核验范式）：服务端必须已由启动期追加清单启用两项能力。
+# 任一缺失 → 失败，绝不进入 Playwright。
+verify_pilot_capabilities() {
+  local port="$1" cfg
+  if ! cfg="$(curl -sf "http://localhost:${port}/api/system/public-config")"; then
+    err "pilot lane: public-config 请求失败（无法核验试点能力）"
+    return 1
+  fi
+  if ! grep -q '"admission.roster"' <<<"$cfg"; then
+    err "pilot lane: 服务端 public-config 未启用 admission.roster"
+    return 1
+  fi
+  if ! grep -q '"attempt.single_device"' <<<"$cfg"; then
+    err "pilot lane: 服务端 public-config 未启用 attempt.single_device"
+    return 1
+  fi
+  log "pilot lane: 服务端已确认启用 admission.roster + attempt.single_device"
 }
 
 build_assets() {
@@ -889,11 +967,20 @@ if [[ "$E2E_WORKERS" -le 1 ]]; then
   log "等待 api 健康..."
   wait_health "$DEV_API_PORT" "$API_PID" /tmp/e2e-wsl-api.log || exit 1
 
+  if [[ "$E2E_PILOT_LANE" == "1" ]]; then
+    verify_pilot_capabilities "$DEV_API_PORT" || exit 1
+  fi
+
   log "运行 Playwright（WSL 本地，workers=1）..."
   cd apps/e2e
   assemble_pw_args
+  # Pilot lane: let playwright.config.ts install the skip guard reporter
+  # (throwing on ANY skipped test). Default lanes keep the explicit list
+  # reporter (repo-local html report behavior unchanged).
+  PW_REPORTER_ARGS=(--reporter=list)
+  if [[ "$E2E_PILOT_LANE" == "1" ]]; then PW_REPORTER_ARGS=(); fi
   set +e
-  E2E_BASE_URL="http://localhost:${DEV_API_PORT}" npx playwright test "${PW_ARGS[@]}" --reporter=list
+  E2E_BASE_URL="http://localhost:${DEV_API_PORT}" npx playwright test "${PW_ARGS[@]}" "${PW_REPORTER_ARGS[@]}"
   # Freeze Playwright's real exit code; the EXIT trap (exit_handler) will
   # run_cleanup (stop server → keep persistent exam_e2e → artifacts) and
   # compute the final priority-matrix code. We must NOT `exit $?` directly —

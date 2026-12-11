@@ -55,6 +55,7 @@ export const SaveAnswerRejectReasonEnum = z.enum([
   "DEADLINE_EXCEEDED",
   "CONFLICTING_PAYLOAD",
   "INVALID_ANSWER",
+  "LEASE_REVOKED",
 ] as const);
 
 /** Discriminated reason why the server rejected a save-answer request. */
@@ -510,6 +511,7 @@ export type MarkProctorIncidentResponse = z.infer<
 export const AttemptCommandTypeSchema = z.enum([
   "force_submit",
   "misconduct_mark",
+  "lease_takeover",
 ]);
 /**
  * The canonical Attempt command type (re-exported from `@exam/domain`, the
@@ -592,6 +594,121 @@ export type MisconductMarkRequestPayload = z.infer<
 >;
 
 /**
+ * Canonical request payload for a `lease_takeover` receipt (ADR-030 D8).
+ * The operator-facing request id is a NON-bearer identifier (nullable only
+ * for the `revoke` security mode, which mints no handoff); the basis is the
+ * operator-authorization rationale. No token or digest field exists here.
+ */
+export const LeaseTakeoverModeEnum = z.enum(["handoff", "revoke"]);
+/** Takeover mode: handoff mints a one-time delivery record; revoke only revokes. */
+export type LeaseTakeoverMode = z.infer<typeof LeaseTakeoverModeEnum>;
+
+export const LeaseTakeoverRequestPayloadSchema = z
+  .object({
+    commandType: z.literal("lease_takeover"),
+    attemptId: z.string().min(1).max(128),
+    mode: LeaseTakeoverModeEnum,
+    expectedGeneration: z.number().int().nonnegative(),
+    requestId: z.string().uuid().nullable(),
+    basis: z.string().trim().min(1).max(1_000),
+  })
+  .strict();
+/** Canonical lease_takeover request payload stored in a receipt. */
+export type LeaseTakeoverRequestPayload = z.infer<
+  typeof LeaseTakeoverRequestPayloadSchema
+>;
+
+/**
+ * Canonical result payload for a `lease_takeover` receipt (ADR-030 D8).
+ * Carries the generation transition (none for terminal/conflict), the
+ * one-time handoff identity (null for revoke/terminal/conflict), and the
+ * explicit terminal/conflict facts. No token or digest is expressible.
+ */
+export const LeaseTakeoverResultPayloadSchema = z
+  .object({
+    commandType: z.literal("lease_takeover"),
+    attemptId: z.string().min(1).max(128),
+    mode: LeaseTakeoverModeEnum,
+    previousGeneration: z.number().int().nonnegative(),
+    generation: z.number().int().nonnegative(),
+    handoffId: z.string().uuid().nullable(),
+    handoffExpiresAt: z.string().datetime().nullable(),
+    terminal: z.boolean(),
+    conflict: z.enum(["generation_mismatch"]).nullable(),
+    appliedAt: z.string().datetime(),
+  })
+  .strict();
+/** Canonical lease_takeover result payload stored in a receipt. */
+export type LeaseTakeoverResultPayload = z.infer<
+  typeof LeaseTakeoverResultPayloadSchema
+>;
+
+/**
+ * Staff takeover command request (ADR-030 D8):
+ * `POST /attempts/:attemptId/lease/takeover`. `operationId` is the durable
+ * idempotency identity (the shared `attempt_command_receipts` arbiter);
+ * `expectedGeneration` is the operator's observed generation (0 for attempts
+ * created before the lease layer). `requestId` is the operator-facing
+ * non-bearer id produced by the new device's takeover-request call — required
+ * for `handoff`, absent for `revoke`.
+ */
+export const LeaseTakeoverStaffRequestSchema = z
+  .object({
+    operationId: z.string().uuid(),
+    mode: LeaseTakeoverModeEnum,
+    expectedGeneration: z.number().int().nonnegative(),
+    requestId: z.string().uuid().nullable().optional(),
+    basis: z.string().trim().min(1).max(1_000),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.mode === "handoff" && !value.requestId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "handoff requires the new device's takeover request id",
+        path: ["requestId"],
+      });
+    }
+  });
+/** Wire request for the staff takeover command. */
+export type LeaseTakeoverStaffRequest = z.infer<
+  typeof LeaseTakeoverStaffRequestSchema
+>;
+
+/** New-device takeover request response: a short-lived, non-bearer request id. */
+export const LeaseTakeoverRequestResponseSchema = z
+  .object({
+    attemptId: z.string().min(1).max(128),
+    requestId: z.string().uuid(),
+    expiresAt: z.string().datetime(),
+  })
+  .strict();
+/** Wire response for the takeover-request route. */
+export type LeaseTakeoverRequestResponse = z.infer<
+  typeof LeaseTakeoverRequestResponseSchema
+>;
+
+/** Claim request: the request id the new device passed to the operator. */
+export const LeaseClaimRequestSchema = z
+  .object({
+    requestId: z.string().uuid(),
+  })
+  .strict();
+/** Wire request for the lease claim route. */
+export type LeaseClaimRequest = z.infer<typeof LeaseClaimRequestSchema>;
+
+/** One-time handoff claim response — the new lease is delivered by cookie only. */
+export const LeaseClaimResponseSchema = z
+  .object({
+    claimed: z.literal(true),
+    attemptId: z.string().min(1).max(128),
+    generation: z.number().int().nonnegative(),
+  })
+  .strict();
+/** Wire response for the lease claim route. */
+export type LeaseClaimResponse = z.infer<typeof LeaseClaimResponseSchema>;
+
+/**
  * operationId-carrying force-submit request (audit §4.1, J5-R0 §8.1/§8.2).
  * The ONLY accepted wire shape for
  * `POST /admin/attempts/:attemptId/force-submit`.
@@ -659,6 +776,7 @@ export const AttemptCommandReceiptResultPayloadSchema = z.discriminatedUnion(
         appliedAt: z.string().datetime(),
       })
       .strict(),
+    LeaseTakeoverResultPayloadSchema,
   ],
 );
 /**
@@ -672,11 +790,28 @@ export type AttemptCommandReceiptResultPayload = z.infer<
 export const AttemptCommandReceiptRequestPayloadSchema = z.union([
   ForceSubmitRequestPayloadSchema,
   MisconductMarkRequestPayloadSchema,
+  LeaseTakeoverRequestPayloadSchema,
 ]);
 /** DTO for the canonical request payload stored in a receipt row. */
 export type AttemptCommandReceiptRequestPayload = z.infer<
   typeof AttemptCommandReceiptRequestPayloadSchema
 >;
+
+/**
+ * Structural command-type lookup for a canonical request payload. The union
+ * has no shared discriminator field (force_submit/misconduct_mark are legacy
+ * shapes), so the ONE authoritative mapping lives here and is reused by the
+ * receipt row consistency check and the repository's runtime guard.
+ */
+export function commandTypeOfRequestPayload(
+  payload:
+    | ForceSubmitRequestPayload
+    | MisconductMarkRequestPayload
+    | LeaseTakeoverRequestPayload,
+): AttemptCommandType {
+  if ("commandType" in payload) return payload.commandType;
+  return "reason" in payload ? "force_submit" : "misconduct_mark";
+}
 
 /**
  * A durable attempt command receipt record (the DB row projection, audit §7).
@@ -703,8 +838,9 @@ export const AttemptCommandReceiptRecordSchema = z
   .superRefine((record, ctx) => {
     // The row's jsonb payloads must belong to the row's command type — a
     // force_submit row storing a misconduct payload is a corrupted identity.
-    const requestCommandType =
-      "reason" in record.requestPayload ? "force_submit" : "misconduct_mark";
+    const requestCommandType = commandTypeOfRequestPayload(
+      record.requestPayload,
+    );
     if (requestCommandType !== record.commandType) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -1020,13 +1156,16 @@ export type QueueStatusResponse = z.infer<typeof QueueStatusResponseSchema>;
  */
 export const AdmissionItemSchema = z.object({
   candidateId: z.string().uuid(),
-  status: z.enum(["waiting", "admitted", "consumed"]),
-  /** Position among active memberships; null for consumed rows (history). */
+  /** `canceled` = terminated by a session revocation before any attempt
+   * (ADR-030 D3 S2); retained as history alongside `consumed`. */
+  status: z.enum(["waiting", "admitted", "consumed", "canceled"]),
+  /** Position among active memberships; null for terminal rows (history). */
   position: z.number().int().positive().nullable(),
   joinedAt: z.string().datetime(),
   admittedAt: z.string().datetime().nullable(),
   consumedAt: z.string().datetime().nullable(),
   consumedAttemptId: z.string().uuid().nullable(),
+  canceledAt: z.string().datetime().nullable(),
 });
 
 export const ExamAdmissionsResponseSchema = z.object({

@@ -10,6 +10,7 @@ import type { Database } from "../types.js";
 
 function createContext(organizationId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",

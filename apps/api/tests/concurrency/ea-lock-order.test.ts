@@ -147,6 +147,8 @@ async function buildFixture(db: Database): Promise<Fixture> {
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,
@@ -246,6 +248,7 @@ async function buildFixture(db: Database): Promise<Fixture> {
 
 function makeCtx(fx: Fixture) {
   return {
+    kind: "user" as const,
     organizationId: fx.orgId,
     actorId: fx.candidateUserId,
     role: "Candidate" as const,

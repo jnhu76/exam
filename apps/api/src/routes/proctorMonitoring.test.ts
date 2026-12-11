@@ -100,6 +100,7 @@ describe("proctor monitoring API", () => {
   ): Promise<void> {
     await createClientEventRepo(ctx.db).createMany(
       {
+        kind: "user" as const,
         actorId: ctx.candidate.id,
         organizationId: ctx.org.id,
         role: "Candidate",
@@ -370,6 +371,7 @@ describe("proctor monitoring API", () => {
       // Verify audit event was written.
       const { items } = await createAuditLogRepo(ctx.db).listPaginatedFiltered(
         {
+          kind: "user" as const,
           actorId: ctx.admin.id,
           organizationId: ctx.org.id,
           targetOrganizationId: ctx.org.id,
@@ -466,6 +468,7 @@ describe("proctor monitoring API", () => {
 
       const { items } = await createAuditLogRepo(ctx.db).listPaginatedFiltered(
         {
+          kind: "user" as const,
           actorId: ctx.admin.id,
           organizationId: ctx.org.id,
           targetOrganizationId: ctx.org.id,
@@ -513,6 +516,7 @@ describe("proctor monitoring API", () => {
       expect(response.statusCode).toBe(400);
       const { items } = await createAuditLogRepo(ctx.db).listPaginatedFiltered(
         {
+          kind: "user" as const,
           actorId: ctx.admin.id,
           organizationId: ctx.org.id,
           targetOrganizationId: ctx.org.id,

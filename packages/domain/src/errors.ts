@@ -81,6 +81,33 @@ export class AttemptDeadlineExceededError extends AppError {
   }
 }
 
+/**
+ * The request is not the current answer-lease holder for this attempt
+ * (ADR-030 D8, Q7-a). A semantic 409: the frontend must stop writes/retries
+ * for the attempt and tell the candidate the attempt continues elsewhere.
+ *
+ * Only a request verifiable as the attempt's OLD lease/absent holder maps
+ * here; unknown credentials and non-owned resources keep the existing
+ * authentication / 404 resource-hiding rules.
+ */
+export class LeaseRevokedError extends AppError {
+  constructor(message = "Answer lease is no longer held by this session") {
+    super(message, "LEASE_REVOKED", 409);
+  }
+}
+
+/**
+ * A takeover instruction conflicts with the attempt's current lease
+ * generation (or a handoff/request binding is no longer valid): another
+ * instruction already advanced the generation, or the one-time handoff was
+ * consumed/expired. A semantic 409 — no existence oracle (ADR-030 D8/A-06).
+ */
+export class LeaseConflictError extends AppError {
+  constructor(message = "Answer lease operation conflicts with its state") {
+    super(message, "LEASE_CONFLICT", 409);
+  }
+}
+
 /** Generic conflict error (HTTP 409) when no more specific error applies. */
 export class ConflictError extends AppError {
   constructor(message: string) {

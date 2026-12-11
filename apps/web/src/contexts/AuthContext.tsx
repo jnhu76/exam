@@ -189,3 +189,13 @@ export function useAuthContext(): AuthContextValue {
   }
   return context;
 }
+
+/**
+ * Optional accessor for surfaces that must also render WITHOUT an
+ * AuthProvider (notably isolated page tests): returns null instead of
+ * throwing. Production pages are mounted under the provider, so they see
+ * the same value as {@link useAuthContext}.
+ */
+export function useOptionalAuthContext(): AuthContextValue | null {
+  return useContext(AuthContext);
+}

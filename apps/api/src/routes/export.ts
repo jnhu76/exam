@@ -105,6 +105,27 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
             );
         }
       }
+      // ADR-030 D6 + ADR-005 amendment (2026-11-29, scope corrected per the
+      // Owner rework order): the staff DELIVERY export is publication-gated
+      // only on ROSTER exams. The judging fact is the frozen exam-row flag
+      // controlFlags.requireRosterAdmission — not the deployment capability
+      // switch — so the gate survives withdrawal of the trial append config
+      // and an app rebuild on the same database. Ordinary account exams keep
+      // the ADR-005 export conditions alone (ended + no unresolved →
+      // exportable before publication). The check sits AFTER the shared
+      // ADR-005 access verdict (canceled > unresolved > not-ended keep their
+      // existing precedence and wire shapes) and is deliberately NOT in
+      // resolveAdminResultsAccess: the admin score list, grading queue and
+      // other pre-publication management surfaces remain ungated.
+      if (
+        exam.controlFlags.requireRosterAdmission &&
+        exam.resultsPublishedAt === null
+      ) {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "EXAM_RESULTS_NOT_PUBLISHED"));
+      }
+
       const results = await attemptRepo.listGradedByExam(ctx, examId);
 
       const candidateFieldRepo = createCandidateFieldRepo(fastify.db);
@@ -136,7 +157,9 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
       const notPassedLabel = "不及格";
 
       const rows = results.map((r) => ({
-        考生姓名: r.candidateUser.name,
+        // Unbound roster profiles have no account name (ADR-030 D2); the
+        // delivery row must still be exported with the placeholder.
+        考生姓名: r.candidateUser?.name ?? "-",
         ...fieldPairs.reduce(
           (acc, fp) => {
             acc[fp.label] = r.candidateProfile.fields[fp.key] ?? "";

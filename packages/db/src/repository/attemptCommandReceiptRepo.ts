@@ -3,6 +3,8 @@ import type {
   AttemptCommandType,
   ForceSubmitRequestPayload,
   ForceSubmitResultPayload,
+  LeaseTakeoverRequestPayload,
+  LeaseTakeoverResultPayload,
   MisconductMarkRequestPayload,
   MisconductMarkResultPayload,
   RequestContext,
@@ -59,13 +61,25 @@ export interface InsertMisconductMarkReceiptInput extends InsertAttemptCommandRe
 }
 
 /**
+ * lease_takeover receipt insert: both payloads bound to lease_takeover
+ * (ADR-030 D8). The result carries generations + the handoff identity but no
+ * token or digest by construction.
+ */
+export interface InsertLeaseTakeoverReceiptInput extends InsertAttemptCommandReceiptBase {
+  commandType: "lease_takeover";
+  requestPayload: LeaseTakeoverRequestPayload;
+  resultPayload: LeaseTakeoverResultPayload;
+}
+
+/**
  * Input for {@link createAttemptCommandReceiptRepo.insertReceipt}. A
  * discriminated union on `commandType` so a mismatched payload pair cannot be
  * expressed at the call site.
  */
 export type InsertAttemptCommandReceiptInput =
   | InsertForceSubmitReceiptInput
-  | InsertMisconductMarkReceiptInput;
+  | InsertMisconductMarkReceiptInput
+  | InsertLeaseTakeoverReceiptInput;
 
 /**
  * Guard against a caller inserting a payload that does not belong to the
@@ -78,7 +92,11 @@ function assertPayloadMatchesCommandType(
   input: InsertAttemptCommandReceiptInput,
 ): void {
   const requestType =
-    "reason" in input.requestPayload ? "force_submit" : "misconduct_mark";
+    "commandType" in input.requestPayload
+      ? input.requestPayload.commandType
+      : "reason" in input.requestPayload
+        ? "force_submit"
+        : "misconduct_mark";
   if (requestType !== input.commandType) {
     throw new Error(
       `requestPayload shape belongs to ${requestType}, not ${input.commandType}`,

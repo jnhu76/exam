@@ -249,6 +249,8 @@ describe("deterministic operationId race recovery", () => {
               detectTabSwitch: false,
               disableCopyPaste: false,
               requireQueue: false,
+              requireRosterAdmission: false,
+              requireSingleActiveDevice: false,
               batchSize: 10,
               batchInterval: 3,
               restrictIp: false,
@@ -345,6 +347,7 @@ describe("deterministic operationId race recovery", () => {
 
     // ── 3. Build the request context and record pre-race deadlines ───────
     const adminCtx: RequestContext = {
+      kind: "user" as const,
       actorId: adminId,
       organizationId: org.id,
       role: "Admin",

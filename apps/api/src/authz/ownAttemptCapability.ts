@@ -142,6 +142,26 @@ export function buildOwnAttemptCapabilityPreHandler(
         .code(403)
         .send(buildErrorResponse(request.id, "PERMISSION_DENIED"));
     }
+    // ADR-030 D2:363-366 / D3:449-455 (#645): the credential-session
+    // principal's ownership criterion is `attempt.candidateId ===
+    // principal.candidateId` AND `attempt.examId === principal.examId` —
+    // never the account binding (a roster profile is unbound). The session
+    // capability set already limits WHICH actions are reachable; this is the
+    // per-attempt resource check on top of it.
+    if ("kind" in ctx && ctx.kind === "candidate_session") {
+      const ownership = resolution.ownership;
+      if (
+        ownership.candidateId === ctx.candidateId &&
+        ownership.examId === ctx.examId
+      ) {
+        return;
+      }
+      // Anti-enumeration: any attempt outside the session's own candidate +
+      // exam is the same 404 as a nonexistent attempt.
+      return reply
+        .code(404)
+        .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+    }
     const ownerUserId = resolution.ownership.ownerUserId;
     if (ownerUserId !== null && ownerUserId === ctx.actorId) {
       return;

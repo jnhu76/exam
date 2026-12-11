@@ -172,7 +172,11 @@ async function getExamParticipants(
     ][],
   );
   const userIds = [
-    ...new Set([...candidateMap.values()].map((c) => c.userId).filter(Boolean)),
+    ...new Set(
+      [...candidateMap.values()]
+        .map((c) => c.userId)
+        .filter((id): id is string => id !== null),
+    ),
   ];
   const userMap = new Map(
     (
@@ -189,7 +193,10 @@ async function getExamParticipants(
   );
   return enrollments.map((enrollment) => {
     const candidate = candidateMap.get(enrollment.candidateId);
-    const user = candidate ? userMap.get(candidate.userId) : null;
+    const user =
+      candidate && candidate.userId !== null
+        ? userMap.get(candidate.userId)
+        : null;
     return {
       candidateId: enrollment.candidateId,
       name: user?.name ?? "-",
@@ -2010,6 +2017,19 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
             operationNow,
           );
           if (!published.alreadyPublished) {
+            // Atomic fan-out: result mutation + Inbox rows +
+            // required outbox rows commit together inside this transaction.
+            // SMTP is NOT called here; the worker drains the outbox
+            // asynchronously. A failed required Inbox/outbox write
+            // rolls back the publication.
+            //
+            // Account-less candidates are skipped as recipients: the Inbox is
+            // account-addressed (recipient_user_id NOT NULL), and D6/Q8
+            // delivers their results offline after this publish gate. The
+            // skip is an audit fact on the publication row, not a swallowed
+            // error. Resolve BEFORE the audit so the row carries the count.
+            const { recipients, skippedUnboundCandidateIds } =
+              await resolveResultPublishedRecipients(tx, ctx, published.exam);
             await recordAtomicHttpAudit(tx, request, ctx, {
               action: "exam.publish_results",
               targetType: "exam",
@@ -2017,18 +2037,14 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
               metadata: {
                 resultsPublishedAt:
                   published.exam.resultsPublishedAt!.toISOString(),
+                ...(skippedUnboundCandidateIds.length > 0
+                  ? {
+                      skippedUnboundCandidateCount:
+                        skippedUnboundCandidateIds.length,
+                    }
+                  : {}),
               },
             });
-            // Atomic fan-out: result mutation + Inbox rows +
-            // required outbox rows commit together inside this transaction.
-            // SMTP is NOT called here; the worker drains the outbox
-            // asynchronously. A failed required Inbox/outbox write
-            // rolls back the publication.
-            const recipients = await resolveResultPublishedRecipients(
-              tx,
-              ctx,
-              published.exam,
-            );
             if (recipients.length > 0) {
               const config = getRuntimeConfig();
               await dispatchResultPublishedFanOut({
@@ -2156,9 +2172,10 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
             ctx,
             enrollment.candidateId,
           );
-          const user = candidate
-            ? await userRepo.findById(ctx, candidate.userId)
-            : null;
+          const user =
+            candidate && candidate.userId !== null
+              ? await userRepo.findById(ctx, candidate.userId)
+              : null;
           return {
             id: enrollment.id,
             examId: enrollment.examId,
@@ -2266,11 +2283,22 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
               status: "assigned",
               attemptCount: 0,
             });
+            // An account-less candidate has no Inbox recipient
+            // (notifications.recipient_user_id is NOT NULL). Enrollment and
+            // its audit commit; the notification legs are skipped and the
+            // audit row carries the explicit skip fact (ADR-030 D6).
+            const boundUserId = candidate.userId;
             await recordAtomicHttpAudit(tx, request, ctx, {
               action: "enrollment.add",
               targetType: "enrollment",
               targetId: created.id,
-              metadata: { examId, candidateId },
+              metadata: {
+                examId,
+                candidateId,
+                ...(boundUserId === null
+                  ? { notificationSkipped: "unbound_candidate" }
+                  : {}),
+              },
             });
             // #299 — Inbox + optional Email ride the SAME transaction
             // (ADR-011 §17): a failed required write rolls back the
@@ -2280,21 +2308,23 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
             // effective assignment produces exactly one notification;
             // re-enrollment after removal is a new assignment and notifies
             // again (dedupe identity = the enrollment row).
-            const user = await createUserRepo(tx).findById(
-              ctx,
-              candidate.userId,
-            );
-            await dispatchExamAssigned({
-              db: tx,
-              ctx,
-              enrollmentId: created.id,
-              examTitle: exam.title,
-              recipientUserId: candidate.userId,
-              recipientEmail: user?.email ?? null,
-              publicWebOrigin: config.publicWebOrigin.origin,
-              emailMaxAttempts: config.email.maxAttempts,
-              now: operationNow,
-            });
+            const user =
+              boundUserId === null
+                ? null
+                : await createUserRepo(tx).findById(ctx, boundUserId);
+            if (boundUserId !== null) {
+              await dispatchExamAssigned({
+                db: tx,
+                ctx,
+                enrollmentId: created.id,
+                examTitle: exam.title,
+                recipientUserId: boundUserId,
+                recipientEmail: user?.email ?? null,
+                publicWebOrigin: config.publicWebOrigin.origin,
+                emailMaxAttempts: config.email.maxAttempts,
+                now: operationNow,
+              });
+            }
             return { enrollment: created, recipientUser: user };
           },
         );
@@ -2490,6 +2520,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
         admittedAt: item.admittedAt?.toISOString() ?? null,
         consumedAt: item.consumedAt?.toISOString() ?? null,
         consumedAttemptId: item.consumedAttemptId,
+        canceledAt: item.canceledAt?.toISOString() ?? null,
       }));
 
       return ExamAdmissionsResponseSchema.parse({

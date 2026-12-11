@@ -22,6 +22,7 @@ import { executeInTransaction } from "@exam/db/types";
 import { Permission } from "@exam/authz";
 import {
   CandidateIdentityConflictError,
+  ConflictError,
   UserAlreadyExistsError,
   ValidationError,
   AuthzUnavailableError,
@@ -197,7 +198,10 @@ const cookieAuth = [{ cookieAuth: [] }] as const;
 const candidateItemSchema = z.object({
   id: z.string().uuid(),
   organizationId: z.string().uuid(),
-  userId: z.string().uuid(),
+  // Nullable: a roster-source profile may exist before any account binding
+  // (ADR-030 D2 / Q5-a). The account-source default list never emits null;
+  // PATCH-by-id for an unbound profile does.
+  userId: z.string().uuid().nullable(),
   fields: z.record(z.unknown()),
   name: z.string(),
   username: z.string(),
@@ -279,9 +283,13 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
 
       const itemsWithUsers = await Promise.all(
         items.map(async (c) => {
-          const user = await userRepo.findById(ctx, c.userId);
-          // INVARIANT: candidate_profiles.user_id is a tenant FK and the user
-          // repo is org-scoped, so a null user here is tenant-graph
+          // An unbound profile has no users row (ADR-030 D2). This surface
+          // requires a user-backed identity, so a missing bound user fails
+          // closed below instead of fabricating an empty identity.
+          const user =
+            c.userId === null ? null : await userRepo.findById(ctx, c.userId);
+          // INVARIANT: a bound candidate_profiles.user_id is a tenant FK and
+          // the user repo is org-scoped, so a null user here is tenant-graph
           // corruption. Fail closed — never fabricate an empty identity
           // (same contract as the recovery queue's RECOVERY_QUEUE_CANDIDATE_BROKEN).
           if (!user) {
@@ -462,6 +470,7 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           200: candidateItemSchema,
           400: ErrorResponseSchema,
           404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
         },
       },
     },
@@ -470,6 +479,12 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
      *
      * When updating fields, validates them against configured candidate fields
      * and checks identity uniqueness against other candidates.
+     *
+     * An unbound roster profile has no account leg: its identity fields can be
+     * corrected (live semantics), while name/isActive/email are account
+     * attributes and are rejected explicitly (409) instead of being silently
+     * dropped. The response always carries the account projection, with the
+     * established placeholder when no account is bound.
      */
     async (request, reply) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
@@ -500,10 +515,27 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
       // explicit write (blank -> null clears it); "field absent" is a no-op.
       const emailProvided =
         request.body != null && "email" in (request.body as object);
+      const boundUserId = candidate.userId;
+      // An unbound roster profile has no account leg. Reject account-level
+      // writes explicitly instead of silently dropping them; identity-field
+      // corrections remain live-profile writes (EXSEM-015).
+      if (
+        boundUserId === null &&
+        (data.name !== undefined ||
+          data.isActive !== undefined ||
+          emailProvided)
+      ) {
+        throw new ConflictError(
+          "Candidate has no bound user account; name/isActive/email cannot be updated",
+        );
+      }
       const updated = await executeInTransaction(fastify.db, async (tx) => {
         const txCandidateRepo = createCandidateRepo(tx);
         const txUserRepo = createUserRepo(tx);
-        const targetUser = await txUserRepo.findById(ctx, candidate.userId);
+        const targetUser =
+          boundUserId === null
+            ? null
+            : await txUserRepo.findById(ctx, boundUserId);
         const activeChanged =
           data.isActive !== undefined &&
           targetUser !== null &&
@@ -512,11 +544,12 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           await txCandidateRepo.update(ctx, id, { fields: data.fields });
         }
         if (
-          data.name !== undefined ||
-          data.isActive !== undefined ||
-          emailProvided
+          (data.name !== undefined ||
+            data.isActive !== undefined ||
+            emailProvided) &&
+          boundUserId !== null
         ) {
-          await txUserRepo.update(ctx, candidate.userId, {
+          await txUserRepo.update(ctx, boundUserId, {
             ...(data.name !== undefined ? { name: data.name } : {}),
             ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
             ...(emailProvided ? { email: data.email ?? null } : {}),
@@ -524,11 +557,11 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
         }
         const changed = await txCandidateRepo.findById(ctx, id);
         if (!changed) return null;
-        if (activeChanged) {
+        if (activeChanged && boundUserId !== null) {
           await recordAtomicHttpAudit(tx, request, ctx, {
             action: data.isActive ? "user.reactivated" : "user.disabled",
             targetType: "user",
-            targetId: candidate.userId,
+            targetId: boundUserId,
           });
         }
         return changed;
@@ -538,10 +571,10 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           .code(404)
           .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
       }
-      const user = await createUserRepo(fastify.db).findById(
-        ctx,
-        updated.userId,
-      );
+      const user =
+        updated.userId === null
+          ? null
+          : await createUserRepo(fastify.db).findById(ctx, updated.userId);
       const changedFields = [
         ...(data.fields ? ["fields"] : []),
         ...(data.name !== undefined ? ["name"] : []),
@@ -555,19 +588,20 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           metadata: { changedFields },
         });
       }
-      // Same fail-closed contract as the list route: an unresolvable user
-      // link is tenant-graph corruption, never an empty identity.
-      if (!user) {
+      // A BOUND profile whose user link no longer resolves is tenant-graph
+      // corruption (fail closed). An UNBOUND profile is expected (ADR-030
+      // D2) and projects the established placeholder.
+      if (updated.userId !== null && !user) {
         throw new AuthzUnavailableError(
           `CANDIDATE_USER_BROKEN: profile ${updated.id} user ${updated.userId}`,
         );
       }
       return {
         ...updated,
-        name: user.name,
-        username: user.username,
-        isActive: user.isActive,
-        email: user.email,
+        name: user?.name ?? "-",
+        username: user?.username ?? "-",
+        isActive: user?.isActive ?? false,
+        email: user?.email ?? null,
         createdAt: updated.createdAt.toISOString(),
         updatedAt: updated.updatedAt.toISOString(),
       };
@@ -684,7 +718,13 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
                 await txCandidateRepo.update(ctx, existing.id, {
                   fields,
                 });
-                await createUserRepo(tx).update(ctx, existing.userId, { name });
+                // ADR-030 D2: profile field updates follow live semantics; an
+                // unbound profile has no user leg to update.
+                if (existing.userId !== null) {
+                  await createUserRepo(tx).update(ctx, existing.userId, {
+                    name,
+                  });
+                }
                 return { kind: "updated" as const, userId: existing.userId };
               }
               if (!passwordHash) {
@@ -727,7 +767,9 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           );
           if (outcome.kind === "updated") {
             existingUsernames.add(username);
-            userIdMap.set(username, outcome.userId);
+            if (outcome.userId !== null) {
+              userIdMap.set(username, outcome.userId);
+            }
             updated++;
             continue;
           }

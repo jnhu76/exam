@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SUPPORTED_PRODUCT_CAPABILITIES } from "@exam/domain";
+import { STANDARD_PRODUCT_CONFIGURATION } from "@exam/domain";
 import {
   getProductCapabilityProjection,
   getResolvedProductConfiguration,
@@ -11,7 +11,7 @@ describe("single server product composition root (#678 Phase 1)", () => {
       getResolvedProductConfiguration(),
     );
     expect(getResolvedProductConfiguration().enabled).toEqual(
-      SUPPORTED_PRODUCT_CAPABILITIES,
+      STANDARD_PRODUCT_CONFIGURATION.enabled,
     );
   });
 
@@ -20,7 +20,7 @@ describe("single server product composition root (#678 Phase 1)", () => {
     expect(projection).toEqual({
       revision: 1,
       presentation: "standard",
-      enabled: SUPPORTED_PRODUCT_CAPABILITIES,
+      enabled: STANDARD_PRODUCT_CONFIGURATION.enabled,
     });
     expect(Object.keys(projection).sort()).toEqual([
       "enabled",
@@ -29,7 +29,7 @@ describe("single server product composition root (#678 Phase 1)", () => {
     ]);
     projection.enabled.pop();
     expect(getProductCapabilityProjection().enabled).toEqual(
-      SUPPORTED_PRODUCT_CAPABILITIES,
+      STANDARD_PRODUCT_CONFIGURATION.enabled,
     );
   });
 });

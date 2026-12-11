@@ -49,6 +49,7 @@ describe("notification routes", () => {
     const repo = createNotificationRepo(ctx.db);
     const { row } = await repo.insert(
       {
+        kind: "user" as const,
         actorId: recipientUserId,
         organizationId: ctx.org.id,
         role: "Candidate",
@@ -153,6 +154,7 @@ describe("notification routes", () => {
       const repo = createNotificationRepo(ctx.db);
       await repo.markRead(
         {
+          kind: "user" as const,
           actorId: user.userId,
           organizationId: ctx.org.id,
           role: "Candidate" as const,

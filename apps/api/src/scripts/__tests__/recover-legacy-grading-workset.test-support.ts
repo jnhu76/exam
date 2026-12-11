@@ -28,6 +28,7 @@ import { runBackfill } from "../backfill-submitted-answers.js";
 const now = new Date();
 
 export const SYSTEM_CTX: RequestContext = {
+  kind: "user" as const,
   actorId: crypto.randomUUID(),
   organizationId: "",
   role: "Admin",
@@ -186,6 +187,8 @@ export async function seedLegacyResidue(
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 1,
         batchInterval: 1,
         restrictIp: false,

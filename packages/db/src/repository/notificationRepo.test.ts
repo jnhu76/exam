@@ -13,6 +13,7 @@ const AT = new Date("2026-07-25T12:00:00.000Z");
 
 function createContext(organizationId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -71,6 +72,7 @@ describe("notificationRepo", () => {
   async function createTestUser(organizationId: string): Promise<string> {
     const userRepo = createUserRepo(db);
     const ctx: RequestContext = {
+      kind: "user" as const,
       actorId: "system",
       organizationId,
       role: "Admin",
@@ -94,6 +96,7 @@ describe("notificationRepo", () => {
     userCounter = 0;
     const org = await createOrganizationRepo(db).create(
       {
+        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -412,6 +415,7 @@ describe("notificationRepo", () => {
       const repo = createNotificationRepo(db);
       const otherOrg = await createOrganizationRepo(db).create(
         {
+          kind: "user" as const,
           actorId: "system",
           organizationId: "system",
           role: "Admin",

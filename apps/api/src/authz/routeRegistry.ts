@@ -312,6 +312,43 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       migrationStage: 7,
     },
     {
+      // ADR-030 D8 (#645): the NEW device asks for a short-lived,
+      // non-bearer request id binding (attempt, its own session). Own-attempt
+      // ownership only — no staff permission and no capability beyond the
+      // existing candidate runtime gate.
+      method: "POST",
+      path: "/attempts/:attemptId/lease/takeover-request",
+      legacyGate: "Candidate",
+      permission: Permission.AttemptStart,
+      scope: Scope.OwnAttempt,
+      resolver: "attempt",
+      runtimeAuthz: {
+        kind: "own_attempt",
+        resourceIdKey: "attemptId",
+      },
+      sensitive: false,
+      proctorAccess: "not_applicable",
+      migrationStage: 7,
+    },
+    {
+      // ADR-030 D8 step 3 (#645): the new device CAS-consumes its one-time
+      // handoff and receives the new lease (cookie-only). Own-attempt
+      // ownership; the handoff's session binding is the additional proof.
+      method: "POST",
+      path: "/attempts/:attemptId/lease/claim",
+      legacyGate: "Candidate",
+      permission: Permission.AttemptStart,
+      scope: Scope.OwnAttempt,
+      resolver: "attempt",
+      runtimeAuthz: {
+        kind: "own_attempt",
+        resourceIdKey: "attemptId",
+      },
+      sensitive: false,
+      proctorAccess: "not_applicable",
+      migrationStage: 7,
+    },
+    {
       method: "POST",
       path: "/attempts/:attemptId/restore",
       legacyGate: "Candidate",
@@ -516,6 +553,23 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       scope: Scope.Attempt,
       resolver: "attempt",
       auditAction: "attempt.forceSubmit",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 7,
+    },
+    {
+      // ADR-030 D8 (#645): authorized device takeover — `mode: handoff`
+      // advances the generation and mints a one-time handoff; `mode: revoke`
+      // advances it and revokes the current lease. Both write their own audit
+      // action, so the registry deliberately omits a single auditAction.
+      // Admin-only + attempt scope (scoped Admin; Q12/C3): Proctor never
+      // receives the permission.
+      method: "POST",
+      path: "/attempts/:attemptId/lease/takeover",
+      legacyGate: "Admin",
+      permission: Permission.AttemptDeviceTakeover,
+      scope: Scope.Attempt,
+      resolver: "attempt",
       sensitive: true,
       proctorAccess: "admin_only",
       migrationStage: 7,
@@ -1571,5 +1625,182 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       sensitive: true,
       proctorAccess: "assignment_scoped",
       migrationStage: 8,
+    },
+
+    // ── Roster admission staff commands (ADR-030 D3, #645; first-round
+    //    Admin-only; exam-scoped through the exam resolver). New-commitment
+    //    routes (register, credential issue) are additionally guarded by the
+    //    deployment product ceiling (admission.roster); corrections and
+    //    revocations stay reachable when the ceiling has roster admission
+    //    disabled (R2 keeps the shutdown path open).
+    // Reverse enablement order (Q4-d): enable roster admission on an
+    // already-published paper, judging the FROZEN snapshot. The candidate-
+    // facing redemption endpoint is UNAUTHENTICATED by design (the
+    // credential IS the proof; ADR-030 D3) — its legacy gate is public and
+    // it carries no capability (the token's CAS is the authority).
+    {
+      // ADR-030 D3/D4 (#645): staff approval half of the session-reissue
+      // delivery. It revokes the old session and marks the pending request
+      // approved; it never creates a session or returns/sets a token.
+      method: "POST",
+      path: "/exams/:examId/admission-sessions/recovery-requests/:requestId/approve",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionReissue,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.session.reissue",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/exams/:examId/roster-admission/enable",
+      legacyGate: "Admin",
+      permission: Permission.ExamRosterManage,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "exam.update",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "POST",
+      path: "/admission-sessions/redeem",
+      legacyGate: "public",
+      permission: Permission.ExamTake,
+      scope: Scope.Exam,
+      resolver: "exam",
+      sensitive: false,
+      proctorAccess: "not_applicable",
+      migrationStage: 6,
+    },
+    {
+      method: "POST",
+      path: "/exams/:examId/roster",
+      legacyGate: "Admin",
+      permission: Permission.ExamRosterManage,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.roster.register",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "PATCH",
+      path: "/exams/:examId/roster/:entryId",
+      legacyGate: "Admin",
+      permission: Permission.ExamRosterManage,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.roster.update",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "DELETE",
+      path: "/exams/:examId/roster/:entryId",
+      legacyGate: "Admin",
+      permission: Permission.ExamRosterManage,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.roster.revoke",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "POST",
+      path: "/exams/:examId/admission-credentials",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionCredentialIssue,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.credential.issue",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "DELETE",
+      path: "/exams/:examId/admission-credentials/:credentialId",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionCredentialRevoke,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.credential.revoke",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "DELETE",
+      path: "/exams/:examId/admission-sessions/:sessionId",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionRevoke,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.session.revoke",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+
+    // ── Candidate binding commands (ADR-030 D2, #645; first-round
+    //    Admin-only; candidate-scoped through the candidate resolver — the
+    //    resolver registration is the D7 step-4 authorization vocabulary
+    //    this slice ships). NOT gated by the product capability ceiling:
+    //    binding is candidate identity management, not a roster-admission
+    //    commitment.
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/bind",
+      legacyGate: "Admin",
+      permission: Permission.CandidateBindingBind,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "candidate.binding.bind",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/claim",
+      legacyGate: "Admin",
+      permission: Permission.CandidateBindingBind,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "candidate.binding.claim",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/unbind",
+      legacyGate: "Admin",
+      permission: Permission.CandidateBindingUnbind,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "candidate.binding.unbind",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/binding/rebind",
+      legacyGate: "Admin",
+      permission: Permission.CandidateBindingRebind,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "candidate.binding.rebind",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      migrationStage: 6,
     },
   ];

@@ -44,6 +44,22 @@ async function executeMigrationFile(
   });
 }
 
+/**
+ * The cutover assertions read rows through the CURRENT Drizzle schema
+ * (`schema.examAttempts`), whose additive columns must exist even though this
+ * suite replays history only through 0022. Bridge the columns introduced by
+ * later additive migrations that do not change 0022 semantics.
+ *
+ * `lease_generation` (0050): NOT NULL DEFAULT 0 — every historical attempt is
+ * generation 0 by construction.
+ */
+async function addPost0022SchemaBridge(sql: SqlDriver): Promise<void> {
+  await sql.unsafe(`
+    ALTER TABLE "exam_attempts"
+    ADD COLUMN IF NOT EXISTS "lease_generation" integer DEFAULT 0 NOT NULL;
+  `);
+}
+
 async function applyMigrationsThrough0021(sql: SqlDriver): Promise<void> {
   const journal = readJournal();
   const tags = journal.entries.filter((e) => e.idx <= 21).map((e) => e.tag);
@@ -210,6 +226,7 @@ describe("0022 cutover — Clean I1", () => {
       VALUES ${insertAttemptSql(cleanAttemptId, 1, "in_progress", cleanDeadline)}
     `);
     await executeMigrationFile(conn.sql, "0022_engine_policy_seam");
+    await addPost0022SchemaBridge(conn.sql);
   }, 120_000);
 
   afterAll(async () => {
@@ -347,6 +364,7 @@ describe("0022 cutover — Transitional I1", () => {
     `);
 
     await executeMigrationFile(conn.sql, "0022_engine_policy_seam");
+    await addPost0022SchemaBridge(conn.sql);
   }, 120_000);
 
   afterAll(async () => {

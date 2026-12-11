@@ -41,6 +41,12 @@ export const errorMessages = {
   EXAM_CANCEL_NOT_ALLOWED: "考试当前状态不能取消",
   EXAM_PUBLISH_RESULTS_NOT_ALLOWED: "考试当前状态不能公布成绩",
   EXAM_CANCELED_RESULTS_UNAVAILABLE: "已取消的考试不提供成绩",
+  // ADR-030 D6 + ADR-005 amendment (2026-11-29): the staff score-delivery
+  // export is publication-gated on roster exams (frozen exam-row
+  // controlFlags.requireRosterAdmission). This is a DELIVERY gate, not a
+  // grading/read gate — the admin score list and grading surfaces stay
+  // available before publication.
+  EXAM_RESULTS_NOT_PUBLISHED: "成绩尚未发布，暂不能导出交付",
   ATTEMPT_SUBMIT_TOO_EARLY: "考试开始时间过短，暂时无法交卷",
   ATTEMPT_LATE_ENTRY_CLOSED: "已超过最晚进入考试时间",
   ATTEMPT_START_SUBMIT_INFEASIBLE:
@@ -50,6 +56,12 @@ export const errorMessages = {
   MAX_ATTEMPTS_REACHED: "已达到最大考试次数",
   EXAM_ALREADY_PASSED: "本场考试已通过",
   IDEMPOTENCY_CONFLICT: "操作标识符与已有请求冲突",
+  // ADR-030 D8 (#645): answer-lease semantics. LEASE_REVOKED is the
+  // old-holder/write-denied signal (save maps it to 200 + accepted:false per
+  // Q7-a in the per-entry slice); LEASE_CONFLICT is the generation/handoff
+  // conflict for the authorized takeover commands.
+  LEASE_REVOKED: "本次作答已在另一设备继续",
+  LEASE_CONFLICT: "换机操作与当前作答状态冲突",
   INCIDENT_VERSION_CONFLICT: "事件版本冲突，请刷新后重试",
   INCIDENT_ACTION_ALREADY_LINKED: "该操作已关联到其他事件",
   CSRF_ORIGIN_REJECTED: "请求来源不被允许",
@@ -108,6 +120,7 @@ export const saveAnswerMessages: Record<SaveAnswerRejectReason, string> = {
   DEADLINE_EXCEEDED: "考试时间已到",
   CONFLICTING_PAYLOAD: "答案数据冲突，请刷新页面后重试",
   INVALID_ANSWER: "答案格式不符合此题要求，请检查作答内容",
+  LEASE_REVOKED: "本次作答已在另一设备继续",
 };
 
 /**

@@ -31,6 +31,7 @@ describe("CSV export integration", () => {
 
   function adminRequestContext() {
     return {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,
@@ -408,6 +409,7 @@ describe("CSV export integration", () => {
     // immediately. The exam is unique to this test, so exactly one row is
     // expected for this action/target pair.
     const requestContext = {
+      kind: "user" as const,
       actorId: ctx.admin.id,
       organizationId: ctx.org.id,
       targetOrganizationId: ctx.org.id,

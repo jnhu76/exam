@@ -269,12 +269,16 @@ export interface AppRuntimeConfig {
   env: AppEnv;
   mode: DeploymentMode;
   /**
-   * Static deployment product preset (ADR-022 Phase 3, bootstrap-only until
-   * Phase 4). Consumed ONLY by the product composition root, which maps it
-   * to its canonical configuration and resolves it through the one domain
-   * resolver; no other module may read it to branch semantics.
+   * Static deployment product configuration (ADR-022 Phase 3 + the #645 /
+   * ADR-030 D7 bootstrap append channel, bootstrap-only until Phase 4).
+   * Consumed ONLY by the product composition root, which validates the
+   * append list through the one domain resolver module and resolves the
+   * final configuration; no other module may read it to branch semantics.
    */
-  product: { preset: "standard" | "minimal" };
+  product: {
+    preset: "standard" | "minimal";
+    appendCapabilities: readonly string[];
+  };
   port: number;
   host: string;
   database: DatabaseConfig;
@@ -346,6 +350,28 @@ export function parseTrustedProxyCidrs(raw: string | undefined): string[] {
     const entry = part.trim();
     if (entry === "") continue;
     assertCidrEntry(entry);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/**
+ * Parse `PRODUCT_CAPABILITIES_APPEND` (#645 / ADR-030 D7) into the raw
+ * bootstrap append list: comma-separated entries, trimmed, empty entries
+ * skipped (the TRUSTED_PROXY_CIDRS parsing discipline). Vocabulary, the
+ * first-round appendable pair, the declare-both-or-neither rule and
+ * duplicates are deliberately NOT judged here — the domain resolver module
+ * owns that single authority and fails closed at startup, naming the
+ * offending entry.
+ */
+export function parseProductCapabilitiesAppend(
+  raw: string | undefined,
+): string[] {
+  if (raw === undefined || raw.trim() === "") return [];
+  const entries: string[] = [];
+  for (const part of raw.split(",")) {
+    const entry = part.trim();
+    if (entry === "") continue;
     entries.push(entry);
   }
   return entries;
@@ -678,7 +704,12 @@ export function loadRuntimeConfig(
     app: { mode, isProduction, isTestLike },
     env: s.app.NODE_ENV,
     mode: s.app.DEPLOYMENT_MODE,
-    product: { preset: s.app.PRODUCT_PRESET },
+    product: {
+      preset: s.app.PRODUCT_PRESET,
+      appendCapabilities: parseProductCapabilitiesAppend(
+        s.app.PRODUCT_CAPABILITIES_APPEND,
+      ),
+    },
     port: resolveApiBindPort(s, mode),
     host: s.app.HOST,
     database: { url: databaseUrl },

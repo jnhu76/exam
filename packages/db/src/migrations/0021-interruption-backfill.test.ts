@@ -695,6 +695,8 @@ describe("0021 — post-migration disrupted rows are a distinct population", () 
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,

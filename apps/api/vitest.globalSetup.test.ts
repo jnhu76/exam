@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { acquireApiRunLease, requiresRunLease } from "./vitest.globalSetup.js";
+import { isWorkerDatabaseMode } from "./src/routes/testDatabase.js";
 
 /**
  * Round-4/5 run-lease wiring contract for `vitest.globalSetup.ts`.
  *
  * Three layers:
- *   - Pure gate tests: `requiresRunLease` mirrors the scope resolver's
- *     isolation-mode semantics (default worker-database) without resolving a
- *     worker identity — the full resolver correctly fails in this pre-worker
- *     process (VITEST=true without VITEST_POOL_ID, the round-3 fail-fast).
+ *   - Pure gate tests: `requiresRunLease` must agree with the API adapter's
+ *     authoritative selector (`isWorkerDatabaseMode`): worker-database is an
+ *     explicit opt-in, and every other value (including unset — the documented
+ *     local serial lane) uses per-file schemas and owns no VITEST_POOL_ID slot
+ *     databases, so it must NOT take the cluster-scoped lease. A mismatch here
+ *     makes two safe file-schema runs reject each other with the
+ *     worker-database lease error.
  *   - Narrowed-contract regression (round-5): TEST_ADMIN_DATABASE is NOT an
  *     isolation namespace for the run lease. The slot databases the lease
  *     protects are named on the server (VITEST_POOL_ID), so an alien
@@ -27,10 +31,10 @@ import { acquireApiRunLease, requiresRunLease } from "./vitest.globalSetup.js";
  */
 
 describe("requiresRunLease — isolation-mode gate (pure)", () => {
-  it("worker-database is the default: unset / empty / whitespace → lease required", () => {
-    expect(requiresRunLease({})).toBe(true);
-    expect(requiresRunLease({ TEST_DB_ISOLATION: "" })).toBe(true);
-    expect(requiresRunLease({ TEST_DB_ISOLATION: "   " })).toBe(true);
+  it("unset / empty / whitespace select per-file schemas → no lease", () => {
+    expect(requiresRunLease({})).toBe(false);
+    expect(requiresRunLease({ TEST_DB_ISOLATION: "" })).toBe(false);
+    expect(requiresRunLease({ TEST_DB_ISOLATION: "   " })).toBe(false);
   });
 
   it("explicit worker-database requires the lease", () => {
@@ -39,12 +43,29 @@ describe("requiresRunLease — isolation-mode gate (pure)", () => {
     );
   });
 
-  it("file-schema skips the lease (legacy per-file-schema isolation owns no slot DBs)", () => {
+  it("file-schema skips the lease (per-file-schema isolation owns no slot DBs)", () => {
     expect(requiresRunLease({ TEST_DB_ISOLATION: "file-schema" })).toBe(false);
   });
 
   it("invalid values skip the lease here; the scope resolver fail-fasts in the workers", () => {
     expect(requiresRunLease({ TEST_DB_ISOLATION: "garbage" })).toBe(false);
+  });
+
+  it("agrees with the adapter's authoritative worker-database selector", () => {
+    const envs: NodeJS.ProcessEnv[] = [
+      {},
+      { TEST_DB_ISOLATION: "" },
+      { TEST_DB_ISOLATION: "   " },
+      { TEST_DB_ISOLATION: "worker-database" },
+      { TEST_DB_ISOLATION: "file-schema" },
+      { TEST_DB_ISOLATION: "0" },
+      { TEST_DB_ISOLATION: "garbage" },
+    ];
+    for (const env of envs) {
+      expect(requiresRunLease(env), JSON.stringify(env)).toBe(
+        isWorkerDatabaseMode(env),
+      );
+    }
   });
 });
 

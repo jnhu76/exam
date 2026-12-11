@@ -42,6 +42,7 @@ import type {
   AttemptCommandType,
   ForceSubmitRequestPayload,
   ForceSubmitResultPayload,
+  LeaseTakeoverRequestPayload,
   MisconductMarkRequestPayload,
   MisconductMarkResultPayload,
 } from "./types.js";
@@ -54,6 +55,7 @@ export type {
   AttemptCommandType,
   ForceSubmitRequestPayload,
   ForceSubmitResultPayload,
+  LeaseTakeoverRequestPayload,
   MisconductMarkRequestPayload,
   MisconductMarkResultPayload,
 };
@@ -133,6 +135,50 @@ export function canonicalizeMisconductPayload(input: {
   return { severity: input.severity, notes: trimmedNotes };
 }
 
+/**
+ * Canonicalize a `lease_takeover` request into the durable `request_payload`
+ * shape (ADR-030 D8). The request id is an operator-facing NON-bearer
+ * identifier (nullable only for `revoke`, whose security action needs no new
+ * device); `basis` is the operator-authorization rationale, trimmed and
+ * non-empty. The expected generation is a non-negative integer. No token or
+ * digest can be expressed here by construction.
+ */
+export function canonicalizeLeaseTakeoverPayload(input: {
+  attemptId: string;
+  mode: "handoff" | "revoke";
+  expectedGeneration: number;
+  requestId: string | null;
+  basis: string;
+}): LeaseTakeoverRequestPayload {
+  const trimmedBasis = input.basis.trim();
+  if (trimmedBasis.length === 0) {
+    throw new ValidationError(
+      "lease_takeover canonical payload requires a non-empty basis after trim",
+    );
+  }
+  if (
+    !Number.isInteger(input.expectedGeneration) ||
+    input.expectedGeneration < 0
+  ) {
+    throw new ValidationError(
+      "lease_takeover canonical payload requires a non-negative integer expectedGeneration",
+    );
+  }
+  if (input.mode === "handoff" && input.requestId === null) {
+    throw new ValidationError(
+      "lease_takeover handoff requires an operator request id",
+    );
+  }
+  return {
+    commandType: "lease_takeover",
+    attemptId: input.attemptId,
+    mode: input.mode,
+    expectedGeneration: input.expectedGeneration,
+    requestId: input.requestId,
+    basis: trimmedBasis,
+  };
+}
+
 // ── Command → input / payload type binding (compile-time) ──────────
 //
 // The per-command INPUT and PAYLOAD maps (`AttemptCommandInputByType`,
@@ -156,6 +202,7 @@ const attemptCommandCanonicalizers: {
 } = {
   force_submit: { canonicalize: canonicalizeForceSubmitPayload },
   misconduct_mark: { canonicalize: canonicalizeMisconductPayload },
+  lease_takeover: { canonicalize: canonicalizeLeaseTakeoverPayload },
 };
 
 /**

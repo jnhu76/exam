@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { InvalidStateTransitionError, ValidationError } from "./errors.js";
+import {
+  normalizeRosterRegistrationKey,
+  planCandidateBindingTransition,
+  validateRosterSnapshot,
+} from "./admission.js";
+
+/**
+ * ADR-030 D3 / D2 (#645) — pure domain invariants of the roster admission
+ * slice: registration-key normalization (a locator, never a secret), the
+ * Q10-a frozen-snapshot envelope, and the monotonic binding state machine
+ * (bind/claim from UNBOUND only; unbind/rebind as the privileged exits).
+ */
+
+describe("normalizeRosterRegistrationKey", () => {
+  it("trims, collapses whitespace and lowercases — two spellings converge", () => {
+    expect(normalizeRosterRegistrationKey("  S-001  ")).toBe("s-001");
+    expect(normalizeRosterRegistrationKey("StUdent   12-A")).toBe(
+      "student 12-a",
+    );
+    expect(normalizeRosterRegistrationKey("S-001")).toBe("s-001");
+  });
+
+  it("rejects empty and over-long keys", () => {
+    expect(() => normalizeRosterRegistrationKey("   ")).toThrow(
+      ValidationError,
+    );
+    expect(() => normalizeRosterRegistrationKey("x".repeat(101))).toThrow(
+      ValidationError,
+    );
+  });
+});
+
+describe("validateRosterSnapshot (Q10-a write-once frozen snapshot)", () => {
+  it("accepts a minimal bounded snapshot", () => {
+    const snapshot = validateRosterSnapshot({
+      name: "张三",
+      externalId: "S-001",
+      seat: "12",
+    });
+    expect(snapshot).toEqual({ name: "张三", externalId: "S-001", seat: "12" });
+  });
+
+  it("rejects empty snapshots, too many fields, and oversized serialization", () => {
+    expect(() => validateRosterSnapshot({})).toThrow(ValidationError);
+    const tooMany: Record<string, unknown> = {};
+    for (let i = 0; i < 51; i += 1) tooMany[`f${i}`] = i;
+    expect(() => validateRosterSnapshot(tooMany)).toThrow(ValidationError);
+    expect(() => validateRosterSnapshot({ blob: "x".repeat(4_096) })).toThrow(
+      ValidationError,
+    );
+  });
+});
+
+describe("planCandidateBindingTransition (D2 monotonic binding)", () => {
+  const UNBOUND_ROSTER = { userId: null, source: "roster" } as const;
+  const UNBOUND_ACCOUNT = { userId: null, source: "account" } as const;
+  const BOUND_A = { userId: "user-a", source: "roster" } as const;
+  const B = "user-b";
+
+  it("bind: UNBOUND → BOUND with a null before-pointer", () => {
+    expect(planCandidateBindingTransition(UNBOUND_ROSTER, "bind", B)).toEqual({
+      previousUserId: null,
+      nextUserId: B,
+    });
+  });
+
+  it("bind on a BOUND profile is refused — the ordinary path never rebinds", () => {
+    expect(() => planCandidateBindingTransition(BOUND_A, "bind", B)).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("claim: roster-source UNBOUND only — account-source profiles are never claimed", () => {
+    expect(planCandidateBindingTransition(UNBOUND_ROSTER, "claim", B)).toEqual({
+      previousUserId: null,
+      nextUserId: B,
+    });
+    expect(() =>
+      planCandidateBindingTransition(UNBOUND_ACCOUNT, "claim", B),
+    ).toThrow(InvalidStateTransitionError);
+  });
+
+  it("unbind (Q5.1): BOUND → UNBOUND, pinning the removed account", () => {
+    expect(planCandidateBindingTransition(BOUND_A, "unbind", null)).toEqual({
+      previousUserId: "user-a",
+      nextUserId: null,
+    });
+    expect(() =>
+      planCandidateBindingTransition(UNBOUND_ROSTER, "unbind", null),
+    ).toThrow(InvalidStateTransitionError);
+  });
+
+  it("rebind: BOUND(A) → BOUND(B) only from a bound, different account", () => {
+    expect(planCandidateBindingTransition(BOUND_A, "rebind", B)).toEqual({
+      previousUserId: "user-a",
+      nextUserId: B,
+    });
+    // Same-account correction is a no-op event and is refused.
+    expect(() =>
+      planCandidateBindingTransition(BOUND_A, "rebind", "user-a"),
+    ).toThrow(InvalidStateTransitionError);
+    // Rebind from UNBOUND would bypass the bind/claim verification path.
+    expect(() =>
+      planCandidateBindingTransition(UNBOUND_ROSTER, "rebind", B),
+    ).toThrow(InvalidStateTransitionError);
+  });
+
+  it("bind/claim/rebind require a target account", () => {
+    expect(() =>
+      planCandidateBindingTransition(UNBOUND_ROSTER, "bind", null),
+    ).toThrow(ValidationError);
+    expect(() =>
+      planCandidateBindingTransition(UNBOUND_ROSTER, "rebind", null),
+    ).toThrow(ValidationError);
+  });
+});

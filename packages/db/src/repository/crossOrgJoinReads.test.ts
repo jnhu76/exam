@@ -28,6 +28,7 @@ import { createRecoveryRepo } from "./recoveryRepo.js";
 
 function context(organizationId: string, actorId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId,
     organizationId,
     role: "Admin",
@@ -134,6 +135,8 @@ async function insertExam(
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,
@@ -377,8 +380,8 @@ describe("cross-org join reads stay tenant-scoped", () => {
     try {
       const control = await repo.findCandidateWithUser(fx.ctx, fx.candidateId);
       expect(control).not.toBeNull();
-      expect(control!.user.organizationId).toBe(fx.organizationId);
-      expect(control!.user.name).toBe("Candidate A");
+      expect(control!.user?.organizationId).toBe(fx.organizationId);
+      expect(control!.user?.name).toBe("Candidate A");
 
       // The foreign User's identity (name, passwordHash) must never be
       // projected into the caller's process through this join.
@@ -437,7 +440,7 @@ describe("cross-org join reads stay tenant-scoped", () => {
 
       const control = rows.find((r) => r.attempt.id === fx.gradedAttemptId);
       expect(control).toBeDefined();
-      expect(control!.candidateUser.organizationId).toBe(fx.organizationId);
+      expect(control!.candidateUser?.organizationId).toBe(fx.organizationId);
 
       // The foreign attempt must not be projected with the foreign org's
       // profile (identity fields) or user (display name).
@@ -446,7 +449,7 @@ describe("cross-org join reads stay tenant-scoped", () => {
       ).toBeUndefined();
       for (const row of rows) {
         expect(row.candidateProfile.organizationId).toBe(fx.organizationId);
-        expect(row.candidateUser.organizationId).toBe(fx.organizationId);
+        expect(row.candidateUser?.organizationId).toBe(fx.organizationId);
       }
     } finally {
       await db
@@ -521,7 +524,7 @@ describe("cross-org join reads stay tenant-scoped", () => {
       const control = groups.find((g) => g.attempt.id === fx.pendingAttemptId);
       expect(control).toBeDefined();
       expect(control!.exam.id).toBe(fx.examId);
-      expect(control!.candidateUser.organizationId).toBe(fx.organizationId);
+      expect(control!.candidateUser?.organizationId).toBe(fx.organizationId);
 
       // The foreign attempt must not surface in the caller's grading queue
       // with the foreign exam title, profile fields, or user name.
@@ -531,7 +534,7 @@ describe("cross-org join reads stay tenant-scoped", () => {
       for (const group of groups) {
         expect(group.exam.organizationId).toBe(fx.organizationId);
         expect(group.candidateProfile.organizationId).toBe(fx.organizationId);
-        expect(group.candidateUser.organizationId).toBe(fx.organizationId);
+        expect(group.candidateUser?.organizationId).toBe(fx.organizationId);
       }
     } finally {
       await db

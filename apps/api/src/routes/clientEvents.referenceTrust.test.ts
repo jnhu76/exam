@@ -323,6 +323,64 @@ describe("POST /api/client-events — reference trust boundary (#544)", () => {
     await cleanupEvents([name]);
   });
 
+  it("T3b: NULLs an unbound (account-less) attempt reference — no account actor can own it", async () => {
+    // ADR-030 D2: an unbound profile has no user link, so the ownership chain
+    // has ownerUserId null. The normalizer must drop the reference (fail
+    // closed) rather than treating the sender as the owner.
+    const now = new Date();
+    const profileId = randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: profileId,
+      organizationId: orgId,
+      userId: null,
+      fields: {},
+      source: "roster",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const enrollmentId = randomUUID();
+    await ctx.db.insert(schema.examEnrollments).values({
+      id: enrollmentId,
+      organizationId: orgId,
+      examId,
+      candidateId: profileId,
+      status: "started",
+      attemptCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const unboundAttemptId = randomUUID();
+    await ctx.db.insert(schema.examAttempts).values({
+      id: unboundAttemptId,
+      organizationId: orgId,
+      examId,
+      enrollmentId,
+      candidateId: profileId,
+      attemptNo: 1,
+      status: "in_progress",
+      questionSnapshot: [],
+      answers: [],
+      startedAt: now,
+      deadlineAt: new Date(now.getTime() + 3_600_000),
+      lastActivityAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const name = `trust_t3b_${randomUUID().slice(0, 8)}`;
+    const { status, body } = await postEvents(attackerToken, [
+      trustEvent({ name }, { attemptId: unboundAttemptId }),
+    ]);
+    expect(status).toBe(200);
+    expect(body.accepted).toBe(1);
+
+    const rows = await storedEventsByName(name);
+    expect(rows[0]!.userId).toBe(attackerUserId);
+    expect(rows[0]!.attemptId).toBeNull();
+    expect(rows[0]!.examId).toBeNull();
+    await cleanupEvents([name]);
+  });
+
   it("T4: handles a cross-org victim attempt with the SAME public response and NULL reference", async () => {
     const name = `trust_t4_${randomUUID().slice(0, 8)}`;
     const { status, body } = await postEvents(attackerToken, [

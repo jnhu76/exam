@@ -142,13 +142,21 @@ export async function resolveExamEligibilityScope(
   logger: FastifyBaseLogger | undefined,
   ctx: ResolverContext,
   examId: string,
+  options?: { candidateProfileId?: string },
 ): Promise<ExamEligibilityResolution> {
   try {
-    const row = await createExamRepo(db).findCandidateEligibilityChain(
-      repoCtx(ctx),
-      examId,
-      ctx.actorId,
-    );
+    const repo = createExamRepo(db);
+    const row = options?.candidateProfileId
+      ? await repo.findCandidateEligibilityChainByProfileId(
+          repoCtx(ctx),
+          examId,
+          options.candidateProfileId,
+        )
+      : await repo.findCandidateEligibilityChain(
+          repoCtx(ctx),
+          examId,
+          ctx.actorId,
+        );
     if (!row) {
       return { denied: true, reason: "resource_not_found" };
     }

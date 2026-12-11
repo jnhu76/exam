@@ -1,0 +1,74 @@
+name: Setup workspace
+description: >-
+  Install the pinned pnpm/Node toolchain, restore the shared Turbo cache,
+  install workspace dependencies, and optionally build the workspace.
+
+inputs:
+  build:
+    description: Run `pnpm build` after installing dependencies.
+    required: false
+    default: "false"
+  cache:
+    description: Restore the shared `.turbo` cache.
+    required: false
+    default: "true"
+  resolve-playwright-image:
+    description: >-
+      Resolve the canonical Playwright image between Node setup and
+      dependency install (the Build job's exported output).
+    required: false
+    default: "false"
+
+outputs:
+  playwright_image:
+    description: >-
+      Canonical Playwright image reference; empty unless
+      resolve-playwright-image is enabled.
+    value: ${{ steps.playwright-runtime.outputs.image }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install pnpm
+      uses: pnpm/action-setup@v6
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v6
+      with:
+        node-version-file: ".nvmrc"
+        cache: "pnpm"
+        cache-dependency-path: pnpm-lock.yaml
+
+    # verify-build exports the image before dependency install. The value is
+    # read from apps/e2e/package.json, so the step's original position is
+    # preserved exactly.
+    - name: Resolve shared Playwright image
+      if: ${{ inputs.resolve-playwright-image == 'true' }}
+      id: playwright-runtime
+      # apps/e2e/package.json is the sole version authority.
+      run: node scripts/ci/playwright-runtime.mjs github-output
+      shell: bash
+
+    # Authoritative .turbo cache policy (the only copy in the repo).
+    # Same-run, same-sha primary key as the Build job's save; a miss (or a
+    # prefix fallback to an older sha) only changes speed — Turbo replays
+    # cached task outputs solely when the current inputs hash to the same
+    # task, so every caller always tests what it checked out.
+    - name: Restore Turbo cache
+      if: ${{ inputs.cache == 'true' }}
+      uses: actions/cache@v5
+      with:
+        path: .turbo
+        key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-${{ github.sha }}
+        restore-keys: |
+          turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json') }}-
+          turbo-${{ runner.os }}-
+
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
+      shell: bash
+
+    - name: Build workspace outputs
+      if: ${{ inputs.build == 'true' }}
+      run: pnpm build
+      shell: bash

@@ -247,6 +247,7 @@ const zhCN = {
       examCancelNotAllowed: "考试当前状态不能取消",
       examPublishResultsNotAllowed: "考试当前状态不能公布成绩",
       examCanceledResultsUnavailable: "已取消的考试不提供成绩",
+      examResultsNotPublished: "成绩尚未发布，暂不能导出交付",
       attemptSubmitTooEarly: "考试开始时间过短，暂时无法交卷",
       attemptLateEntryClosed: "已超过最晚进入考试时间",
       attemptStartSubmitInfeasible:
@@ -267,6 +268,9 @@ const zhCN = {
       passwordResetInvalid: "重置链接无效或已过期",
       authzUnavailable: "授权服务暂不可用，请稍后重试",
       rateLimitUnavailable: "限流服务暂不可用，请稍后重试",
+      // ADR-030 D8 (#645): answer-lease semantics.
+      leaseRevoked: "本次作答已在另一设备继续",
+      leaseConflict: "换机操作与当前作答状态冲突",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -715,6 +719,7 @@ const zhCN = {
       futureVersion: "答案版本超前，请刷新页面后重试",
       conflictingPayload: "答案数据冲突，请刷新页面后重试",
       invalidAnswer: "答案格式不符合此题要求，请检查作答内容",
+      leaseRevoked: "本次作答已在另一设备继续",
       // 200 业务拒绝响应头 x-request-id 是考生/客服可回查的请求关联键
       // （#924；客户端声明，未经服务端核验——同 serverErrorRequestId 的信任
       // 定位）。仅在实际收到该头时渲染，缺失不显示占位。
@@ -733,6 +738,14 @@ const zhCN = {
       voidedDescription: "本次考试已被作废，无法继续作答。",
       backToList: "返回考试列表",
       viewResult: "查看结果",
+    },
+    // ADR-030 D8 (#645): the old device's answer lease was superseded by an
+    // authorized takeover. The page stops saving/retrying and states the fact
+    // without implying the attempt ended.
+    leaseRevoked: {
+      title: "本次作答已在另一设备继续",
+      description:
+        "当前设备已停止保存与重试。如非本人操作，请联系考务人员重新核验设备。",
     },
     saveRetry: {
       bannerTitle: "部分答案尚未保存成功",
@@ -807,6 +820,12 @@ const zhCN = {
     loading: "正在加载成绩...",
     error: {
       loadFailed: "加载成绩失败",
+    },
+    // ADR-030 D6 / Q8-a: roster (credential-session) candidates have no
+    // self-service result; staff deliver the published results.
+    submitted: {
+      title: "已交卷",
+      body: "答卷已提交。成绩将由考务人员在发布后统一交付。",
     },
     summary: {
       // Threshold-only form: the candidate result DTO carries no full-marks
@@ -1261,6 +1280,8 @@ const zhCN = {
         "attempt.extendTime": "延时",
         "attempt.timeGrant": "授予考试时间",
         "attempt.exported": "导出答卷",
+        "attempt.lease.takeover": "授权换机",
+        "attempt.lease.revoke": "撤销作答授权",
         "grading.score_entered": "评分录入",
         "grading.finalized": "评分完成",
         "candidate.create": "创建考生",
@@ -1336,6 +1357,21 @@ const zhCN = {
         "email.outbox_created": "创建发件记录",
         "email.send_failed": "发送邮件失败",
         "email.send_retried": "重试发送邮件",
+        // Roster admission & candidate binding (ADR-030 D3/D4, #645). The
+        // session reissue flow ships with W3 (lifecycle: reserved there);
+        // its copy is required by the same declare-an-action → copy-is-
+        // required rule as the email outbox block above.
+        "admission.roster.register": "登记名册",
+        "admission.roster.update": "更正名册",
+        "admission.roster.revoke": "撤销名册",
+        "admission.credential.issue": "发放准考凭证",
+        "admission.credential.revoke": "撤销准考凭证",
+        "admission.session.revoke": "撤销准入会话",
+        "admission.session.reissue": "重建准入会话",
+        "candidate.binding.bind": "绑定考生账号",
+        "candidate.binding.claim": "认领考生档案",
+        "candidate.binding.unbind": "解绑考生账号",
+        "candidate.binding.rebind": "更正考生绑定",
       },
       filterTargets: {
         all: "全部目标",

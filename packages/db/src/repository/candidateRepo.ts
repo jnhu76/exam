@@ -11,7 +11,7 @@ import {
 } from "./baseRepo.js";
 import type { TenantContext } from "../types.js";
 import type { RequestContext } from "@exam/domain";
-import { and, count, eq, exists, inArray, sql } from "drizzle-orm";
+import { and, count, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
 /** Filter options for listing candidates with DB-level filtering. */
 export interface CandidateListFilters {
@@ -58,9 +58,96 @@ export function createCandidateRepo(db: Database) {
     return rows as (typeof candidateProfiles.$inferSelect)[];
   }
 
+  /**
+   * Binding CAS primitives (ADR-030 D2, #645). The state rules live in
+   * @exam/domain `planCandidateBindingTransition`; these methods only carry
+   * the DB-side single-writer enforcement. A lost CAS race returns null —
+   * the caller re-reads and maps the concrete state to its error.
+   *
+   * The `(organization_id, user_id)` unique index owns D2's rejection rule:
+   * binding a profile to an account that already has a profile in this org
+   * fails with 23505, which the caller maps to CANDIDATE_IDENTITY_CONFLICT
+   * (no auto-unbind, no merge).
+   */
+  async function bindUser(
+    ctx: TenantContext | RequestContext,
+    profileId: string,
+    userId: string,
+    at: Date,
+  ) {
+    const orgId = resolveOptionalOrganizationId(ctx);
+    const updated = await db
+      .update(candidateProfiles)
+      .set({ userId, updatedAt: at })
+      .where(
+        and(
+          eq(candidateProfiles.organizationId, orgId),
+          eq(candidateProfiles.id, profileId),
+          isNull(candidateProfiles.userId),
+        ),
+      )
+      .returning();
+    return updated[0] ?? null;
+  }
+
+  /**
+   * Unbind CAS on the KNOWN previous account: the WHERE carries the exact
+   * before-pointer, so a concurrent binding change between read and write
+   * loses here (null) instead of silently unbinding the wrong account.
+   */
+  async function unbindUser(
+    ctx: TenantContext | RequestContext,
+    profileId: string,
+    previousUserId: string,
+    at: Date,
+  ) {
+    const orgId = resolveOptionalOrganizationId(ctx);
+    const updated = await db
+      .update(candidateProfiles)
+      .set({ userId: null, updatedAt: at })
+      .where(
+        and(
+          eq(candidateProfiles.organizationId, orgId),
+          eq(candidateProfiles.id, profileId),
+          eq(candidateProfiles.userId, previousUserId),
+        ),
+      )
+      .returning();
+    return updated[0] ?? null;
+  }
+
+  /**
+   * Rebind CAS (privileged correction BOUND(A) → BOUND(B)) on the KNOWN
+   * previous account — same single-writer discipline as unbind.
+   */
+  async function rebindUser(
+    ctx: TenantContext | RequestContext,
+    profileId: string,
+    previousUserId: string,
+    nextUserId: string,
+    at: Date,
+  ) {
+    const orgId = resolveOptionalOrganizationId(ctx);
+    const updated = await db
+      .update(candidateProfiles)
+      .set({ userId: nextUserId, updatedAt: at })
+      .where(
+        and(
+          eq(candidateProfiles.organizationId, orgId),
+          eq(candidateProfiles.id, profileId),
+          eq(candidateProfiles.userId, previousUserId),
+        ),
+      )
+      .returning();
+    return updated[0] ?? null;
+  }
+
   return {
     ...repo,
     findByIds,
+    bindUser,
+    unbindUser,
+    rebindUser,
     /**
      * Finds a candidate profile by the associated user ID, scoped to the tenant.
      */
@@ -123,13 +210,19 @@ export function createCandidateRepo(db: Database) {
       );
     },
     /**
-     * Candidates under the given filters with pagination. Filtering (user
-     * name/username search, course-scope enrollment EXISTS) happens in SQL
-     * BEFORE limit/offset and BEFORE the total count — never post-pagination;
-     * `items` and `total` share one WHERE. EXISTS predicates cannot multiply
-     * rows, so multi-enrollment candidates stay single entries. An EMPTY
-     * course-id set yields `{ items: [], total: 0 }` by contract.
-     * Ordering matches the generic listPaginated (createdAt, id).
+     * Candidates under the given filters with pagination. Filtering (source
+     * provenance, user name/username search, course-scope enrollment EXISTS)
+     * happens in SQL BEFORE limit/offset and BEFORE the total count — never
+     * post-pagination; `items` and `total` share one WHERE. EXISTS predicates
+     * cannot multiply rows, so multi-enrollment candidates stay single
+     * entries. An EMPTY course-id set yields `{ items: [], total: 0 }` by
+     * contract. Ordering matches the generic listPaginated (createdAt, id).
+     *
+     * The DEFAULT institution candidate list is account-source only (ADR-030
+     * D1): roster-source profiles belong to a specific exam's roster view,
+     * not the institution's account directory. This also keeps the default
+     * search (which EXISTS-filters on users.name/username) coherent: an
+     * unbound profile has no searchable account fields and is not listed.
      */
     async listFiltered(
       ctx: TenantContext | RequestContext,
@@ -143,7 +236,10 @@ export function createCandidateRepo(db: Database) {
         return { items: [], total: 0 };
       }
       const orgId = resolveOptionalOrganizationId(ctx);
-      const conditions = [eq(candidateProfiles.organizationId, orgId)];
+      const conditions = [
+        eq(candidateProfiles.organizationId, orgId),
+        eq(candidateProfiles.source, "account"),
+      ];
       if (filters.search && filters.search.trim()) {
         const term = filters.search.trim();
         conditions.push(

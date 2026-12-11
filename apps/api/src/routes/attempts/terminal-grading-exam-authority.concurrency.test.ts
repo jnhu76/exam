@@ -221,6 +221,8 @@ describe("terminal grading vs extendExam — Exam authority race (#1038)", () =>
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 10,
         batchInterval: 3,
         restrictIp: false,
@@ -360,6 +362,7 @@ describe("terminal grading vs extendExam — Exam authority race (#1038)", () =>
       updatedAt: now,
     });
     adminCtx = {
+      kind: "user" as const,
       actorId: adminId,
       organizationId: ctx.org.id,
       role: "Admin",

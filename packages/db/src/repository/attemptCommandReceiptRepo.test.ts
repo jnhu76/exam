@@ -27,6 +27,7 @@ import {
 
 function context(organizationId: string, actorId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId,
     organizationId,
     role: "Admin",
@@ -127,6 +128,8 @@ async function createFixture(db: Database, suffix: string): Promise<Fixture> {
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

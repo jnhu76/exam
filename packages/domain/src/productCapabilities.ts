@@ -1,10 +1,17 @@
 /**
- * #678 / ADR-022 Phase 1: the CLOSED catalog of capabilities supported by
- * today's Standard deployment. This is product availability, not actor RBAC.
+ * #678 / ADR-022: the CLOSED catalog of product capability ids the resolver
+ * admits. This is product availability, not actor RBAC.
  *
  * A capability in this list is not a new QuestionType, an ExamPolicyProfile,
  * or permission to act on a resource. Unknown/future capability names do not
  * become supported merely because they appear in a proposal.
+ *
+ * Catalog membership alone does NOT put a capability into a preset's
+ * defaults: both shipped presets pin their enabled sets explicitly
+ * (STANDARD_ENABLED / MINIMAL_ENABLED), so a catalog extension can never
+ * silently widen a default deployment (ADR-030 D7, 2026-11-26). The #645
+ * trial pair (`admission.roster` / `attempt.single_device`) reaches a
+ * deployment only through the bootstrap append channel below.
  */
 export const SUPPORTED_PRODUCT_CAPABILITIES = Object.freeze([
   "question.single_choice",
@@ -18,6 +25,8 @@ export const SUPPORTED_PRODUCT_CAPABILITIES = Object.freeze([
   "grading.manual",
   "admission.account",
   "admission.queue",
+  "admission.roster",
+  "attempt.single_device",
   "result.publication",
   "operator.monitoring",
 ] as const);
@@ -70,11 +79,37 @@ export interface ResolvedProductConfiguration {
   allows(capability: ProductCapabilityId): boolean;
 }
 
+/**
+ * The Standard preset's default enabled set is an EXPLICIT list, not a
+ * reference to the whole catalog (ADR-030 D7 deployment-preset ruling,
+ * 2026-11-26: `admission.roster` and `attempt.single_device` are registered
+ * in the catalog but must never enter a default preset — a deployment opts
+ * in through the bootstrap append channel only). A catalog entry therefore
+ * stops being auto-enabled by Standard the moment it is added; the pinned
+ * set is characterized independently by
+ * `productCapabilitiesDefaults.test.ts`.
+ */
+const STANDARD_ENABLED = Object.freeze([
+  "question.single_choice",
+  "question.multiple_choice",
+  "question.true_false",
+  "question.fill_blank",
+  "question.text_response",
+  "content.prompt.rich",
+  "content.option.rich",
+  "answer.text.rich",
+  "grading.manual",
+  "admission.account",
+  "admission.queue",
+  "result.publication",
+  "operator.monitoring",
+] as const satisfies readonly ProductCapabilityId[]);
+
 export const STANDARD_PRODUCT_CONFIGURATION = Object.freeze({
   preset: "standard",
   revision: 1,
   presentation: "standard",
-  enabled: SUPPORTED_PRODUCT_CAPABILITIES,
+  enabled: STANDARD_ENABLED,
 } as const satisfies DeploymentProductConfiguration);
 
 /**
@@ -105,7 +140,100 @@ export const MINIMAL_PRODUCT_CONFIGURATION = Object.freeze({
   enabled: MINIMAL_ENABLED,
 } as const satisfies DeploymentProductConfiguration);
 
+/**
+ * #645 / ADR-030 D7 deployment-preset ruling (2026-11-26, option (b)): the
+ * deployment's ONLY explicit configuration channel beside the preset
+ * vocabulary — a STATIC, bootstrap-time append list. A deployment keeps the
+ * `standard`/`minimal` default experience and may explicitly append this
+ * first-round pair to trial roster admission; the pair is the single unit of
+ * enablement because 名册 is the admission mechanism and 单设备 is its
+ * answering constraint (ADR-030: a roster exam requires both together).
+ *
+ * EXSEM-19 discipline: catalog registration makes the ids AVAILABLE for this
+ * channel; it does not by itself claim the roster admission feature surfaces
+ * are supported — those ship with the #645 entity/command slices. Until
+ * then, appending the pair only widens the deployment ceiling vocabulary and
+ * has no write path that admits a new roster commitment.
+ */
+export const BOOTSTRAP_CAPABILITY_APPENDIX = Object.freeze([
+  "admission.roster",
+  "attempt.single_device",
+] as const satisfies readonly ProductCapabilityId[]);
+
+/**
+ * Validates the raw bootstrap append input (unknown at this boundary, like
+ * the resolver itself) against the catalog and the first-round appendix
+ * vocabulary, and returns the validated appendix in catalog order. The
+ * caller merges the result into its preset configuration and feeds the final
+ * combination through `resolveDeploymentProductConfiguration` — the one
+ * resolver judges the merged set, so no second semantic source exists.
+ *
+ * Fail-closed, each error naming the offending entry so an operator sees
+ * WHICH item and WHAT is wrong at startup:
+ * - non-array input / non-string entries are structural failures;
+ * - entries outside the catalog never resolve (unknown or future);
+ * - catalog entries outside `BOOTSTRAP_CAPABILITY_APPENDIX` are not open
+ *   for bootstrap append in the first round;
+ * - duplicates never resolve;
+ * - the pair must be declared TOGETHER — a single item is rejected with
+ *   the missing counterpart named.
+ *
+ * An empty input means "no append" and resolves to an empty appendix: the
+ * preset defaults alone (pinned independently by
+ * `productCapabilitiesDefaults.test.ts`).
+ */
+export function resolveBootstrapCapabilityAppendix(
+  input: unknown,
+): readonly ProductCapabilityId[] {
+  if (!Array.isArray(input)) {
+    throw new Error("Product capability append list must be an array");
+  }
+  const seen = new Set<string>();
+  for (const value of input) {
+    if (typeof value !== "string") {
+      throw new Error(
+        `Product capability append entries must be strings (got ${JSON.stringify(
+          value,
+        )})`,
+      );
+    }
+    if (!supported.has(value)) {
+      throw new Error(
+        `Unknown or future product capability in the append list: "${value}"`,
+      );
+    }
+    if (!bootstrapAppendable.has(value)) {
+      throw new Error(
+        `Product capability "${value}" is in the catalog but not open for bootstrap append ` +
+          `(first-round pair: ${BOOTSTRAP_CAPABILITY_APPENDIX.join(", ")})`,
+      );
+    }
+    if (seen.has(value)) {
+      throw new Error(
+        `Duplicate product capability in the append list: "${value}"`,
+      );
+    }
+    seen.add(value);
+  }
+  const missing = BOOTSTRAP_CAPABILITY_APPENDIX.filter(
+    (capability) => !seen.has(capability),
+  );
+  if (seen.size > 0 && missing.length > 0) {
+    throw new Error(
+      `The bootstrap append list must declare ${BOOTSTRAP_CAPABILITY_APPENDIX.join(
+        " and ",
+      )} together (missing: ${missing.join(", ")})`,
+    );
+  }
+  // Catalog-order projection of the validated appendix, independent of
+  // caller ordering — mirrors the resolver's own projection discipline.
+  return Object.freeze(
+    SUPPORTED_PRODUCT_CAPABILITIES.filter((capability) => seen.has(capability)),
+  );
+}
+
 const supported = new Set<string>(SUPPORTED_PRODUCT_CAPABILITIES);
+const bootstrapAppendable = new Set<string>(BOOTSTRAP_CAPABILITY_APPENDIX);
 const configFields = new Set(["preset", "revision", "presentation", "enabled"]);
 
 /**
@@ -122,15 +250,16 @@ const PRESENTATION_BY_PRESET: Record<ProductPreset, ProductPresentation> = {
 
 /**
  * Pure, deterministic, fail-closed resolver (ADR-022 Phase 2/3). Accepts the
- * full Standard catalog, any guarded subset of it, or the Minimal preset
- * configuration. `enabled` lists the capabilities this deployment may make
- * NEW commitments with; every omitted catalog capability is disabled at the
- * authoritative write boundaries. Fail-closed invariants are unchanged:
- * unknown/future names, duplicates, structural violations, unshipped
- * presets and preset/presentation mismatches never resolve. In-catalog
- * dependency: subjective questions cannot be enabled without their manual
- * completion path. No DB state, environment variables, permissions or UI
- * flags enter here.
+ * full catalog, any guarded subset of it, or either preset configuration —
+ * including a preset merged with the bootstrap appendix (#645), which the
+ * composition root assembles before this boundary. `enabled` lists the
+ * capabilities this deployment may make NEW commitments with; every omitted
+ * catalog capability is disabled at the authoritative write boundaries.
+ * Fail-closed invariants are unchanged: unknown/future names, duplicates,
+ * structural violations, unshipped presets and preset/presentation
+ * mismatches never resolve. In-catalog dependency: subjective questions
+ * cannot be enabled without their manual completion path. No DB state,
+ * environment variables, permissions or UI flags enter here.
  */
 export function resolveDeploymentProductConfiguration(
   input: unknown,

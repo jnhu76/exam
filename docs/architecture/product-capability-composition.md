@@ -135,8 +135,10 @@ Presentation 控制导航、按钮、工作台和渐进披露。它：
 产品 capability 使用独立命名空间 `ProductCapabilityId`；不得复用
 `Permission.*` 或 Web `capabilities.ts` 的操作者授权含义。
 
-首期目录只包含**已经采纳且实现**的产品能力。未来提案不得因为出现在目录设计
-文档中就自动变成可启用能力。
+目录只包含**已经采纳**的产品能力；登记不等于「已支持」的产品声明
+（EXSEM-19）。未来提案不得因为出现在目录设计文档中就自动变成可启用能力，
+目录新条目也不得自动进入任何 preset 的默认集合（两个 preset 的 enabled 均为
+显式钉住清单；ADR-030 D7）。
 
 近期可表达的能力族包括：
 
@@ -154,6 +156,8 @@ answer.text.rich
 grading.manual
 admission.account
 admission.queue
+admission.roster
+attempt.single_device
 result.publication
 operator.monitoring
 ```
@@ -169,7 +173,12 @@ operator.monitoring
 - Rich prompt、Rich option、Rich answer 是不同槽位，不得用一个模糊 `rich=true`
   推导全部行为；
 - `grading.manual` 是产品 surface，但是否某场考试实际需要人工评分由冻结题目派生；
-- roster / provisional / federated launch、structured rubric、multi-grader、camera/AI
+- `admission.roster` + `attempt.single_device` 是 #645 的试点登记对（ADR-030
+  ACCEPTED / D7 裁决，2026-11-26）：名册入场与其单端作答约束必须同时启用，且
+  **只能**经启动期静态追加清单（`PRODUCT_CAPABILITIES_APPEND`）进入某个部署，
+  不进入任何 preset 默认值；登记先于其运行时功能面（名册/凭证/准入会话）交付，
+  登记本身不构成「名册能力已支持」的声明（EXSEM-19）；
+- provisional / federated launch、structured rubric、multi-grader、camera/AI
   proctoring、durable offline client 仍是 FUTURE/DEFERRED，不能作为当前 enabled 值。
 
 ## 6. Canonical composition root

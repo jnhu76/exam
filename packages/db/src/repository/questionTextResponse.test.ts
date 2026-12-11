@@ -24,6 +24,7 @@ describe("repo round-trip: text_response + submitted_answers", () => {
   const orgId = randomUUID();
   const courseId = randomUUID();
   const ctx: RequestContext = {
+    kind: "user" as const,
     actorId: randomUUID(),
     organizationId: orgId,
     role: "Admin",
@@ -142,6 +143,8 @@ describe("repo round-trip: text_response + submitted_answers", () => {
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 1,
         batchInterval: 1,
         restrictIp: false,
@@ -246,6 +249,8 @@ describe("repo round-trip: text_response + submitted_answers", () => {
         detectTabSwitch: false,
         disableCopyPaste: false,
         requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
         batchSize: 1,
         batchInterval: 1,
         restrictIp: false,

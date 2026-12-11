@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Permission, Scope, Role } from "./catalog.js";
+import { AuditAction } from "./auditActions.js";
 import { Role as DomainRole } from "@exam/domain";
 
 describe("catalog — closed-union integrity", () => {
@@ -33,6 +34,54 @@ describe("catalog — closed-union integrity", () => {
       expect(perms.has(s as never)).toBe(false);
     for (const r of Object.values(Role))
       expect(perms.has(r as never)).toBe(false);
+  });
+
+  it("the #645 roster-admission & binding vocabulary stays declared (ADR-030 D3/D4)", () => {
+    // Drift guard for the ADR-030 command vocabulary: the binding/admission
+    // permissions and their audit actions are closed-set members by design
+    // (first-round Admin-only; EXSEM-19 — vocabulary registration is not a
+    // supported-capability claim). An accidental removal or rename of any of
+    // these values fails here instead of silently unwiring a route gate or
+    // audit emitter downstream.
+    expect(Permission.ExamRosterManage).toBe("exam.roster.manage");
+    expect(Permission.ExamAdmissionCredentialIssue).toBe(
+      "exam.admission.credential.issue",
+    );
+    expect(Permission.ExamAdmissionCredentialRevoke).toBe(
+      "exam.admission.credential.revoke",
+    );
+    expect(Permission.ExamAdmissionSessionRevoke).toBe(
+      "exam.admission.session.revoke",
+    );
+    expect(Permission.CandidateBindingBind).toBe("candidate.binding.bind");
+    expect(Permission.CandidateBindingUnbind).toBe("candidate.binding.unbind");
+    expect(Permission.CandidateBindingRebind).toBe("candidate.binding.rebind");
+
+    expect(AuditAction.AdmissionRosterRegister).toBe(
+      "admission.roster.register",
+    );
+    expect(AuditAction.AdmissionRosterUpdate).toBe("admission.roster.update");
+    expect(AuditAction.AdmissionRosterRevoke).toBe("admission.roster.revoke");
+    expect(AuditAction.AdmissionCredentialIssue).toBe(
+      "admission.credential.issue",
+    );
+    expect(AuditAction.AdmissionCredentialRevoke).toBe(
+      "admission.credential.revoke",
+    );
+    expect(AuditAction.AdmissionSessionRevoke).toBe("admission.session.revoke");
+    // Reserved until the W3 recovery-request/claim flow ships its emitter.
+    expect(AuditAction.AdmissionSessionReissue).toBe(
+      "admission.session.reissue",
+    );
+    expect(AuditAction.CandidateBindingBind).toBe("candidate.binding.bind");
+    expect(AuditAction.CandidateBindingClaim).toBe("candidate.binding.claim");
+    expect(AuditAction.CandidateBindingUnbind).toBe("candidate.binding.unbind");
+    expect(AuditAction.CandidateBindingRebind).toBe("candidate.binding.rebind");
+
+    // The audit actions that share a value with a Permission follow the
+    // established convention (exam.publish & friends): the action records
+    // the command the permission gates. They must stay in their own closed
+    // set — a duplicate value inside ONE set would already fail above.
   });
 
   it("the @exam/domain Role mirror agrees with this catalog (derived guard)", () => {

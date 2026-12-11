@@ -1224,7 +1224,7 @@ describe("SaveAnswerResponseSchema (discriminated union)", () => {
 });
 
 describe("SaveAnswerRejectReasonEnum", () => {
-  it("has exactly 7 values (INVALID_ANSWER added by #301)", () => {
+  it("has exactly 8 values (LEASE_REVOKED added by ADR-030 D8)", () => {
     const values = SaveAnswerRejectReasonEnum.options;
     expect(values).toEqual([
       "STALE_VERSION",
@@ -1234,6 +1234,7 @@ describe("SaveAnswerRejectReasonEnum", () => {
       "DEADLINE_EXCEEDED",
       "CONFLICTING_PAYLOAD",
       "INVALID_ANSWER",
+      "LEASE_REVOKED",
     ]);
   });
 });

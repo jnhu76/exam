@@ -283,6 +283,8 @@ async function setupFixture(
           detectTabSwitch: false,
           disableCopyPaste: false,
           requireQueue: false,
+          requireRosterAdmission: false,
+          requireSingleActiveDevice: false,
           batchSize: 10,
           batchInterval: 3,
           restrictIp: false,
@@ -335,6 +337,7 @@ async function setupFixture(
   }
 
   const adminCtx: RequestContext = {
+    kind: "user" as const,
     actorId: adminId,
     organizationId: org.id,
     role: "Admin",
@@ -343,6 +346,7 @@ async function setupFixture(
     targetOrganizationId: org.id,
   };
   const candidateCtx: RequestContext = {
+    kind: "user" as const,
     actorId: candidateUserId,
     organizationId: org.id,
     role: "Candidate",

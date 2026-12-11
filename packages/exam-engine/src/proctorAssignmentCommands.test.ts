@@ -14,6 +14,7 @@ import {
 
 function ctx(organizationId = "org-1", actorId = "actor-1"): RequestContext {
   return {
+    kind: "user" as const,
     actorId,
     organizationId,
     role: "Admin",

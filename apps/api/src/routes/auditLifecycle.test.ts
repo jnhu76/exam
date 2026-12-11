@@ -100,6 +100,7 @@ const probeRoutes: FastifyPluginAsync = async (fastify) => {
       fastify,
       request,
       {
+        kind: "user" as const,
         actorId: "audit-probe-actor",
         organizationId,
         role: "Admin",

@@ -11,6 +11,7 @@ import type { Database } from "../types.js";
 
 function createContext(orgId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId: randomUUID(),
     organizationId: orgId,
     role: "Admin",
@@ -72,6 +73,8 @@ async function seedBaseData(
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,

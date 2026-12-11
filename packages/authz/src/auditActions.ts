@@ -41,6 +41,12 @@ export const AuditAction = {
 
   // ── Attempt admin / proctor operations ──
   AttemptForceSubmit: "attempt.forceSubmit",
+  // Authorized device takeover (ADR-030 D8, #645): applied handoff and
+  // security revoke are separate audit facts. Payload carries the operator
+  // basis, candidate, old/new generation, and handoff id — never a token or
+  // digest.
+  AttemptLeaseTakeover: "attempt.lease.takeover",
+  AttemptLeaseRevoke: "attempt.lease.revoke",
   AttemptExtendTime: "attempt.extendTime",
   AttemptTimeGrant: "attempt.timeGrant",
   AttemptMisconductFlagged: "attempt.misconductFlagged",
@@ -165,6 +171,36 @@ export const AuditAction = {
   // ── Grader-to-Exam assignments (ADR-010 §4.13 carriers) ──
   ExamGraderAssigned: "exam.grader_assigned",
   ExamGraderRevoked: "exam.grader_revoked",
+
+  // ── Roster admission & candidate binding (ADR-030 D3/D4, #645) ──
+  // Roster-entry lifecycle: register/update/revoke is the write-once
+  // snapshot ledger (Q10-a) — each command audits with operator + exam
+  // anchors; update carries the before/after registration-key pointers.
+  AdmissionRosterRegister: "admission.roster.register",
+  AdmissionRosterUpdate: "admission.roster.update",
+  AdmissionRosterRevoke: "admission.roster.revoke",
+  // Credential lifecycle: issue audits NEVER carry the token or its digest
+  // (the plaintext exists only in its one-time delivery); revoke blocks new
+  // redemption only (C2 dichotomy).
+  AdmissionCredentialIssue: "admission.credential.issue",
+  AdmissionCredentialRevoke: "admission.credential.revoke",
+  // Admission-session lifecycle: revoke is the explicit C2 "revoke current
+  // answering authorization" command (not a submission). REISSUE is the W3
+  // recovery-request/claim surface: registered vocabulary + audit seam ONLY
+  // in this slice — no emitter exists yet, so the policy layer keeps it
+  // reserved (EXSEM-19: no supported-capability claim before the flow
+  // ships).
+  AdmissionSessionRevoke: "admission.session.revoke",
+  AdmissionSessionReissue: "admission.session.reissue",
+  // Candidate binding event ledger (ADR-030 D2/D5): every event records
+  // operator, basis (依据) and before/after user pointers; claim is a bind
+  // event after ownership verification (audited under its own action);
+  // unbind is the Q5.1 approved capability; rebind is the privileged
+  // correction (BOUND(A) → BOUND(B)) with a separate reviewer.
+  CandidateBindingBind: "candidate.binding.bind",
+  CandidateBindingClaim: "candidate.binding.claim",
+  CandidateBindingUnbind: "candidate.binding.unbind",
+  CandidateBindingRebind: "candidate.binding.rebind",
 } as const;
 
 export type AuditActionKey = (typeof AuditAction)[keyof typeof AuditAction];

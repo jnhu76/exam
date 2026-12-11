@@ -10,3 +10,4 @@ export * from "./auditActions.js";
 export * from "./permissionMetadata.js";
 export * from "./resolver.js";
 export * from "./systemActor.js";
+export * from "./candidateActorId.js";

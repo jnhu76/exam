@@ -101,6 +101,9 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   Permission.AttemptMisconductMark,
   Permission.AttemptTimeGrant,
   Permission.AttemptForceSubmit,
+  // Authorized device takeover (ADR-030 D8, #645) — Admin-only, scoped to
+  // the target attempt's organization+exam by the route resolver.
+  Permission.AttemptDeviceTakeover,
   Permission.AttemptExport,
   // Grading — compat superset (preserve current Admin grading access)
   Permission.GradingQueueView,
@@ -144,6 +147,23 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   // scope carrier itself grants zero capabilities.
   Permission.ExamGraderAssignmentView,
   Permission.ExamGraderAssignmentManage,
+  // Roster admission + candidate binding (ADR-030 D2/D3, #645) —
+  // first-round grants are Admin-ONLY: roster register/update/revoke,
+  // credential issue/revoke, session revoke, and the binding commands
+  // (bind/claim share CandidateBindingBind; unbind = Q5.1 ruling; rebind =
+  // privileged correction). Teacher's ExamEnrollmentManage still covers
+  // account-profile enrollment only; Proctor/Grader/Candidate get nothing
+  // here. Session REISSUE (recovery-request/claim, W3) is NOT granted yet —
+  // no route consumes it (EXSEM-19: vocabulary without a consumer grants
+  // nothing).
+  Permission.ExamRosterManage,
+  Permission.ExamAdmissionCredentialIssue,
+  Permission.ExamAdmissionCredentialRevoke,
+  Permission.ExamAdmissionSessionRevoke,
+  Permission.ExamAdmissionSessionReissue,
+  Permission.CandidateBindingBind,
+  Permission.CandidateBindingUnbind,
+  Permission.CandidateBindingRebind,
 ];
 
 // ───────────────────────── Teacher (course/exam manager) ─────────────────────────
@@ -274,6 +294,7 @@ export const ROLE_PRESETS: Record<RoleKey, RolePreset> = {
     sensitivePermissions: [
       Permission.UserRoleAssign,
       Permission.AttemptForceSubmit,
+      Permission.AttemptDeviceTakeover,
       Permission.AttemptTimeGrant,
       Permission.AttemptMisconductMark,
       Permission.IncidentResolve,

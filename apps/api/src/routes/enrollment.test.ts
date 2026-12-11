@@ -384,7 +384,13 @@ describe("exam_assigned notifications on enrollment (#299)", () => {
       .select()
       .from(candidateProfiles)
       .where(eq(candidateProfiles.id, candidateProfileId));
-    return profile!.userId;
+    // This suite only creates account-backed candidates via POST /candidates.
+    if (profile?.userId == null) {
+      throw new Error(
+        `Expected account-backed candidate ${candidateProfileId}, got userId=${String(profile?.userId)}`,
+      );
+    }
+    return profile.userId;
   }
 
   it("a new enrollment with email creates exactly 1 Inbox + 1 Email outbox row", async () => {
@@ -471,6 +477,7 @@ describe("exam_assigned notifications on enrollment (#299)", () => {
     // this cross-org), then offer the foreign profile id to the route.
     const foreignOrg = await createOrganizationRepo(ctx.db).create(
       {
+        kind: "user" as const,
         actorId: "system",
         organizationId: "system",
         role: "Admin",
@@ -485,6 +492,7 @@ describe("exam_assigned notifications on enrollment (#299)", () => {
     );
     const foreignUser = await createUserRepo(ctx.db).create(
       {
+        kind: "user" as const,
         actorId: "system",
         organizationId: foreignOrg.id,
         role: "Admin",

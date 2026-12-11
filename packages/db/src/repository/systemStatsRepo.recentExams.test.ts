@@ -9,6 +9,7 @@ import type { Database } from "../types.js";
 
 function createContext(organizationId: string): RequestContext {
   return {
+    kind: "user" as const,
     actorId: randomUUID(),
     organizationId,
     role: "Admin",
@@ -77,6 +78,8 @@ async function seedExam(
       detectTabSwitch: false,
       disableCopyPaste: false,
       requireQueue: false,
+      requireRosterAdmission: false,
+      requireSingleActiveDevice: false,
       batchSize: 10,
       batchInterval: 3,
       restrictIp: false,
