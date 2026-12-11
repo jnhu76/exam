@@ -120,11 +120,9 @@
 
 **请求体**: `{}`
 
-**响应** (204): 无响应体。撤销成功或无需撤销时清除 `auth-token` Cookie。
+**响应** (204): 无响应体。服务端对请求呈现的**全部**主体执行吊销：有效 `auth-token` 推进账号会话的 `auth_epoch`（幂等 CAS）；有效 `admission-session`（名册凭证会话，ADR-030 D3）写入 `revoked_at`，并在同一事务写入一条 `admission.session.revoke` 审计（操作者为该考生）。`attempt-lease` 为 clear-only：只清除 Cookie，不推进租约代际。仅当全部服务端吊销都成功后，才一次性清除 `auth-token`、`admission-session`、`attempt-lease` 三个 Cookie。登出不是交卷：作答记录与已保存答案不受影响。无 token / 无效 / 过期 Cookie 为幂等 204（无可吊销主体时仍清除 Cookie）。
 
-请求**未携带** `auth-token` 而携带 `admission-session`（名册凭证会话，ADR-030 D3）时，登出结束的是该凭证会话：服务端吊销准入会话，并在同一事务写入一条 `admission.session.revoke` 审计（操作者为该考生）。204 时同时清除 `admission-session` 与 `attempt-lease` Cookie。登出不是交卷：作答记录与已保存答案不受影响。请求携带 `auth-token` 时只处理账号（与认证的 Cookie 优先级一致）。
-
-**响应** (503): 有效会话（账号 token / 准入会话）的服务端撤销写入失败（fail-closed，#1079 WP-01）。返回标准错误体（`AUTHZ_UNAVAILABLE`），**不清除 Cookie**、不宣称登出成功；客户端应呈现失败并允许用户重试。
+**响应** (503): 任一有效会话（账号 token / 准入会话）的服务端撤销写入失败（fail-closed，#1079 WP-01）。返回标准错误体（`AUTHZ_UNAVAILABLE`），**不清除任何 Cookie**、不宣称登出成功；客户端应呈现失败并允许用户重试。
 
 ```json
 {
@@ -136,7 +134,7 @@
 }
 ```
 
-**Cookie**: 204 时清除 `auth-token`（凭证会话登出时另清除 `admission-session`、`attempt-lease`）；503 时保留
+**Cookie**: 204 时一次性清除 `auth-token`、`admission-session`、`attempt-lease`；503 时全部保留
 
 ---
 
