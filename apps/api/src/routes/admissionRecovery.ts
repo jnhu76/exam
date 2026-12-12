@@ -300,6 +300,17 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           ) {
             return null;
           }
+          // A request without a bound candidate/session has no previous
+          // session to replace; it receives the SAME-shape rejection, never a
+          // 500.
+          if (
+            preview.candidateProfileId === null ||
+            preview.previousSessionId === null
+          ) {
+            return null;
+          }
+          const candidateProfileId = preview.candidateProfileId;
+          const previousSessionId = preview.previousSessionId;
           const anchorCtx = {
             organizationId: preview.organizationId,
             auditActorId: "anonymous:admission-recovery-claim",
@@ -313,7 +324,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           const sessionRepo = createAdmissionSessionRepo(tx);
           const previous = await sessionRepo.findById(
             anchorCtx,
-            preview.previousSessionId,
+            previousSessionId,
           );
           if (!previous) return null;
 
@@ -321,7 +332,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             await createAttemptRepo(tx).findByExamAndCandidate(
               anchorCtx,
               preview.examId,
-              preview.candidateProfileId,
+              candidateProfileId,
             )
           ).find(
             (attempt) =>
@@ -333,7 +344,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           const newSession = await sessionRepo.create(anchorCtx, {
             examId: preview.examId,
             rosterEntryId: preview.rosterEntryId,
-            candidateProfileId: preview.candidateProfileId,
+            candidateProfileId,
             tokenDigest: hashToken(newSessionToken),
             issuedAt: now,
             expiresAt: admissionSessionExpiry(exam, now),
@@ -362,7 +373,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             request,
             {
               organizationId: consumed.organizationId,
-              auditActorId: createCandidateActorId(consumed.candidateProfileId),
+              auditActorId: createCandidateActorId(candidateProfileId),
             },
             {
               action: "admission.session.reissue",
@@ -371,8 +382,8 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
               metadata: {
                 examId: consumed.examId,
                 recoveryRequestId: consumed.id,
-                candidateProfileId: consumed.candidateProfileId,
-                previousSessionId: consumed.previousSessionId,
+                candidateProfileId,
+                previousSessionId,
                 newSessionId: newSession.id,
               },
             },

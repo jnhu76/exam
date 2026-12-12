@@ -80,7 +80,7 @@ export type CandidateBindingCommand = "bind" | "claim" | "unbind" | "rebind";
 /** The binding-relevant projection of a candidate profile row. */
 export interface CandidateBindingState {
   readonly userId: string | null;
-  readonly source: "account" | "roster";
+  readonly source: "account" | "roster" | "provisional" | "federated";
 }
 
 /** The before/after account pointers a binding audit event must carry. */

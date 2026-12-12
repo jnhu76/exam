@@ -3,20 +3,43 @@ import type { TenantContext } from "../types.js";
 import {
   ConflictError,
   NotFoundError,
+  TERMINAL_ATTEMPT_STATUSES,
   type RequestContext,
 } from "@exam/domain";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
-import { admissionSessions } from "../schema/pg.js";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  or,
+} from "drizzle-orm";
+import {
+  admissionSessions,
+  candidateProfiles,
+  examAttempts,
+} from "../schema/pg.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
 type SessionSelect = typeof admissionSessions.$inferSelect;
+
+/**
+ * Derived admission mode of a session row (SI6): read from
+ * `roster_entry_id`, never stored as a second discriminator column.
+ */
+export type AdmissionSessionKind = "roster" | "provisional";
 
 /** Plain admission-session row (framework-free). */
 export interface AdmissionSessionRow {
   id: string;
   organizationId: string;
   examId: string;
-  rosterEntryId: string;
+  rosterEntryId: string | null;
+  kind: AdmissionSessionKind;
   candidateProfileId: string;
   tokenDigest: string;
   issuedAt: Date;
@@ -34,6 +57,7 @@ function toRow(row: SessionSelect): AdmissionSessionRow {
     organizationId: row.organizationId,
     examId: row.examId,
     rosterEntryId: row.rosterEntryId,
+    kind: row.rosterEntryId === null ? "provisional" : "roster",
     candidateProfileId: row.candidateProfileId,
     tokenDigest: row.tokenDigest,
     issuedAt: row.issuedAt,
@@ -77,7 +101,8 @@ export function createAdmissionSessionRepo(db: Database) {
       ctx: TenantContext | RequestContext,
       input: {
         examId: string;
-        rosterEntryId: string;
+        /** NULL creates a provisional session (createdByCredentialId stays set). */
+        rosterEntryId: string | null;
         candidateProfileId: string;
         tokenDigest: string;
         issuedAt: Date;
@@ -121,6 +146,27 @@ export function createAdmissionSessionRepo(db: Database) {
           ),
         )
         .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Tenant-scoped row lock used by the D2.7 approval/claim lock order
+     * (exam row → profile → session). Returns null for a foreign-org id.
+     */
+    async findByIdForUpdate(
+      ctx: TenantContext | RequestContext,
+      sessionId: string,
+    ): Promise<AdmissionSessionRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionSessions)
+        .for("update")
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.id, sessionId),
+          ),
+        );
       return rows[0] ? toRow(rows[0]) : null;
     },
 
@@ -187,6 +233,143 @@ export function createAdmissionSessionRepo(db: Database) {
         .orderBy(desc(admissionSessions.createdAt), desc(admissionSessions.id))
         .limit(1);
       return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Latest session created by one credential (D2.7 step 1): a provisional
+     * recovery request anchors on the ticket's most recent session, including
+     * sessions produced by earlier reissues.
+     */
+    async findLatestByCredentialId(
+      ctx: TenantContext | RequestContext,
+      credentialId: string,
+    ): Promise<AdmissionSessionRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionSessions)
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.createdByCredentialId, credentialId),
+          ),
+        )
+        .orderBy(desc(admissionSessions.issuedAt), desc(admissionSessions.id))
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * True when an unrostered (provisional/federated) session for the exam is
+     * still ACTIVE per SI7: unrevoked and either inside its entry window or
+     * carrying a live bound attempt (SI3 continuity).
+     */
+    async hasActiveUnrosteredByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      now: Date,
+    ): Promise<boolean> {
+      const rows = await db
+        .select({ id: admissionSessions.id })
+        .from(admissionSessions)
+        .leftJoin(
+          examAttempts,
+          and(
+            eq(examAttempts.organizationId, admissionSessions.organizationId),
+            eq(examAttempts.id, admissionSessions.boundAttemptId),
+          ),
+        )
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.examId, examId),
+            isNull(admissionSessions.rosterEntryId),
+            isNull(admissionSessions.revokedAt),
+            or(
+              // SI3/SI7: every NON-terminal bound attempt is the continuity
+              // authority (`!isTerminalAttemptStatus`), not only the two
+              // in-flight statuses; an untimed attempt remains live.
+              and(
+                notInArray(examAttempts.status, [...TERMINAL_ATTEMPT_STATUSES]),
+                or(
+                  isNull(examAttempts.deadlineAt),
+                  gt(examAttempts.deadlineAt, now),
+                ),
+              ),
+              // Only a session WITHOUT a live bound attempt falls back to its
+              // entry window: unbound, or bound to a terminal attempt. A bound
+              // attempt whose deadline passed is already naturally ended, even
+              // while expiresAt is still in the future.
+              and(
+                or(
+                  isNull(admissionSessions.boundAttemptId),
+                  inArray(examAttempts.status, [...TERMINAL_ATTEMPT_STATUSES]),
+                ),
+                gt(admissionSessions.expiresAt, now),
+              ),
+            ),
+          ),
+        )
+        .limit(1);
+      return rows.length > 0;
+    },
+
+    /**
+     * True when the exam has an in_progress/disrupted attempt owned by a
+     * non-account profile (provisional/federated). Reads profile.source +
+     * attempt.status only — no session join (D2.5).
+     */
+    async hasActiveNonAccountAttemptByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+    ): Promise<boolean> {
+      const rows = await db
+        .select({ id: examAttempts.id })
+        .from(examAttempts)
+        .innerJoin(
+          candidateProfiles,
+          and(
+            eq(candidateProfiles.organizationId, examAttempts.organizationId),
+            eq(candidateProfiles.id, examAttempts.candidateId),
+          ),
+        )
+        .where(
+          and(
+            eq(examAttempts.organizationId, orgId(ctx)),
+            eq(examAttempts.examId, examId),
+            inArray(candidateProfiles.source, ["provisional", "federated"]),
+            inArray(examAttempts.status, ["in_progress", "disrupted"]),
+          ),
+        )
+        .limit(1);
+      return rows.length > 0;
+    },
+
+    /**
+     * True when the candidate/exam has another session that is not revoked.
+     * D2.7 step 3 deliberately uses ONLY `revoked_at IS NULL`: a naturally
+     * ended but unrevoked session still blocks, matching the approval
+     * "revoke all, then approve" invariant.
+     */
+    async hasOtherNonRevokedByCandidateExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      candidateProfileId: string,
+      excludeSessionId: string,
+    ): Promise<boolean> {
+      const rows = await db
+        .select({ id: admissionSessions.id })
+        .from(admissionSessions)
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            eq(admissionSessions.examId, examId),
+            eq(admissionSessions.candidateProfileId, candidateProfileId),
+            isNull(admissionSessions.revokedAt),
+            ne(admissionSessions.id, excludeSessionId),
+          ),
+        )
+        .limit(1);
+      return rows.length > 0;
     },
 
     /**

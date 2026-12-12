@@ -191,7 +191,7 @@ export const candidateProfiles = pgTable(
     userId: text("user_id").references(() => users.id),
     fields: jsonb("fields").$type<Record<string, unknown>>().notNull(),
     source: text("source")
-      .$type<"account" | "roster">()
+      .$type<"account" | "roster" | "provisional" | "federated">()
       .notNull()
       .default("account"),
     createdAt: createdAt(),
@@ -212,7 +212,7 @@ export const candidateProfiles = pgTable(
     }),
     check(
       "candidate_profiles_source_check",
-      sql`${table.source} IN ('account', 'roster')`,
+      sql`${table.source} IN ('account', 'roster', 'provisional', 'federated')`,
     ),
   ],
 );
@@ -2749,6 +2749,10 @@ export const examRosterEntries = pgTable(
       table.createdAt,
       table.id,
     ),
+    index("exam_roster_entries_org_profile_idx").on(
+      table.organizationId,
+      table.candidateProfileId,
+    ),
     check(
       "exam_roster_entries_status_check",
       sql`${table.status} IN ('registered', 'claimed', 'revoked')`,
@@ -2787,9 +2791,11 @@ export const admissionCredentials = pgTable(
     examId: text("exam_id")
       .notNull()
       .references(() => exams.id),
-    rosterEntryId: text("roster_entry_id")
-      .notNull()
-      .references(() => examRosterEntries.id),
+    // Nullable: a NULL roster entry IS the provisional ticket (D2.2); the
+    // kind is derived, never stored as a discriminator column.
+    rosterEntryId: text("roster_entry_id").references(
+      () => examRosterEntries.id,
+    ),
     tokenDigest: text("token_digest").notNull(),
     issuedAt: timestamp("issued_at", {
       withTimezone: true,
@@ -2864,9 +2870,12 @@ export const admissionSessions = pgTable(
     examId: text("exam_id")
       .notNull()
       .references(() => exams.id),
-    rosterEntryId: text("roster_entry_id")
-      .notNull()
-      .references(() => examRosterEntries.id),
+    // Nullable: a provisional session has no roster row, while
+    // created_by_credential_id stays NOT NULL (SI1's single grant origin
+    // until launch grants land).
+    rosterEntryId: text("roster_entry_id").references(
+      () => examRosterEntries.id,
+    ),
     candidateProfileId: text("candidate_profile_id")
       .notNull()
       .references(() => candidateProfiles.id),
@@ -2901,6 +2910,14 @@ export const admissionSessions = pgTable(
       table.examId,
       table.issuedAt,
       table.id,
+    ),
+    // D2.7 step 1: "the latest session this credential created". The
+    // credential remains the recovery selector for provisional sessions.
+    index("admission_sessions_credential_issued_idx").on(
+      table.organizationId,
+      table.createdByCredentialId,
+      table.issuedAt.desc(),
+      table.id.desc(),
     ),
     foreignKey({
       columns: [table.organizationId, table.createdByCredentialId],
@@ -2956,13 +2973,17 @@ export const admissionSessionRecoveryRequests = pgTable(
     examId: text("exam_id")
       .notNull()
       .references(() => exams.id),
-    rosterEntryId: text("roster_entry_id")
-      .notNull()
-      .references(() => examRosterEntries.id),
-    candidateProfileId: text("candidate_profile_id")
-      .notNull()
-      .references(() => candidateProfiles.id),
-    previousSessionId: text("previous_session_id").notNull(),
+    // Nullable (D1): a provisional request binds candidate + previous
+    // session and leaves the roster locator empty; a federated proposal may
+    // leave all three empty until D7.1 binds them. The CHECKs below enforce
+    // the null pattern, not a cross-table credential kind.
+    rosterEntryId: text("roster_entry_id").references(
+      () => examRosterEntries.id,
+    ),
+    candidateProfileId: text("candidate_profile_id").references(
+      () => candidateProfiles.id,
+    ),
+    previousSessionId: text("previous_session_id"),
     deviceTokenDigest: text("device_token_digest").notNull(),
     expiresAt: timestamp("expires_at", {
       withTimezone: true,
@@ -2972,6 +2993,9 @@ export const admissionSessionRecoveryRequests = pgTable(
     approvedBy: text("approved_by"),
     consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "date" }),
     newSessionId: text("new_session_id"),
+    // D2.7 step 2: the operator's stated basis for the replacement. Nullable
+    // because roster approvals predate the column and are not backfilled.
+    verificationBasis: text("verification_basis"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -3001,6 +3025,19 @@ export const admissionSessionRecoveryRequests = pgTable(
     check(
       "admission_session_recovery_new_session_check",
       sql`${table.newSessionId} IS NULL OR ${table.consumedAt} IS NOT NULL`,
+    ),
+    // D1 locator null-pattern CHECKs (columns already present before 0055).
+    check(
+      "admission_session_recovery_roster_locator_check",
+      sql`${table.rosterEntryId} IS NULL OR (${table.candidateProfileId} IS NOT NULL AND ${table.previousSessionId} IS NOT NULL)`,
+    ),
+    check(
+      "admission_session_recovery_locator_pair_check",
+      sql`(${table.candidateProfileId} IS NULL) = (${table.previousSessionId} IS NULL)`,
+    ),
+    check(
+      "admission_session_recovery_approved_locator_check",
+      sql`${table.approvedAt} IS NULL OR ${table.previousSessionId} IS NOT NULL`,
     ),
     foreignKey({
       columns: [table.organizationId, table.previousSessionId],

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { generateToken, hashToken } from "@exam/auth/tokens";
 import { schema } from "@exam/db/schema/pg";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
@@ -733,5 +734,153 @@ describe("recovery reissue after closeAt + late-entry buffer", () => {
     // Born-expired entry window; live continuity comes from the bound
     // attempt deadline, not from a fresh session expiry.
     expect(replacement!.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+/**
+ * ADR-031 D1 / D2.7 (#645, migration 0055) — the recovery approval command
+ * must treat a request row without the roster locator columns as the
+ * same-shape 409. A request row may be provisional (candidate + previous
+ * session, no roster row) or an unbound federated proposal (all three
+ * locators empty); the roster-only route must not surface a 500 from the
+ * audit/revoke path for such a row.
+ */
+describe("recovery approval with absent locator columns", () => {
+  it("returns RESOURCE_CONFLICT (not 500) when candidate/previous are NULL", async () => {
+    const examId = await createExam();
+    const requestId = randomUUID();
+    const now = new Date();
+    await ctx.db.insert(schema.admissionSessionRecoveryRequests).values({
+      id: requestId,
+      organizationId: ctx.org.id,
+      examId,
+      rosterEntryId: null as never,
+      candidateProfileId: null as never,
+      previousSessionId: null as never,
+      deviceTokenDigest: "a".repeat(64),
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      approvedAt: null,
+      approvedBy: null,
+      consumedAt: null,
+      newSessionId: null,
+      createdAt: now,
+      updatedAt: now,
+    } as never);
+
+    const approved = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+      payload: { verificationBasis: "operator verified the request" },
+      ...adminCookies(),
+    });
+    expect(approved.statusCode, approved.body).toBe(409);
+    expect(approved.json().error.code).toBe("RESOURCE_CONFLICT");
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.admissionSessionRecoveryRequests)
+      .where(eq(schema.admissionSessionRecoveryRequests.id, requestId));
+    expect(rows[0]?.approvedAt).toBeNull();
+  });
+});
+
+/**
+ * ADR-031 D2.4 / D2.7 (#645, migration 0055) — with nullable locator columns
+ * the existing admission endpoints keep their same-shape rejection instead
+ * of throwing. Provisional business branches are separate command paths;
+ * this suite pins that a NULL locator never becomes a 500.
+ */
+describe("nullable admission locators keep the same-shape rejection", () => {
+  async function createUnrosteredExam(): Promise<string> {
+    const now = new Date();
+    const examId = randomUUID();
+    await ctx.db.insert(schema.exams).values({
+      id: examId,
+      organizationId: ctx.org.id,
+      title: `Unrostered Exam ${examId.slice(0, 8)}`,
+      description: "",
+      courseId,
+      status: "published",
+      timingMode: "timed_window",
+      durationMinutes: 60,
+      openAt: now,
+      closeAt: new Date(now.getTime() + 86_400_000),
+      passingScore: 0,
+      totalScore: 50,
+      questionSelectionMode: "manual",
+      questionIds: [questionId],
+      questionSnapshot: [],
+      controlFlags: {
+        ...DEFAULT_CONTROL_FLAGS,
+        requireRosterAdmission: false,
+      },
+      retakePolicy: "unlimited",
+      scoreStrategy: "highest",
+      maxAttempts: 1,
+      resultPublicationMode: "immediate",
+      createdAt: now,
+      updatedAt: now,
+    } as never);
+    return examId;
+  }
+
+  it("redeem rejects a provisional (NULL roster) credential with the invalid-credential 409", async () => {
+    const examId = await createUnrosteredExam();
+    const token = generateToken();
+    const now = new Date();
+    await ctx.db.insert(schema.admissionCredentials).values({
+      id: randomUUID(),
+      organizationId: ctx.org.id,
+      examId,
+      rosterEntryId: null as never,
+      tokenDigest: hashToken(token),
+      issuedAt: now,
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      issuedBy: ctx.admin.id,
+      operationId: `null-roster-${randomUUID()}`,
+      createdAt: now,
+      updatedAt: now,
+    } as never);
+
+    const redeemed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/redeem",
+      payload: { token },
+    });
+    expect(redeemed.statusCode, redeemed.body).toBe(409);
+    expect(redeemed.json().error.code).toBe("RESOURCE_CONFLICT");
+    expect(redeemed.json().error.message).toBe("准考凭证无效或不可用");
+  });
+
+  it("recovery-claim answers the same-shape 409 for a request without candidate/previous", async () => {
+    const examId = await createUnrosteredExam();
+    const requestId = randomUUID();
+    const deviceToken = generateToken();
+    const now = new Date();
+    await ctx.db.insert(schema.admissionSessionRecoveryRequests).values({
+      id: requestId,
+      organizationId: ctx.org.id,
+      examId,
+      rosterEntryId: null as never,
+      candidateProfileId: null as never,
+      previousSessionId: null as never,
+      deviceTokenDigest: hashToken(deviceToken),
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      approvedAt: null,
+      approvedBy: null,
+      consumedAt: null,
+      newSessionId: null,
+      createdAt: now,
+      updatedAt: now,
+    } as never);
+
+    const claimed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admission-sessions/recovery-claim",
+      payload: { requestId },
+      cookies: { "recovery-device": deviceToken },
+    });
+    expect(claimed.statusCode, claimed.body).toBe(409);
+    expect(claimed.json().error.code).toBe("RESOURCE_CONFLICT");
   });
 });

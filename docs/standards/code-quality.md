@@ -447,20 +447,27 @@ E2E 服务端日志应保留 `requestId`，便于把失败的浏览器步骤对�
 
 规则：
 
-1. Schema 修改必须生成 migration
-2. Migration 文件不能手动乱改，除非有说明
-3. 不允许生产环境自动 drop table
-4. 不允许随意清空业务数据
-5. Seed 只用于 dev/test，不用于生产覆盖数据
-6. 所有 migration 必须在 CI/test db 上跑过
+1. Schema 修改必须有一条 migration 与对应的 journal 条目；每个 schema 变更仍必须能被 CI/test db 上的迁移链真实执行。
+2. Migration 文件不能手动乱改，除非有说明。
+3. 不允许生产环境自动 drop table。
+4. 不允许随意清空业务数据。
+5. Seed 只用于 dev/test，不用于生产覆盖数据。
+6. 所有 migration 必须在 CI/test db 上跑过。
+
+### As-built 迁移工作流
+
+- **手写 SQL + journal 是当前权威路径。** `packages/db/migrations/postgres/meta/` 的 snapshot 链截止 `0032`；`0033` 及以后（含 `0055`）没有 snapshot，新增迁移的 as-built 写法是：新增 `<编号>_<描述>.sql`，并在 `meta/_journal.json` 追加 `{idx, version:"7", when, tag, breakpoints:true}`。`migratePostgres` 只读 journal 与编号 `.sql`，不依赖 snapshot。
+- **`pnpm db:generate` 不是默认步骤。** 它只适用于显式选择维护 snapshot 链的工作流；在本仓库直接运行会以 `0032` snapshot 为基线重新 diff，产生与 as-built 不一致的迁移。新增迁移默认不使用 `db:generate`。
+- **`pnpm db:migrate` 只允许指向已获授权的数据库。** 它不得指向开发者/生产数据库；测试生命周期以 `docs/standards/testing.md` §2.8 为唯一契约，仓库语义命令（`pnpm test` / `pnpm e2e` 等）内部已拥有 ensure/migrate 生命周期。
 
 涉及 DB 的 Job 必须运行：
 
 ```bash
-pnpm db:generate
-pnpm db:migrate
-pnpm test:integration
+pnpm lint:db-journal
+pnpm test:integration        # 或与该迁移直接相关的迁移测试
 ```
+
+`pnpm lint:db-journal` 校验编号/顺序/唯一性/同名 SQL 文件；迁移语义由真实 PostgreSQL 上的迁移测试与 `pnpm test:integration` 证明。
 
 ---
 
@@ -585,6 +592,6 @@ CI job 拓扑、命令与 env 接线的唯一权威是 `.github/workflows/ci.yml
 
 | Job 类型             | 额外命令                                                       |
 | -------------------- | -------------------------------------------------------------- |
-| 涉及数据库           | `pnpm db:generate && pnpm db:migrate && pnpm test:integration` |
+| 涉及数据库           | `pnpm lint:db-journal` + 迁移测试 / `pnpm test:integration`（不把 `db:migrate` 指向开发库） |
 | 涉及 E2E / UI 主流程 | `pnpm e2e`                                                     |
 | Phase 1 完成         | `pnpm smoke`                                                   |

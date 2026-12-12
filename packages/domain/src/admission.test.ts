@@ -5,7 +5,24 @@ import {
   normalizeRosterRegistrationKey,
   planCandidateBindingTransition,
   validateRosterSnapshot,
+  type CandidateBindingState,
 } from "./admission.js";
+
+// D13-8 (#645): the provenance union is widened ONCE to all four admission
+// sources while `claim` stays roster-only (D2.6). The widening is a type
+// contract, so its pin is evaluated by `tsc`, not by the vitest runtime.
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false;
+type Assert<T extends true> = T;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+type SourceIsFourValues = Assert<
+  Equal<
+    CandidateBindingState["source"],
+    "account" | "roster" | "provisional" | "federated"
+  >
+>;
 
 /**
  * ADR-030 D3 / D2 (#645) — pure domain invariants of the roster admission
@@ -98,6 +115,23 @@ describe("planCandidateBindingTransition (D2 monotonic binding)", () => {
     });
     expect(() =>
       planCandidateBindingTransition(UNBOUND_ACCOUNT, "claim", B),
+    ).toThrow(InvalidStateTransitionError);
+  });
+
+  it("claim refuses the Mode C/D sources at runtime, not only in the type", () => {
+    expect(() =>
+      planCandidateBindingTransition(
+        { userId: null, source: "provisional" },
+        "claim",
+        B,
+      ),
+    ).toThrow(InvalidStateTransitionError);
+    expect(() =>
+      planCandidateBindingTransition(
+        { userId: null, source: "federated" },
+        "claim",
+        B,
+      ),
     ).toThrow(InvalidStateTransitionError);
   });
 

@@ -52,10 +52,22 @@ export function requiresSingleDeviceAnswering(
 }
 
 /**
+ * The ONE terminal-status list (ADR-030 D8): SQL predicates that must treat a
+ * bound attempt as finished read this list instead of re-spelling it.
+ */
+export const TERMINAL_ATTEMPT_STATUSES = [
+  "submitted",
+  "graded",
+  "voided",
+] as const satisfies readonly AttemptStatus[];
+
+/**
  * Terminal attempt statuses never participate in lease issuance or takeover
  * (ADR-030 D8: terminal → no generation advance, no handoff). One predicate so
  * the orchestrator and the issuance entry points cannot drift.
  */
 export function isTerminalAttemptStatus(status: AttemptStatus): boolean {
-  return status === "submitted" || status === "graded" || status === "voided";
+  return TERMINAL_ATTEMPT_STATUSES.some(
+    (terminalStatus) => terminalStatus === status,
+  );
 }

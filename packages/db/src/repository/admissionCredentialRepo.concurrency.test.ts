@@ -36,6 +36,30 @@ let input: Parameters<
   ReturnType<typeof createAdmissionCredentialRepo>["issue"]
 >[1];
 
+/**
+ * Bounded predicate: resolves only once the given backend is actually
+ * waiting on a lock. The fixture connection (`db`) is independent of both
+ * contender pools, so the observation never competes with them. A miss
+ * fails loudly instead of letting the schedule degrade into "A committed
+ * before B started".
+ */
+async function waitForBackendBlocked(
+  pid: number,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const rows = (await db.execute(
+      sql`select wait_event_type from pg_stat_activity where pid = ${pid}`,
+    )) as unknown as Array<{ wait_event_type: string | null }>;
+    if (rows[0]?.wait_event_type === "Lock") return;
+    if (Date.now() > deadline) {
+      throw new Error(`backend ${pid} never blocked on the credential row`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 beforeAll(async () => {
   const isolated = await getWorkerScopedTestDb();
   db = isolated.db;
@@ -198,4 +222,274 @@ describe("admissionCredentialRepo.issue idempotency under REPEATABLE READ", () =
       true,
     ]);
   }, 20_000);
+});
+
+/**
+ * ADR-031 D2.2 / D2.5 / SI6 (#645, migration 0055) — the credential row also
+ * carries provisional tickets. The admission mode is DERIVED from
+ * `roster_entry_id IS NULL`; it is never stored as a second discriminator.
+ * Revocation is available only while unconsumed (`consumed_at IS NULL`), and
+ * the enable-clearance query reports still-redeemable provisional tickets.
+ */
+describe("admissionCredentialRepo provisional ticket storage", () => {
+  const repo = () => createAdmissionCredentialRepo(db);
+  const digest = () => randomUUID().replace(/-/g, "").repeat(2).slice(0, 64);
+
+  async function createExam(): Promise<string> {
+    const now = new Date();
+    const courseId = randomUUID();
+    await db.insert(schema.courses).values({
+      id: courseId,
+      organizationId: orgId,
+      name: "Credential Slice Course",
+      code: `CS-${courseId.slice(0, 4)}`,
+      description: "",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const id = randomUUID();
+    await db.insert(schema.exams).values({
+      id,
+      organizationId: orgId,
+      title: "Credential Slice Exam",
+      description: "",
+      courseId,
+      status: "published",
+      timingMode: "timed_window",
+      durationMinutes: 60,
+      openAt: now,
+      closeAt: new Date(now.getTime() + 86_400_000),
+      passingScore: 0,
+      totalScore: 100,
+      questionSelectionMode: "manual",
+      questionIds: [],
+      questionSnapshot: [],
+      controlFlags: {
+        requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
+      },
+      retakePolicy: "unlimited",
+      scoreStrategy: "highest",
+      maxAttempts: 1,
+      resultPublicationMode: "immediate",
+      createdAt: now,
+      updatedAt: now,
+    } as never);
+    return id;
+  }
+
+  async function issue(input: {
+    examId: string;
+    rosterEntryId: string | null;
+    issuedAt?: Date;
+    expiresAt?: Date;
+  }) {
+    const issuedAt = input.issuedAt ?? new Date();
+    return repo().issue(
+      { organizationId: orgId },
+      {
+        examId: input.examId,
+        rosterEntryId: input.rosterEntryId,
+        tokenDigest: digest(),
+        issuedAt,
+        expiresAt: input.expiresAt ?? new Date(issuedAt.getTime() + 3_600_000),
+        issuedBy,
+        operationId: `prov-${randomUUID()}`,
+      },
+    );
+  }
+
+  it("issues an unrostered ticket and derives kind from roster_entry_id", async () => {
+    const targetExamId = await createExam();
+    const provisional = await issue({
+      examId: targetExamId,
+      rosterEntryId: null,
+    });
+    expect(provisional.row.rosterEntryId).toBeNull();
+    expect(provisional.row.kind).toBe("provisional");
+
+    const roster = await issue({
+      examId: targetExamId,
+      rosterEntryId,
+    });
+    expect(roster.row.rosterEntryId).toBe(rosterEntryId);
+    expect(roster.row.kind).toBe("roster");
+  });
+
+  it("revoke requires consumed_at IS NULL: a consumed ticket is never marked revoked", async () => {
+    const targetExamId = await createExam();
+    // Roster-shaped on purpose: the predicate change is a command-level
+    // contract independent of the nullable-column migration.
+    const issued = await issue({
+      examId: targetExamId,
+      rosterEntryId,
+    });
+
+    const consumed = await repo().consumeByTokenDigest(
+      { organizationId: orgId },
+      { tokenDigest: issued.row.tokenDigest, now: new Date() },
+    );
+    expect(consumed).not.toBeNull();
+
+    const revoked = await repo().revokeById(
+      { organizationId: orgId },
+      issued.row.id,
+      new Date(),
+    );
+    expect(revoked).toBeNull();
+
+    const rows = await db
+      .select()
+      .from(schema.admissionCredentials)
+      .where(sql`id = ${issued.row.id}`);
+    expect(rows[0]?.consumedAt).not.toBeNull();
+    expect(rows[0]?.revokedAt).toBeNull();
+  });
+
+  it("hasRedeemableUnrosteredByExam counts only unrostered, unconsumed, unrevoked, unexpired tickets", async () => {
+    const redeemableExam = await createExam();
+    await issue({
+      examId: redeemableExam,
+      rosterEntryId: null,
+    });
+
+    const rosterExam = await createExam();
+    await issue({ examId: rosterExam, rosterEntryId });
+
+    const consumedExam = await createExam();
+    const consumed = await issue({
+      examId: consumedExam,
+      rosterEntryId: null,
+    });
+    await repo().consumeByTokenDigest(
+      { organizationId: orgId },
+      { tokenDigest: consumed.row.tokenDigest, now: new Date() },
+    );
+
+    const revokedExam = await createExam();
+    const revoked = await issue({
+      examId: revokedExam,
+      rosterEntryId: null,
+    });
+    await repo().revokeById(
+      { organizationId: orgId },
+      revoked.row.id,
+      new Date(),
+    );
+
+    const expiredExam = await createExam();
+    const now = new Date();
+    await issue({
+      examId: expiredExam,
+      rosterEntryId: null,
+      issuedAt: new Date(now.getTime() - 7_200_000),
+      expiresAt: new Date(now.getTime() - 3_600_000),
+    });
+
+    const at = new Date();
+    await expect(
+      repo().hasRedeemableUnrosteredByExam(
+        { organizationId: orgId },
+        redeemableExam,
+        at,
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      repo().hasRedeemableUnrosteredByExam(
+        { organizationId: orgId },
+        rosterExam,
+        at,
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      repo().hasRedeemableUnrosteredByExam(
+        { organizationId: orgId },
+        consumedExam,
+        at,
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      repo().hasRedeemableUnrosteredByExam(
+        { organizationId: orgId },
+        revokedExam,
+        at,
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      repo().hasRedeemableUnrosteredByExam(
+        { organizationId: orgId },
+        expiredExam,
+        at,
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it(
+    "two concurrent revokes: exactly one wins and the loser never overwrites",
+    { timeout: 20_000 },
+    async () => {
+      const targetExamId = await createExam();
+      const issued = await issue({ examId: targetExamId, rosterEntryId });
+
+      let markLockedA!: () => void;
+      const lockedInA = new Promise<void>((resolve) => {
+        markLockedA = resolve;
+      });
+      let releaseA!: () => void;
+      const aMayCommit = new Promise<void>((resolve) => {
+        releaseA = resolve;
+      });
+      let markStartedB!: (pid: number) => void;
+      const startedB = new Promise<number>((resolve) => {
+        markStartedB = resolve;
+      });
+
+      // A takes the credential row lock first and holds it open. Only then
+      // does B start, so B's revoke is guaranteed to overlap A's uncommitted
+      // lock rather than merely racing its commit.
+      const revokeA = executeInTransaction(connectionA.db, async (tx) => {
+        await tx.execute(
+          sql`select id from admission_credentials where id = ${issued.row.id} for update`,
+        );
+        markLockedA();
+        await aMayCommit;
+        return createAdmissionCredentialRepo(tx).revokeById(
+          { organizationId: orgId },
+          issued.row.id,
+          new Date(),
+        );
+      });
+      await lockedInA;
+      const revokeB = executeInTransaction(connectionB.db, async (tx) => {
+        const pidRows = (await tx.execute(
+          sql`select pg_backend_pid()::int as pid`,
+        )) as unknown as Array<{ pid: number }>;
+        markStartedB(pidRows[0]!.pid);
+        return createAdmissionCredentialRepo(tx).revokeById(
+          { organizationId: orgId },
+          issued.row.id,
+          new Date(),
+        );
+      });
+      try {
+        const bPid = await startedB;
+        await waitForBackendBlocked(bPid);
+      } finally {
+        releaseA();
+      }
+
+      const [first, second] = await Promise.all([revokeA, revokeB]);
+      expect([first, second].filter((row) => row !== null)).toHaveLength(1);
+      expect(first).not.toBeNull();
+      expect(second).toBeNull();
+
+      const rows = await db
+        .select()
+        .from(schema.admissionCredentials)
+        .where(sql`id = ${issued.row.id}`);
+      expect(rows[0]?.consumedAt).toBeNull();
+      expect(rows[0]?.revokedAt).not.toBeNull();
+    },
+  );
 });

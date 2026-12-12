@@ -173,8 +173,15 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
         organizationId: preview.organizationId,
         auditActorId: "anonymous:admission-redemption",
       } as const;
+      // This roster path needs a roster locator: a credential without one
+      // has no entry to lock or materialize, so it receives the SAME-shape
+      // rejection. The provisional branch is a separate command path.
+      if (preview.rosterEntryId === null) {
+        return reject();
+      }
+      const rosterEntryId = preview.rosterEntryId;
       const rosterRepo = createExamRosterRepo(fastify.db);
-      const entry = await rosterRepo.findById(anchorCtx, preview.rosterEntryId);
+      const entry = await rosterRepo.findById(anchorCtx, rosterEntryId);
       if (!entry || entry.status === "revoked") {
         return reject();
       }
@@ -227,7 +234,7 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           //    retried, and the retried run observes the terminal status.
           const entry = await createExamRosterRepo(tx).findByIdForUpdate(
             anchorCtx,
-            consumed.rosterEntryId,
+            rosterEntryId,
           );
           if (!entry || entry.status === "revoked") {
             throw new RedemptionConflictError();
@@ -236,7 +243,7 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           const { candidateProfileId } = await createExamRosterRepo(
             tx,
           ).materializeProfile(anchorCtx, {
-            rosterEntryId: consumed.rosterEntryId,
+            rosterEntryId,
             now,
           });
           // 4. Converge the eligibility authority (ADR-030 D3, #645): the
@@ -257,7 +264,7 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
             anchorCtx,
             {
               examId: consumed.examId,
-              rosterEntryId: consumed.rosterEntryId,
+              rosterEntryId,
               candidateProfileId,
               tokenDigest: hashToken(rawSessionToken),
               issuedAt: now,
@@ -283,7 +290,7 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
               targetId: consumed.id,
               metadata: {
                 credentialId: consumed.id,
-                rosterEntryId: consumed.rosterEntryId,
+                rosterEntryId,
                 examId: consumed.examId,
                 sessionId: session.id,
               },

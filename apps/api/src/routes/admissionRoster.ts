@@ -780,6 +780,19 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           ) {
             throw new ConflictError("recovery request is no longer approvable");
           }
+          // A request row without a bound candidate/session has no session
+          // to revoke or audit; it is not approvable on this path — same-shape
+          // 409, never a 500.
+          if (
+            pending.candidateProfileId === null ||
+            pending.previousSessionId === null
+          ) {
+            throw new ConflictError(
+              "recovery request has no bound candidate/session",
+            );
+          }
+          const candidateProfileId = pending.candidateProfileId;
+          const previousSessionId = pending.previousSessionId;
           // C2: revoke the old device's admission authorization(s) in the
           // same transaction that approves the replacement delivery. The
           // attempt (if any) is untouched — session revocation is not a
@@ -787,7 +800,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           await createAdmissionSessionRepo(tx).revokeActiveForCandidateExam(
             ctx,
             examId,
-            pending.candidateProfileId,
+            candidateProfileId,
             now,
           );
           const approved = await recoveryRepo.approve(ctx, {
@@ -802,12 +815,12 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           await recordAtomicHttpAudit(tx, request, ctx, {
             action: AuditAction.AdmissionSessionReissue,
             targetType: "admission_session",
-            targetId: approved.previousSessionId,
+            targetId: previousSessionId,
             metadata: {
               examId,
               recoveryRequestId: requestId,
-              candidateProfileId: approved.candidateProfileId,
-              previousSessionId: approved.previousSessionId,
+              candidateProfileId,
+              previousSessionId,
             },
           });
           return "approved" as const;
@@ -1006,6 +1019,8 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         }
       >();
       for (const credential of credentials) {
+        // Unrostered (provisional) rows do not belong to any roster summary.
+        if (credential.rosterEntryId === null) continue;
         const counts = credentialCounts.get(credential.rosterEntryId) ?? {
           total: 0,
           issued: 0,
@@ -1028,6 +1043,9 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         }
       >();
       for (const session of sessions) {
+        // Unrostered (provisional) sessions do not belong to any roster
+        // summary.
+        if (session.rosterEntryId === null) continue;
         const counts = sessionCounts.get(session.rosterEntryId) ?? {
           total: 0,
           active: 0,
