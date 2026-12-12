@@ -131,9 +131,11 @@ function toExportRow(row: AuditLogRowWithActor): Record<string, unknown> {
 }
 
 /**
- * Hydrates the display name of `candidate:<id>` actors from their frozen
- * roster snapshot (ADR-030 D6). Account/system actors are untouched; a
- * candidate with no snapshot renders the explicit placeholder.
+ * Hydrates the display name of `candidate:<id>` actors through the ONE
+ * projection: bound same-org account name → frozen roster snapshot (only
+ * when the profile's snapshots are unambiguous) → source-specific
+ * placeholder (ADR-030 D6 / ADR-031 D2.5). Account/system actors are
+ * untouched.
  */
 async function withCandidateActorNames(
   fastify: Parameters<FastifyPluginAsync>[0],

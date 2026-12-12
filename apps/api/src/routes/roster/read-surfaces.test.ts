@@ -4,6 +4,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
 import type { QuestionSnapshot } from "@exam/domain";
+import { CANDIDATE_DISPLAY_PLACEHOLDER } from "@exam/domain";
 import type { TestContext } from "../testHelpers.js";
 import { buildTestApp, exportResultsCsvAsAdmin } from "../testHelpers.js";
 import examRoutes from "../exam.js";
@@ -153,6 +154,32 @@ async function insertProfile(
     userId: arg.userId,
     fields: arg.fields ?? {},
     source: arg.source ?? (arg.userId === null ? "roster" : "account"),
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  return id;
+}
+
+async function insertRosterEntry(
+  db: Db,
+  arg: {
+    organizationId: string;
+    examId: string;
+    candidateProfileId: string;
+    registrationKey: string;
+    snapshotName: string;
+  },
+): Promise<string> {
+  const id = randomUUID();
+  await db.insert(schema.examRosterEntries).values({
+    id,
+    organizationId: arg.organizationId,
+    examId: arg.examId,
+    registrationKey: arg.registrationKey,
+    snapshot: { name: arg.snapshotName },
+    candidateProfileId: arg.candidateProfileId,
+    status: "claimed",
+    revokedAt: null,
     createdAt: NOW,
     updatedAt: NOW,
   });
@@ -740,6 +767,37 @@ describe("S2 read surfaces accept unbound candidates", () => {
       userId: null,
       fields: { studentNo: "S2-RECOVERY-UNBOUND" },
     });
+    const snapshotProfile = await insertProfile(db, {
+      organizationId: orgId,
+      userId: null,
+      fields: { studentNo: "S2-RECOVERY-SNAPSHOT" },
+    });
+    const ambiguousProfile = await insertProfile(db, {
+      organizationId: orgId,
+      userId: null,
+      fields: { studentNo: "S2-RECOVERY-AMBIGUOUS" },
+    });
+    await insertRosterEntry(db, {
+      organizationId: orgId,
+      examId,
+      candidateProfileId: snapshotProfile,
+      registrationKey: `S2-SNAPSHOT-${snapshotProfile}`,
+      snapshotName: "S2 冻结名册快照",
+    });
+    await insertRosterEntry(db, {
+      organizationId: orgId,
+      examId,
+      candidateProfileId: ambiguousProfile,
+      registrationKey: `S2-AMBIGUOUS-A-${ambiguousProfile}`,
+      snapshotName: "S2 歧义快照甲",
+    });
+    await insertRosterEntry(db, {
+      organizationId: orgId,
+      examId,
+      candidateProfileId: ambiguousProfile,
+      registrationKey: `S2-AMBIGUOUS-B-${ambiguousProfile}`,
+      snapshotName: "S2 歧义快照乙",
+    });
     const boundEnrollment = await insertEnrollment(db, {
       organizationId: orgId,
       examId,
@@ -761,6 +819,28 @@ describe("S2 read surfaces accept unbound candidates", () => {
       examId,
       enrollmentId: unboundEnrollment,
       candidateId: unboundProfile,
+    });
+    const snapshotEnrollment = await insertEnrollment(db, {
+      organizationId: orgId,
+      examId,
+      candidateId: snapshotProfile,
+    });
+    const snapshotAttempt = await insertAttempt(db, {
+      organizationId: orgId,
+      examId,
+      enrollmentId: snapshotEnrollment,
+      candidateId: snapshotProfile,
+    });
+    const ambiguousEnrollment = await insertEnrollment(db, {
+      organizationId: orgId,
+      examId,
+      candidateId: ambiguousProfile,
+    });
+    const ambiguousAttempt = await insertAttempt(db, {
+      organizationId: orgId,
+      examId,
+      enrollmentId: ambiguousEnrollment,
+      candidateId: ambiguousProfile,
     });
 
     async function insertIncident(
@@ -794,6 +874,14 @@ describe("S2 read surfaces accept unbound candidates", () => {
       unboundAttempt,
       unboundProfile,
     );
+    const snapshotIncident = await insertIncident(
+      snapshotAttempt,
+      snapshotProfile,
+    );
+    const ambiguousIncident = await insertIncident(
+      ambiguousAttempt,
+      ambiguousProfile,
+    );
 
     const queue = await ctx.app.inject({
       method: "GET",
@@ -801,57 +889,99 @@ describe("S2 read surfaces accept unbound candidates", () => {
       cookies: { "auth-token": ctx.adminToken },
     });
     expect(queue.statusCode).toBe(200);
-    const unboundQueueItem = queue
-      .json()
-      .items.find(
-        (item: { incident: { id: string } }) =>
-          item.incident.id === unboundIncident,
-      );
+    const queueItemFor = (incidentId: string) =>
+      queue
+        .json()
+        .items.find(
+          (item: { incident: { id: string } }) =>
+            item.incident.id === incidentId,
+        );
+    const unboundQueueItem = queueItemFor(unboundIncident);
     expect(unboundQueueItem).toMatchObject({
-      primaryCandidate: { id: unboundProfile, displayName: "-" },
+      primaryCandidate: {
+        id: unboundProfile,
+        displayName: CANDIDATE_DISPLAY_PLACEHOLDER,
+      },
     });
-    const boundQueueItem = queue
-      .json()
-      .items.find(
-        (item: { incident: { id: string } }) =>
-          item.incident.id === boundIncident,
-      );
+    expect(unboundQueueItem.primaryCandidate.displayName).not.toBe("-");
+    const boundQueueItem = queueItemFor(boundIncident);
     expect(boundQueueItem).toMatchObject({
       primaryCandidate: { id: boundProfile, displayName: "S2 Recovery Bound" },
     });
-
-    const aggregate = await ctx.app.inject({
-      method: "GET",
-      url: `/api/admin/recovery/incidents/${unboundIncident}`,
-      cookies: { "auth-token": ctx.adminToken },
+    const snapshotQueueItem = queueItemFor(snapshotIncident);
+    expect(snapshotQueueItem).toMatchObject({
+      primaryCandidate: {
+        id: snapshotProfile,
+        displayName: "S2 冻结名册快照",
+      },
     });
-    expect(aggregate.statusCode).toBe(200);
+    const ambiguousQueueItem = queueItemFor(ambiguousIncident);
+    expect(ambiguousQueueItem.primaryCandidate.displayName).toBe(
+      CANDIDATE_DISPLAY_PLACEHOLDER,
+    );
+    expect(ambiguousQueueItem.primaryCandidate.displayName).not.toBe(
+      "S2 歧义快照甲",
+    );
+    expect(ambiguousQueueItem.primaryCandidate.displayName).not.toBe(
+      "S2 歧义快照乙",
+    );
+
+    const aggregateFor = async (incidentId: string) => {
+      const response = await ctx.app.inject({
+        method: "GET",
+        url: `/api/admin/recovery/incidents/${incidentId}`,
+        cookies: { "auth-token": ctx.adminToken },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    const unboundAggregate = await aggregateFor(unboundIncident);
     expect(
-      aggregate
-        .json()
-        .candidateSummaries.find(
-          (summary: { id: string }) => summary.id === unboundProfile,
-        ),
-    ).toMatchObject({ displayName: "-" });
+      unboundAggregate.candidateSummaries.find(
+        (summary: { id: string }) => summary.id === unboundProfile,
+      ),
+    ).toMatchObject({ displayName: CANDIDATE_DISPLAY_PLACEHOLDER });
+    const snapshotAggregate = await aggregateFor(snapshotIncident);
+    expect(
+      snapshotAggregate.candidateSummaries.find(
+        (summary: { id: string }) => summary.id === snapshotProfile,
+      ),
+    ).toMatchObject({ displayName: "S2 冻结名册快照" });
+    const ambiguousAggregate = await aggregateFor(ambiguousIncident);
+    const ambiguousSummary = ambiguousAggregate.candidateSummaries.find(
+      (summary: { id: string }) => summary.id === ambiguousProfile,
+    );
+    expect(ambiguousSummary.displayName).toBe(CANDIDATE_DISPLAY_PLACEHOLDER);
+    expect(ambiguousSummary.displayName).not.toBe("S2 歧义快照甲");
+    expect(ambiguousSummary.displayName).not.toBe("S2 歧义快照乙");
 
-    const attemptContext = await ctx.app.inject({
-      method: "GET",
-      url: `/api/admin/recovery/attempts/${unboundAttempt}`,
-      cookies: { "auth-token": ctx.adminToken },
-    });
-    expect(attemptContext.statusCode).toBe(200);
-    expect(attemptContext.json().candidateSummary).toMatchObject({
+    const attemptContextFor = async (attemptId: string) => {
+      const response = await ctx.app.inject({
+        method: "GET",
+        url: `/api/admin/recovery/attempts/${attemptId}`,
+        cookies: { "auth-token": ctx.adminToken },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    const unboundAttemptContext = await attemptContextFor(unboundAttempt);
+    expect(unboundAttemptContext.candidateSummary).toMatchObject({
       id: unboundProfile,
-      displayName: "-",
+      displayName: CANDIDATE_DISPLAY_PLACEHOLDER,
     });
+    expect(unboundAttemptContext.candidateSummary.displayName).not.toBe("-");
+    const snapshotAttemptContext = await attemptContextFor(snapshotAttempt);
+    expect(snapshotAttemptContext.candidateSummary).toMatchObject({
+      id: snapshotProfile,
+      displayName: "S2 冻结名册快照",
+    });
+    const ambiguousAttemptContext = await attemptContextFor(ambiguousAttempt);
+    expect(ambiguousAttemptContext.candidateSummary.displayName).toBe(
+      CANDIDATE_DISPLAY_PLACEHOLDER,
+    );
 
-    const boundAttemptContext = await ctx.app.inject({
-      method: "GET",
-      url: `/api/admin/recovery/attempts/${boundAttempt}`,
-      cookies: { "auth-token": ctx.adminToken },
-    });
-    expect(boundAttemptContext.statusCode).toBe(200);
-    expect(boundAttemptContext.json().candidateSummary).toMatchObject({
+    const boundAttemptContext = await attemptContextFor(boundAttempt);
+    expect(boundAttemptContext.candidateSummary).toMatchObject({
       id: boundProfile,
       displayName: "S2 Recovery Bound",
     });

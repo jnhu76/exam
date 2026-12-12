@@ -3,6 +3,7 @@ import {
   candidateProfiles,
   examEnrollments,
   exams,
+  examRosterEntries,
   users,
 } from "../schema/pg.js";
 import {
@@ -31,6 +32,40 @@ export interface CandidateListFilters {
   courseIds?: string[];
 }
 
+/**
+ * ADR-031 D2.5 ambiguity rule for a candidate's frozen roster snapshots: an
+ * unbound candidate is rendered with its roster snapshot name only when its
+ * roster rows agree on ONE non-empty name. Zero names or multiple DIFFERENT
+ * names resolve to `null` so the caller falls back to the explicit
+ * placeholder — never one arbitrary row.
+ */
+export function selectUnambiguousSnapshotName(
+  snapshotNames: readonly string[],
+): string | null {
+  const distinct = new Set<string>();
+  let first: string | null = null;
+  for (const name of snapshotNames) {
+    const trimmed = name.trim();
+    if (trimmed === "") continue;
+    first ??= name;
+    distinct.add(trimmed);
+    if (distinct.size > 1) return null;
+  }
+  return distinct.size === 1 ? first : null;
+}
+
+/** One candidate profile joined to its same-org account and roster rows. */
+export interface CandidateDisplayIdentityRow {
+  candidateProfileId: string;
+  userId: string | null;
+  /** Same-org `users.name`; null for an unbound profile. */
+  accountName: string | null;
+  /** `exam_roster_entries.exam_id`; null when the profile has no roster row. */
+  examId: string | null;
+  /** Frozen `exam_roster_entries.snapshot.name`; null when absent/blank. */
+  rosterSnapshotName: string | null;
+}
+
 /** Creates a tenant-scoped CRUD repository for `candidateProfiles` with user lookup. */
 export function createCandidateRepo(db: Database) {
   const repo = createAsyncTenantCrudRepo(db, candidateProfiles);
@@ -56,6 +91,62 @@ export function createCandidateRepo(db: Database) {
         ),
       );
     return rows as (typeof candidateProfiles.$inferSelect)[];
+  }
+
+  /**
+   * Batch-loads the display identity of candidate profiles: the same-org
+   * account name plus every frozen roster snapshot row. One row per
+   * (profile, roster entry); a profile without a roster row appears once
+   * with null exam/snapshot fields. The audit actor projection applies the
+   * D2.5 ambiguity rule ({@link selectUnambiguousSnapshotName}) over the whole
+   * profile.
+   */
+  async function listDisplayIdentities(
+    ctx: TenantContext | RequestContext,
+    candidateIds: string[],
+  ): Promise<CandidateDisplayIdentityRow[]> {
+    if (candidateIds.length === 0) return [];
+    const orgId = resolveOptionalOrganizationId(ctx);
+    const rows = await db
+      .select({
+        candidateProfileId: candidateProfiles.id,
+        userId: candidateProfiles.userId,
+        accountName: users.name,
+        examId: examRosterEntries.examId,
+        snapshot: examRosterEntries.snapshot,
+      })
+      .from(candidateProfiles)
+      .leftJoin(
+        users,
+        and(
+          eq(users.id, candidateProfiles.userId),
+          eq(users.organizationId, orgId),
+        ),
+      )
+      .leftJoin(
+        examRosterEntries,
+        and(
+          eq(examRosterEntries.candidateProfileId, candidateProfiles.id),
+          eq(examRosterEntries.organizationId, orgId),
+        ),
+      )
+      .where(
+        and(
+          eq(candidateProfiles.organizationId, orgId),
+          inArray(candidateProfiles.id, candidateIds),
+        ),
+      );
+    return rows.map((row) => {
+      const name = row.snapshot?.name;
+      return {
+        candidateProfileId: row.candidateProfileId,
+        userId: row.userId,
+        accountName: row.accountName,
+        examId: row.examId,
+        rosterSnapshotName:
+          typeof name === "string" && name.trim() !== "" ? name : null,
+      };
+    });
   }
 
   /**
@@ -145,6 +236,7 @@ export function createCandidateRepo(db: Database) {
   return {
     ...repo,
     findByIds,
+    listDisplayIdentities,
     bindUser,
     unbindUser,
     rebindUser,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CANDIDATE_DISPLAY_PLACEHOLDER } from "@exam/domain";
 import type {
   AttemptStatus,
   AttemptTimeAdjustment,
@@ -4912,5 +4913,260 @@ describe("recovery proctor incident detail repository (#303)", () => {
     } finally {
       await dropIncident(id);
     }
+  });
+});
+
+/**
+ * ADR-031 D2.5 / D13: the three Recovery read surfaces project an
+ * account-less candidate through the ONE display projection —
+ * bound same-org account name → that exam's frozen roster snapshot →
+ * explicit placeholder — and never `"-"`. Multiple DIFFERENT snapshots for
+ * the same candidate+exam are ambiguous: the surface must use the explicit
+ * placeholder instead of arbitrarily picking one row.
+ */
+describe("recovery read surfaces hydrate account-less candidate display", () => {
+  let db: Database;
+  let cleanup: () => Promise<void>;
+  let fx: Fixture;
+
+  const SEED_AT = new Date("2026-01-01T00:00:00.000Z");
+  const INCIDENT_AT = new Date("2026-01-01T12:00:00.000Z");
+
+  beforeAll(async () => {
+    const result = await getIsolatedTestDb("recovery-display");
+    db = result.db;
+    cleanup = result.cleanup;
+    fx = await createFixture(db, "display");
+  }, 30_000);
+
+  afterAll(async () => {
+    await cleanup();
+  }, 30_000);
+
+  async function insertUnboundCandidate(label: string): Promise<string> {
+    const candidateId = randomUUID();
+    await db.insert(schema.candidateProfiles).values({
+      id: candidateId,
+      organizationId: fx.organizationId,
+      userId: null,
+      fields: { studentNo: label },
+      source: "roster",
+      createdAt: SEED_AT,
+      updatedAt: SEED_AT,
+    });
+    return candidateId;
+  }
+
+  async function insertRosterEntry(
+    examId: string,
+    candidateProfileId: string,
+    registrationKey: string,
+    snapshotName: string,
+  ): Promise<void> {
+    await db.insert(schema.examRosterEntries).values({
+      id: randomUUID(),
+      organizationId: fx.organizationId,
+      examId,
+      registrationKey,
+      snapshot: { name: snapshotName },
+      candidateProfileId,
+      status: "claimed",
+      revokedAt: null,
+      createdAt: SEED_AT,
+      updatedAt: SEED_AT,
+    });
+  }
+
+  async function seedAttempt(
+    examId: string,
+    candidateId: string,
+  ): Promise<string> {
+    const enrollmentId = await insertEnrollment(db, {
+      organizationId: fx.organizationId,
+      examId,
+      candidateId,
+    });
+    return insertAttempt(db, {
+      organizationId: fx.organizationId,
+      examId,
+      enrollmentId,
+      candidateId,
+    });
+  }
+
+  async function seedIncident(
+    examId: string,
+    attemptId: string,
+    candidateId: string,
+  ): Promise<string> {
+    return insertIncident(db, fx, {
+      examId,
+      attemptId,
+      candidateId,
+      createdAt: INCIDENT_AT,
+    });
+  }
+
+  it("projects the exam's frozen roster snapshot on the queue, aggregate, and attempt context", async () => {
+    const candidateId = await insertUnboundCandidate("snapshot");
+    await insertRosterEntry(
+      fx.examId,
+      candidateId,
+      `snap-${candidateId}`,
+      "冻结名册张三",
+    );
+    const attemptId = await seedAttempt(fx.examId, candidateId);
+    const incidentId = await seedIncident(fx.examId, attemptId, candidateId);
+    const repo = createRecoveryRepo(db);
+
+    const queue = await repo.listIncidentQueue(fx.ctx, { limit: 100 });
+    expect(
+      queue.items.find((i) => i.incident.id === incidentId)!.primaryCandidate,
+    ).toEqual({ id: candidateId, displayName: "冻结名册张三" });
+
+    const aggregate = await repo.getIncidentAggregate(fx.ctx, incidentId);
+    expect(aggregate!.candidateSummaries).toContainEqual({
+      id: candidateId,
+      displayName: "冻结名册张三",
+    });
+
+    const operations = await repo.getAttemptOperationsContext(
+      fx.ctx,
+      attemptId,
+    );
+    expect(operations!.candidateSummary).toEqual({
+      id: candidateId,
+      displayName: "冻结名册张三",
+    });
+  });
+
+  it("projects the explicit placeholder (never '-') when the unbound candidate has no roster snapshot", async () => {
+    const candidateId = await insertUnboundCandidate("no-snapshot");
+    const attemptId = await seedAttempt(fx.examId, candidateId);
+    const incidentId = await seedIncident(fx.examId, attemptId, candidateId);
+    const repo = createRecoveryRepo(db);
+
+    const queue = await repo.listIncidentQueue(fx.ctx, { limit: 100 });
+    const queueItem = queue.items.find((i) => i.incident.id === incidentId)!;
+    expect(queueItem.primaryCandidate!.displayName).toBe(
+      CANDIDATE_DISPLAY_PLACEHOLDER,
+    );
+    expect(queueItem.primaryCandidate!.displayName).not.toBe("-");
+
+    const aggregate = await repo.getIncidentAggregate(fx.ctx, incidentId);
+    const summary = aggregate!.candidateSummaries.find(
+      (c) => c.id === candidateId,
+    )!;
+    expect(summary.displayName).toBe(CANDIDATE_DISPLAY_PLACEHOLDER);
+    expect(summary.displayName).not.toBe("-");
+
+    const operations = await repo.getAttemptOperationsContext(
+      fx.ctx,
+      attemptId,
+    );
+    expect(operations!.candidateSummary.displayName).toBe(
+      CANDIDATE_DISPLAY_PLACEHOLDER,
+    );
+    expect(operations!.candidateSummary.displayName).not.toBe("-");
+  });
+
+  it("does not pick one row when the same candidate+exam has multiple different snapshots", async () => {
+    const candidateId = await insertUnboundCandidate("ambiguous");
+    await insertRosterEntry(
+      fx.examId,
+      candidateId,
+      `amb-a-${candidateId}`,
+      "歧义快照甲",
+    );
+    await insertRosterEntry(
+      fx.examId,
+      candidateId,
+      `amb-b-${candidateId}`,
+      "歧义快照乙",
+    );
+    const attemptId = await seedAttempt(fx.examId, candidateId);
+    const incidentId = await seedIncident(fx.examId, attemptId, candidateId);
+    const repo = createRecoveryRepo(db);
+
+    const queue = await repo.listIncidentQueue(fx.ctx, { limit: 100 });
+    const queueName = queue.items.find((i) => i.incident.id === incidentId)!
+      .primaryCandidate!.displayName;
+    expect(queueName).toBe(CANDIDATE_DISPLAY_PLACEHOLDER);
+    expect(queueName).not.toBe("歧义快照甲");
+    expect(queueName).not.toBe("歧义快照乙");
+
+    const aggregate = await repo.getIncidentAggregate(fx.ctx, incidentId);
+    const aggregateName = aggregate!.candidateSummaries.find(
+      (c) => c.id === candidateId,
+    )!.displayName;
+    expect(aggregateName).toBe(CANDIDATE_DISPLAY_PLACEHOLDER);
+    expect(aggregateName).not.toBe("歧义快照甲");
+    expect(aggregateName).not.toBe("歧义快照乙");
+
+    const operations = await repo.getAttemptOperationsContext(
+      fx.ctx,
+      attemptId,
+    );
+    expect(operations!.candidateSummary.displayName).toBe(
+      CANDIDATE_DISPLAY_PLACEHOLDER,
+    );
+  });
+
+  it("scopes the roster snapshot to the read surface's own exam", async () => {
+    const otherExamId = await insertExam(
+      db,
+      { organizationId: fx.organizationId, courseId: fx.courseId },
+      { title: "Recovery Display Other Exam", createdAt: SEED_AT },
+    );
+    const candidateId = await insertUnboundCandidate("cross-exam");
+    await insertRosterEntry(
+      fx.examId,
+      candidateId,
+      `own-${candidateId}`,
+      "本考试冻结快照",
+    );
+    await insertRosterEntry(
+      otherExamId,
+      candidateId,
+      `other-${candidateId}`,
+      "别的考试冻结快照",
+    );
+    const attemptId = await seedAttempt(fx.examId, candidateId);
+    const incidentId = await seedIncident(fx.examId, attemptId, candidateId);
+    // A second incident in the other exam makes the queue page span TWO exams
+    // for the SAME candidate. A snapshot map keyed only by candidate would
+    // then project one exam's name onto the other; each row must resolve
+    // against its own exam.
+    const otherAttemptId = await seedAttempt(otherExamId, candidateId);
+    const otherIncidentId = await seedIncident(
+      otherExamId,
+      otherAttemptId,
+      candidateId,
+    );
+    const repo = createRecoveryRepo(db);
+
+    const queue = await repo.listIncidentQueue(fx.ctx, { limit: 100 });
+    expect(
+      queue.items.find((i) => i.incident.id === incidentId)!.primaryCandidate,
+    ).toEqual({ id: candidateId, displayName: "本考试冻结快照" });
+    expect(
+      queue.items.find((i) => i.incident.id === otherIncidentId)!
+        .primaryCandidate,
+    ).toEqual({ id: candidateId, displayName: "别的考试冻结快照" });
+
+    const aggregate = await repo.getIncidentAggregate(fx.ctx, incidentId);
+    expect(aggregate!.candidateSummaries).toContainEqual({
+      id: candidateId,
+      displayName: "本考试冻结快照",
+    });
+
+    const operations = await repo.getAttemptOperationsContext(
+      fx.ctx,
+      attemptId,
+    );
+    expect(operations!.candidateSummary).toEqual({
+      id: candidateId,
+      displayName: "本考试冻结快照",
+    });
   });
 });
