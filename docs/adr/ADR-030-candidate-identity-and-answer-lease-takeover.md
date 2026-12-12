@@ -59,6 +59,12 @@ D1/D2/D4/D5/D7）：
   `authenticateCandidateRuntime` 与独立双主体会话端点；D3 的
   `ADMISSION_SESSION_ENDED` 改为按请求 Cookie 二分，消除存在性 oracle。
 
+2026-12-12 修订（PR `#1095` 审查提出；随 PR `#1096` 提请 Owner 确认）：明确 D7 回退条款
+"**保留**已签发的租约行（不删除）"与运行期租约卫生行清理的关系。本修订只改动
+**四处**：本 Status 段、Metadata 的 Date 行、D7 在 R1/R2 保留条款之后新增的
+「租约卫生行的清理边界」段、Independent boundaries 第 2、3 项的承接方括注；
+其余条款不变，不新增迁移。
+
 以下为 PROPOSED 期间的历史记录（保留原文；其停止条款随本 ADR 的采纳
 已满足，"不得据此实现"的限制由上文获准后义务取代）：
 
@@ -142,7 +148,7 @@ Standard 部署升级不会自动启用试点。入口语义见 D7 部署预设�
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-11-23（proposed；2026-11-24、2026-11-25、2026-11-26 增量修订、2026-12-10 架构收敛修订、2026-12-11 Owner 拍板见 Status） |
+| Date | 2026-11-23（proposed；2026-11-24、2026-11-25、2026-11-26 增量修订、2026-12-10 架构收敛修订、2026-12-11 Owner 拍板、2026-12-12 租约卫生行修订见 Status） |
 | Decision owners | jnhu76 |
 | Tracking | [#645](https://github.com/jnhu76/exam/issues/645)（产品问题）、[#678](https://github.com/jnhu76/exam/issues/678)（能力组合载体。本草案引用的设计素材原文出自其正文折叠的**工程演进基线 r3**（2026-11-20）§7.1/§7.2/§8；r4（2026-11-23）将该基线保留为历史依据，其现行验收口径是正文无编号的"#645 身份与换机"段，两者语义一致。下文引作"#678 r3 基线 §x.y"） |
 | Related | #587（账号登录 Argon2 包络，正交）、#316（受控/严格入场的二次身份核验，`related`，不吸收其 scope） |
@@ -896,6 +902,30 @@ R1 可整体关闭 enforcement 并**保留**已签发的租约行（不删除、
 R2 必须保留已开考人员的租约/会话校验与作答、恢复路径，只关闭新入场与凭证
 发放；不得通过回退让已被换机撤销的旧租约重新可用。
 
+**租约卫生行的清理边界（2026-12-12 修订，PR `#1095` 审查提出；随 PR `#1096` 提请 Owner 确认）。**
+上面的回退条款约束的是**回退动作本身**：R1 / R2 都不以删除租约行为回退手段，
+已签发的租约行在回退时全部保留。运行期另有一条清理路径，它不是回退：
+
+- 只删除"自然过期（`expires_at <= now`）且仍 active（`revoked_at`、
+  `superseded_at` 均为空）"的行，且只发生在同代际重签发的路径内
+  （`packages/db/src/repository/attemptLeaseRepo.ts:152-179` 的
+  `revokeExpiredActive`）。唯一生产调用点是 `mint`
+  （`apps/api/src/lib/attemptLease.ts:237`），而 `mint` 只在代际为 0 且不存在
+  未过期活跃租约时到达（`apps/api/src/lib/attemptLease.ts:264-274`、
+  `apps/api/src/lib/attemptLease.ts:297-300`）——被清理的正是"自然过期、等一次
+  同代重签"的那一行。
+- 必须删除而不是只标记：该行同时占用两个唯一键——
+  `attempt_leases_org_attempt_active_unique`（部分唯一，
+  `packages/db/src/schema/pg.ts:2308-2311`）与
+  `attempt_leases_org_attempt_generation_unique`（非部分唯一，
+  `packages/db/src/schema/pg.ts:2312-2318`）。只置 `revoked_at` 释放前者、仍占
+  后者，同代重签会撞 (attempt, generation) 唯一键
+  （`packages/db/src/repository/attemptLeaseRepo.ts:152-160`）。
+- **已撤销行（`revoked_at` 非空）、已接管行（`superseded_at` 非空）与全部审计
+  记录永不删除**：`revokeExpiredActive` 的谓词不匹配它们
+  （`packages/db/src/repository/attemptLeaseRepo.ts:166-177`）。被清理的行不再
+  承载任何持有证明；授权历史仍以 attempt、中断记录与审计为证据。
+
 **两段回退门槛（每段都可独立退回而不破坏已提交事实）：**
 
 - **R1（无账号数据出现前）**：新表示只有读侧扩展时，可整体恢复旧读取路径；
@@ -1423,9 +1453,13 @@ export interface CandidateActor {
 2. **公开临时身份（#645 Mode C，provisional）。** 留待定义考试范围、保留期限、
    导出与查分规则后再裁（#678 r3 基线 §7.1）。本 ADR 的名册条款**不**预置公开链接
    入场；若未来要求临时记录完全独立于机构档案，触发 Q1 的路径②复审。
+   （承接方：[ADR-031](ADR-031-provisional-and-federated-admission.md)（PROPOSED）
+   Mode C。）
 3. **外部联邦启动（#645 Mode D）。** LaunchGrant、`(issuer, subject)` 绑定、
    JIT enrollment 与结果回传是独立设计与评审单元；本 ADR 不定义其 wire 格式，
    也不让名册凭证充当联邦令牌。
+   （承接方：[ADR-031](ADR-031-provisional-and-federated-admission.md)（PROPOSED）
+   Mode D 与外部结果集成。）
 4. **二次身份核验（#316）。** Controlled/Strict 入场的显式核验步骤与本 ADR 的
    凭证/租约正交；`related` 关系不吸收其 scope（#316 non-goals 明确
    "No device/session binding"）。
