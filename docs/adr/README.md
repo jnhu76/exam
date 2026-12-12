@@ -134,7 +134,8 @@ Architecture decisions
 |   +-- ADR-017 operational authority / maintainer boundary
 |   +-- ADR-018 operational observability window
 |   +-- ADR-023 backup-evidence subsystem removal
-|   `-- ADR-030 candidate identity & answer-lease device takeover (ACCEPTED)
+|   +-- ADR-030 candidate identity & answer-lease device takeover (ACCEPTED)
+|   `-- ADR-031 provisional & federated admission + external result integration (PROPOSED)
 |
 +-- E. Application, client & content evolution
 |   +-- ADR-009 frontend state-machine adoption
@@ -198,7 +199,8 @@ unrelated ADR cleanup.
 | [ADR-017](ADR-017-operational-authority-maintainer-boundary.md) | Operational/Maintainer authority boundary | ACCEPTED through revision 5 (backup-evidence scopes superseded by ADR-023) |
 | [ADR-018](ADR-018-operational-observability-window.md) | Read-only operational observability contract | ACCEPTED; backup/restore-readiness/ops-policy window content superseded by ADR-023 |
 | [ADR-023](ADR-023-remove-backup-evidence-subsystem.md) | Backup-evidence subsystem removal (Host owns operational evidence) | ACCEPTED |
-| [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) | Candidate identity (stable candidateId + optional account binding), single-exam admission credential, and answer-lease device takeover | ACCEPTED |
+| [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) | Candidate identity (stable candidateId + optional account binding), single-exam admission credential, and answer-lease device takeover | ACCEPTED, amended (2026-12-12: expired-lease hygiene cleanup boundary, #1095) |
+| [ADR-031](ADR-031-provisional-and-federated-admission.md) | Provisional (Mode C) and federated (Mode D) admission, external issuer trust + LaunchGrant, and external result integration | PROPOSED |
 
 ### E. Application, client & content evolution
 
@@ -289,7 +291,7 @@ ADR numbers are stable lookup identifiers; grouping does not renumber files.
 | [ADR-012](ADR-012-candidate-recovery-contract.md) | Candidate Recovery Contract and Threat Model | ACCEPTED | none | none |
 | [ADR-013](ADR-013-interruption-time-compensation-policy.md) | Interruption Detection and Time-Compensation Policy | ACCEPTED | ADR-012's incomplete time-policy direction | none |
 | [ADR-014](ADR-014-exam-incident-authority.md) | Exam Incident Authority | ACCEPTED | none | none |
-| [ADR-015](ADR-015-proctor-exam-scope-authority.md) | Proctor-to-Exam Resource Scope Authority | ACCEPTED |
+| [ADR-015](ADR-015-proctor-exam-scope-authority.md) | Proctor-to-Exam Resource Scope Authority | ACCEPTED | none | none |
 | [ADR-026](ADR-026-client-event-temporal-evidence-boundary.md) | Client-Event Temporal Evidence Boundary (occurredAt claim vs receivedAt authority) | ACCEPTED | none | none |
 | [ADR-016](ADR-016-future-offline-resilient-client-data-and-recovery-model.md) | Future Offline-Resilient Client Data and Recovery Model | DEFERRED | none | none |
 | [ADR-017](ADR-017-operational-authority-maintainer-boundary.md) | Operational Authority and Maintainer Boundary | ACCEPTED through revision 5 | none | none (backup-evidence scopes superseded by ADR-023; see its rev-5 note) |
@@ -305,10 +307,11 @@ ADR numbers are stable lookup identifiers; grouping does not renumber files.
 | [ADR-027](ADR-027-build-first-dev-execution.md) | Build-first Development Execution (managed `pnpm dev` entrypoints and failed-build safety) | ACCEPTED (approved with errata E1–E3, 2026-11-11) | none (adopts the #937 architecture adjudication `ADOPT_BUILD_FIRST_DEV` as binding policy) | none |
 | [ADR-028](ADR-028-opentelemetry-technical-telemetry.md) | OpenTelemetry Technical Telemetry Standard (default Off, bounded opt-in) | REJECTED (2026-11-16) | none (the prospective narrowing of ADR-018's anti-goal window and the #921 NO_GO ruling never took effect — it was conditional on acceptance) | none (successor direction: ADR-029, PROPOSED) |
 | [ADR-029](ADR-029-exam-native-observability.md) | Exam Native Observability: Incremental Enhancement of Existing Facilities | PROPOSED | none | none |
-| [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) | Candidate Identity, Admission Binding and Answer-Lease Device Takeover | ACCEPTED | none | none |
+| [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) | Candidate Identity, Admission Binding and Answer-Lease Device Takeover | ACCEPTED, amended (2026-12-12: expired-lease hygiene cleanup boundary, #1095) | none | none |
+| [ADR-031](ADR-031-provisional-and-federated-admission.md) | Provisional Admission, Federated Launch and External Result Integration | PROPOSED | none | none |
 
 ## Numbering
 
-ADR numbers are stable and never reused. The next free number is **ADR-031**.
+ADR numbers are stable and never reused. The next free number is **ADR-032**.
 Files that are audits *about* an ADR belong under `docs/archive/`, not in this
 folder with a conflicting ADR number.
