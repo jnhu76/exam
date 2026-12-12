@@ -59,7 +59,7 @@ D1/D2/D4/D5/D7）：
   `authenticateCandidateRuntime` 与独立双主体会话端点；D3 的
   `ADMISSION_SESSION_ENDED` 改为按请求 Cookie 二分，消除存在性 oracle。
 
-2026-12-12 修订（PR `#1095` 审查提出；随 PR `#1096` 提请 Owner 确认）：明确 D7 回退条款
+2026-12-12 修订（PR `#1095` 审查提出；Owner 已确认，见 [PR `#1096` 确认评论](https://github.com/jnhu76/exam/pull/1096#issuecomment-7653167815)）：明确 D7 回退条款
 "**保留**已签发的租约行（不删除）"与运行期租约卫生行清理的关系。本修订只改动
 **四处**：本 Status 段、Metadata 的 Date 行、D7 在 R1/R2 保留条款之后新增的
 「租约卫生行的清理边界」段、Independent boundaries 第 2、3 项的承接方括注；
@@ -902,7 +902,7 @@ R1 可整体关闭 enforcement 并**保留**已签发的租约行（不删除、
 R2 必须保留已开考人员的租约/会话校验与作答、恢复路径，只关闭新入场与凭证
 发放；不得通过回退让已被换机撤销的旧租约重新可用。
 
-**租约卫生行的清理边界（2026-12-12 修订，PR `#1095` 审查提出；随 PR `#1096` 提请 Owner 确认）。**
+**租约卫生行的清理边界（2026-12-12 修订，PR `#1095` 审查提出；Owner 已确认，见 [PR `#1096` 确认评论](https://github.com/jnhu76/exam/pull/1096#issuecomment-7653167815)）。**
 上面的回退条款约束的是**回退动作本身**：R1 / R2 都不以删除租约行为回退手段，
 已签发的租约行在回退时全部保留。运行期另有一条清理路径，它不是回退：
 
@@ -1453,12 +1453,12 @@ export interface CandidateActor {
 2. **公开临时身份（#645 Mode C，provisional）。** 留待定义考试范围、保留期限、
    导出与查分规则后再裁（#678 r3 基线 §7.1）。本 ADR 的名册条款**不**预置公开链接
    入场；若未来要求临时记录完全独立于机构档案，触发 Q1 的路径②复审。
-   （承接方：[ADR-031](ADR-031-provisional-and-federated-admission.md)（PROPOSED）
+   （承接方：[ADR-031](ADR-031-provisional-and-federated-admission.md)（ACCEPTED）
    Mode C。）
 3. **外部联邦启动（#645 Mode D）。** LaunchGrant、`(issuer, subject)` 绑定、
    JIT enrollment 与结果回传是独立设计与评审单元；本 ADR 不定义其 wire 格式，
    也不让名册凭证充当联邦令牌。
-   （承接方：[ADR-031](ADR-031-provisional-and-federated-admission.md)（PROPOSED）
+   （承接方：[ADR-031](ADR-031-provisional-and-federated-admission.md)（ACCEPTED）
    Mode D 与外部结果集成。）
 4. **二次身份核验（#316）。** Controlled/Strict 入场的显式核验步骤与本 ADR 的
    凭证/租约正交；`related` 关系不吸收其 scope（#316 non-goals 明确

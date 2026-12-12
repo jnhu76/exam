@@ -2,25 +2,33 @@
 
 ## Status
 
-**PROPOSED (2026-12-12)。** 本 ADR 是评审草案，不具约束力。它承接
+**ACCEPTED (2026-12-12)。** 本 ADR 承接
 [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) 在其
 「Independent boundaries」第 2、3 项明确留给独立设计的两个单元：#645 的
 Mode C（临时/匿名准入）与 Mode D（联邦外部发起），以及 Mode D 所需的外部结果
-集成。在 Owner 显式采纳（转 ACCEPTED）之前：
+集成。Owner 已逐项采纳并裁决：
 
-- 不得据此实现任何数据模型、Schema 变更、迁移、API、契约、前端页面或后台循环；
-- 不得把本文登记的产品能力（`admission.provisional`、`admission.federated`、
-  `integration.external_result`）引用为已支持能力（EXSEM-019 纪律）；
-- Open questions 的 Q1–Q3 须由 Owner 逐项裁决。正文按每项的**默认推荐方案**
-  书写；裁决以 ACCEPTED 修订写回后才成为权威；
-- 本文声明的 `amends ADR-030`（上述六个具名范围）与 `amends ADR-010`（外部
-  签发方只读主体）随本 ADR 的 ACCEPTED 文本一并生效；在此之前两个 ADR 的相应
-  条款不变。
+- Open questions 的 Q1–Q3 均按**默认推荐方案**裁决（一票一人、仅非对称
+  `RS256` / `ES256`、外部结果服从发布门），Consequences 与威胁矩阵所列全部
+  残余风险一并接受；记录见 PR `#1096` 的 Owner 确认评论
+  （https://github.com/jnhu76/exam/pull/1096#issuecomment-7653167815，随
+  merge commit `54f223a7` 合入）。
+- 合入前另有一轮对修订提交 `1fb23d32` 的独立增量评审（零 blocking），全部
+  发现已在 `13bd0fcc` 修正后随本 ACCEPTED 提交落地。
+- 本文声明的 `amends ADR-030`（六个具名范围）与 `amends ADR-010`（外部
+  签发方只读主体）随本 ACCEPTED 文本一并生效。
+- **本文仍是 Design-Only：尚未实现。** 临时票据、LaunchGrant、签发方、外部
+  绑定、外部结果 Outbox 与投递循环在产品代码中零写入；三个产品能力
+  （`admission.provisional`、`admission.federated`、
+  `integration.external_result`）仍不得引用为已支持能力（EXSEM-019 纪律）。
+  实现切片按「Acceptance / stop conditions」逐条以真实 PostgreSQL 证明。
+- Mode A 在途连续性与账号/名册性能包络不由本文覆盖，由 follow-up Issue
+  [#1097](https://github.com/jnhu76/exam/issues/1097) 承接，#645 保持 OPEN。
 
-**定稿前的独立评审已完成。** 本 ADR 由未参与撰写的评审上下文完成独立语义评审、
-独立安全威胁分析与引用核对；轮次与结论见文末「独立评审记录」，威胁矩阵见
-「独立安全威胁分析矩阵」，#645 逐条落点见「#645 追溯表」。评审完成不等于采纳：
-状态仍为 **PROPOSED**，Q1–Q3 待 Owner 裁决。
+**独立评审已完成并归档。** 本 ADR 由未参与撰写的评审上下文完成独立语义评审、
+独立安全威胁分析与引用核对；轮次与结论见
+[独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md)，
+威胁矩阵见「独立安全威胁分析矩阵」，#645 逐条落点见「#645 追溯表」。
 
 **范围声明：** 本文只覆盖 Mode C、Mode D 与外部结果集成。Mode A（账号）与
 Mode B（名册）的权威是 ADR-030，本文不重述、不改写其条款。标注"现状"的事实以
@@ -30,7 +38,7 @@ Mode B（名册）的权威是 ADR-030，本文不重述、不改写其条款。
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-12-12（proposed） |
+| Date | 2026-12-12（proposed → accepted 同日） |
 | Decision owners | jnhu76 |
 | Tracking | [#645](https://github.com/jnhu76/exam/issues/645)（产品问题与设计合同）、[#678](https://github.com/jnhu76/exam/issues/678)（能力组合载体） |
 | Related | #587（账号登录 Argon2 包络，正交） |
@@ -45,7 +53,7 @@ Mode B（名册）的权威是 ADR-030，本文不重述、不改写其条款。
   无账号审计主体、准入会话、`ExamSessionPolicy`、`CandidateActor` 汇合与作答租约
   全部沿用。Mode C 与 Mode D 是接入 ADR-030 同一条作答路径的两个新身份入口，
   不是第二套考试运行时。
-- **amends [ADR-030]**（具名范围，随本 ADR 转 ACCEPTED 生效）：
+- **amends [ADR-030]**（具名范围，已随本 ADR 转 ACCEPTED 生效）：
   1. **D3 准入凭据与准入会话的来源字段。** D3 把名册行列为 `admission_credentials`
      与 `admission_sessions` 的必填锚点；本 ADR 放宽为"恰有一个授予来源
      （名册行、临时票据、LaunchGrant 三者居其一）"，机制条款不变（D1）。
@@ -266,11 +274,11 @@ ADR-030 已经把账号入场（Mode A）与名册入场（Mode B）收敛到同
 ### 为什么现在决策
 
 ADR-030 的首个切片（Mode A + Mode B）已合入 `master`，其范围声明把 #645 的其余
-验收留给 Mode C 与 Mode D。本 ADR 把这两个单元成文为可评审、可施工的决策，
-供 Owner 裁决；任何"已满足 #645 全部验收"的表述在本 ADR 被 ACCEPTED 并实现之前
+验收留给 Mode C 与 Mode D。本 ADR 把这两个单元成文为可评审、可施工的决策；
+任何"已满足 #645 全部验收"的表述在本 ADR 与其 follow-up（#1097）实现之前
 都不成立。
 
-## Decision（PROPOSED — 待 Owner 采纳后具约束力；"获准后"标明尚未实现）
+## Decision（ACCEPTED，2026-12-12；"获准后"标明尚未实现）
 
 ### D0 — 总则：一条作答路径、四个准入入口
 
@@ -631,17 +639,20 @@ BOUND / UNBOUND
   `(issuer, subject)` 已绑到别的档案 → `EXTERNAL_IDENTITY_CONFLICT`。档案归并是
   独立决策（ADR-030 Independent boundaries 第 7 项）。
 - **临时档案的绑定必须有持票核验依据。** 临时档案（`source = 'provisional'`）没有
-  账号、没有名册行，也没有任何可核对的身份资料。凡把一个账号或外部身份关联到
-  临时档案，都必须要求考生**出示其已消费票据**（明文，只经请求体提交），并由
+  账号、没有名册行，也没有任何可核对的身份资料。凡**首次**把账号或外部身份
+  关联到临时档案，以及外部身份轴的两段式改绑把 `to` 指向临时档案，都必须要求
+  考生**出示其已消费票据**（明文，只经请求体提交），并由
   服务器核验：按摘要找到票据、`consumed_at`
   非空、且该票据创建的会话所属档案（`admission_sessions.created_by_credential_id`
   → `candidate_profile_id`，即 D2.7 第 1 步所依赖的同一条查询）恰是本次要绑定的
-  目标档案。本条适用于三条命令：从 `UNBOUND` 出发的普通 bind——账号轴的
-  `candidate.binding.bind` 与外部身份轴的 `integration.identity_binding.bind`——
-  以及外部身份轴的两段式改绑把 `to` 指向临时档案时的复核命令（D5.1；绑定在
-  复核时生效，核验也在复核时做）。账号轴的 `rebind` 要求档案已绑定账号
+  目标档案。前者覆盖两条命令：从 `UNBOUND` 出发的普通 bind——账号轴的
+  `candidate.binding.bind` 与外部身份轴的 `integration.identity_binding.bind`；
+  后者即改绑的复核命令（D5.1；绑定在复核时生效，核验也在复核时做）。账号轴的
+  `rebind` 要求档案已绑定账号
   （`packages/domain/src/admission.ts:144-148`），不能把未绑定的临时档案首次
-  关联到账号。未知、未消费与不相符的票据一律同形 409，不写入绑定。这与 D2.7 的
+  关联到账号；已绑定账号的临时档案在账号轴上的后续改绑沿上文 ADR-030 的既有
+  复核语义，本 ADR 不为其追加持票要求。未知、未消费与不相符的票据一律同形
+  409，不写入绑定。这与 D2.7 的
   恢复核验同构：已消费票据既是恢复 selector，也是"这名持票人就是这个匿名档案"
   的唯一证据。**严禁**工作人员在没有持票证明的情况下把一个匿名档案指定给任何
   人——那等于把该档案名下的 attempt 与成绩划给任意人。这些命令的同事务
@@ -1203,7 +1214,7 @@ enrollment）。审计失败则整个启动回滚。
   `/admission-sessions/redeem` 是本 ADR 仅有的两个**只凭一次性 bearer 凭据**就能
   签发会话的匿名端点；`/admission-sessions/recovery-claim` 同样匿名可达并签发
   会话，但另需已审批的请求行与 `recovery-device` Cookie
-  （`apps/api/src/routes/admissionRecovery.ts:237-270`）。三者都**不得加入任何
+  （`apps/api/src/routes/admissionRecovery.ts:271-302`）。三者都**不得加入任何
   CSRF 豁免**：同源校验一律适用，且只接受 JSON 请求
   体（表单编码不被解析，`apps/api/src/plugins/security.ts:114-140`）。请求携带的
   既有会话只用于拒绝、绝不被静默替换——两道 Cookie 门见 SI5；会话令牌只由服务器
@@ -1314,11 +1325,12 @@ launch_grants
    （`apps/api/src/orchestrators/leaseTakeoverExecution.ts:223-225`）、操作员授权
    （`packages/exam-engine/src/operatorGrant.ts:205-209`）与中断恢复
    （`packages/exam-engine/src/restoreInterruption.ts:295-301`）。取考试行
-   `FOR SHARE` 的两处 seam：截止对账——考生保存 / 恢复与交卷评分都会经过，调用见
-   `apps/api/src/routes/attempts.candidate.ts:1136`、
-   `apps/api/src/orchestrators/submitAndGradeAttempt.ts:277`，取锁见
-   `packages/exam-engine/src/deadlineReconciliation.ts:237-238` 与
-   `packages/exam-engine/src/deadlineReconciliation.ts:405`——以及终态评分
+  `FOR SHARE` 的两处 seam：截止对账——考生保存 / 恢复与交卷评分都会经过，调用见
+  `apps/api/src/routes/attempts.candidate.ts:1136`、
+  `apps/api/src/routes/attempts.candidate.ts:1325`、
+  `apps/api/src/orchestrators/submitAndGradeAttempt.ts:277`，取锁见
+  `packages/exam-engine/src/deadlineReconciliation.ts:237-238` 与
+  `packages/exam-engine/src/deadlineReconciliation.ts:405`——以及终态评分
    （`packages/exam-engine/src/grading.ts:273-277`）。`FOR SHARE` 与 `FOR UPDATE`
    都和领取持有的考试行 `FOR UPDATE` 冲突。新建 attempt 的开考路径先取考试行、
    之后才插入 attempt 行
@@ -1872,7 +1884,7 @@ atomic）：**
 | `integration.candidate.provision` | 操作员 | 新建档案 | `source = 'federated'`、`user_id = NULL`；不得含 `fields` |
 | `integration.exam_binding.create` / `.update` / `.revoke` | 操作员 | 考试绑定 | `examId`、`issuerId`、JIT 变更前后值 |
 | `integration.identity_binding.bind` / `.unbind` | 操作员 | 身份绑定 | 依据、前后指向的档案 |
-| `integration.identity_binding.rebind.request` / `.rebind.cancel` / `.rebind.approve` / `.rebind` | 请求者 / 取消者 / 复核者 | 改绑请求 → 身份绑定 | 请求行 id、`requested_by`、前后档案；目标为临时档案时另含持票核验的 `credentialId`（D2.6） |
+| `integration.identity_binding.rebind.request` / `.rebind.cancel` / `.rebind.approve` / `.rebind` | 请求者 / 取消者 / 复核者 | 改绑请求 → 身份绑定 | 请求行 id、`requested_by`、前后档案；`to` 为临时档案时 `.rebind.approve` 与 `.rebind` 两条审计另含持票核验的 `credentialId`（D2.6） |
 | `integration.launch.redeem` | `candidate:<candidateId>` | LaunchGrant 行 | `issuerId`、`examId`、`sessionId`、是否取代了旧会话；**不含**令牌 |
 | `integration.jit.provision` | `issuer:<issuerId>` | 新建档案 | 建立了哪些对象、`launchGrantId` |
 | `integration.result_delivery.dead` / `.cancel` / `.requeue` | 死信与失效为系统合成身份；重排为操作员 | 投递行 | `attemptCount`、错误类别或 `cancel_reason`；**不含**上游响应体 |
@@ -2117,9 +2129,15 @@ D12 的 `req.body.token`
     滑动刷新（ADR-030 的 as-built 记录：`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:264-266`），
     ADR-030 D3 的连续性策略只覆盖名册会话（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:468-484`）。
     "通用账号令牌在 attempt 在途时自然到期"的行为不由本 ADR 定义；#645 AC12 /
-    AC14 的 Mode A 部分仍是 follow-up（见「#645 追溯表」）。
+    AC14 的 Mode A 部分仍是 follow-up（由 Issue
+    [#1097](https://github.com/jnhu76/exam/issues/1097) 承接；见「#645 追溯表」）。
 
-## Open questions（待 Owner 裁决；正文按默认推荐方案书写）
+## Open questions（Owner 已于 2026-12-12 逐项裁决；裁决已随 ACCEPTED 生效）
+
+**Owner 裁决（2026-12-12）：Q1 = a，Q2 = a，Q3 = a**——均取下表的默认推荐
+方案，记录见 PR `#1096` 的 Owner 确认评论
+（https://github.com/jnhu76/exam/pull/1096#issuecomment-7653167815）。下表的
+选项与后果原文保留，作为裁决依据。
 
 | # | 待裁决项 | 选项与后果 | 默认推荐 |
 | --- | --- | --- | --- |
@@ -2222,14 +2240,14 @@ D12 的 `req.body.token`
 
 ## Acceptance / stop conditions
 
-**获准前停止条件（本 ADR 为 PROPOSED 期间适用）：**
+**实现前约束（EXSEM-019）：**
 
 - 临时票据、LaunchGrant、签发方、外部绑定、外部结果 Outbox 与投递循环在产品代码
   中零写入、零 Schema 变更；
 - 三个产品能力只允许出现在目录登记讨论中，不得进入任何部署的有效配置，不得以
   任何保留值声称"已支持"（EXSEM-019）。
 
-**获准后，实现切片必须以真实 PostgreSQL 与最接近契约的层级逐条证明：**
+**实现切片必须以真实 PostgreSQL 与最接近契约的层级逐条证明：**
 
 1. 临时票据：两台设备并发兑换同一票据恰一台成功；同形拒绝不可区分；一次兑换恰
    创建一行档案、一行 enrollment、一行会话与一行审计；对已消费票据的撤销返回
@@ -2313,14 +2331,14 @@ D12 的 `req.body.token`
 
 以上任何一条要求修改 EXSEM 冻结语义或 Accepted ADR 时，停止并走显式
 superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030`、
-`amends ADR-010` 与 `specializes ADR-021` 随本 ADR 的 ACCEPTED 文本一并生效，
+`amends ADR-010` 与 `specializes ADR-021` 已随本 ADR 的 ACCEPTED 文本生效，
 不在此停止条件内。
 
 ---
 
 ## 独立安全威胁分析矩阵
 
-**来源与转写规则。** 本表是独立安全评审员对 ADR-031 设计稿产出的威胁分析，按评审输出**原样转写**：威胁类别、攻击、设计控制、剩余风险与接受的边界、严重度、是否要求改设计六列均取自评审员原文；不删行、不弱化、不改写结论（表中 `|` 已转义）。主笔的补充只写在表后的「主笔说明」段，不混入评审员原文。评审过程与各轮结论见「独立评审记录」。
+**来源与转写规则。** 本表是独立安全评审员对 ADR-031 设计稿产出的威胁分析，按评审输出**原样转写**：威胁类别、攻击、设计控制、剩余风险与接受的边界、严重度、是否要求改设计六列均取自评审员原文；不删行、不弱化、不改写结论（表中 `|` 已转义）。主笔的补充只写在表后的「主笔说明」段，不混入评审员原文。评审过程与各轮结论见[独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md)。
 
 | # | 威胁类别 | 攻击（评审员原文） | 设计控制（评审员原文） | 剩余风险与接受的边界（评审员原文） | 严重度 | designChangeRequired（评审员原文） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -2364,15 +2382,15 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 2. **`integration.candidate.provision` 的速率限制 / 配额**（第 16 行）：provision 是首轮 Admin-only 的认证命令、逐条审计，另设每路由限流（取值须容纳考前批量供给），只界定失控脚本或被劫持会话的创建速率；本 ADR **不设档案数量配额**。第 16 行“可无限创建无账号档案”因此收窄为“不设数量配额”，“Admin-only、数据污染面需运维约束”不变。条款见 D5.1「E0 的档案供给」。
 3. **投递循环的按签发方并发上限**（第 25 行）：第 25 行残余里的“没有 per-issuer circuit breaker 或并发上限”，其中并发上限一项已由 D8.4 的按签发方上限取代；“没有 circuit breaker”与“DNS 解析挂起未讨论”两点不变。
 4. **恢复领取与引擎路径的反向边**（第 17、19 行所涉的恢复领取）：领取先锁考试行、再经外键对在考 attempt 取 `FOR KEY SHARE`，与引擎“先 attempt 行、后考试行”互逆成环；处置是不改锁序、以 `40P01` 全局重试收敛（领取事务幂等）。第 17、19 行“设计控制”列引用的统一锁序不变。条款见 D7「锁序的两个边界」。
-5. **临时档案绑定的持票核验**（第 15 行所涉的临时目标）：把账号或外部身份关联到临时档案的三条命令——账号轴 bind、外部身份轴 bind、以及两段式改绑把 `to` 指向临时档案时的复核——都必须出示该档案兑出的已消费票据（D2.6）；第 15 行“把外部 subject 绑到别人的档案”对临时目标因此收窄为“还须持有该档案的已消费票据”。条款见 D2.6、D5.1。
+5. **临时档案绑定的持票核验**（第 15 行所涉的临时目标）：把账号或外部身份**首次**关联到临时档案的两条 bind 命令，以及两段式改绑把 `to` 指向临时档案时的复核，都必须出示该档案兑出的已消费票据（D2.6）；第 15 行“把外部 subject 绑到别人的档案”对临时目标因此收窄为“还须持有该档案的已消费票据”。条款见 D2.6、D5.1。
 
 ---
 
 ## #645 追溯表
 
-**范围与状态。** 本表把 Issue #645 的 17 项必需设计产出与 21 条验收标准逐条映射到本 ADR 的章节。本 ADR 是 Design-Only：要求运行期行为或实现证据的条目一律标为「设计已覆盖，实现待后续 PR」，不得读作已满足；第 17 项与第 21 条（独立评审前不得施工）指向文末「独立评审记录」。原文摘要为英文条目要点，不改变 Issue 的规范含义。
+**范围与状态。** 本表把 Issue #645 的 17 项必需设计产出与 21 条验收标准逐条映射到本 ADR 的章节。本 ADR 是 Design-Only：要求运行期行为或实现证据的条目一律标为「设计已覆盖，实现待后续 PR」，不得读作已满足；第 17 项与第 21 条（独立评审前不得施工）指向[独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md)。原文摘要为英文条目要点，不改变 Issue 的规范含义。
 
-**覆盖结论（不得读作全部满足）。** 21 条验收标准中，**19 条**的设计由本 ADR（Mode C/D）与 ADR-030（Mode A/B）共同覆盖；**AC12 与 AC14 只有 Mode C/D 与 Mode B 的部分被覆盖**——Mode A 下通用账号令牌在 attempt 在途时到期/重连的行为没有定义，ADR-030 只记 24h 覆盖“大部分”考试时长（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:264-266`）。这两项的 Mode A 部分记为 follow-up（Independent boundaries 第 11 项），本 ADR **不声称** 21 条验收标准已全部满足。设计产出中，**第 9 项**沿用这一未覆盖口径（Mode A 的连续性），**第 15 项**也有一部分不由本 ADR 覆盖：D14 只记录新增的三条包络，账号/名册的包络仅作对照（账号归 #587 的登录包络，名册在 ADR-030 中没有独立性能包络章节），其性能目标仍需各自的权威或后续决策。第 12 项（威胁分析）由 28 行矩阵完整覆盖，第 14 项（迁移兼容）设计已覆盖、实现待后续 PR。该缺口（Mode A 通用账号令牌在途到期/重连）需要 Owner 决定是否扩展账号会话包络，属于 Q1–Q3 之外的后续裁决；本 ADR 只把它记录为 follow-up，不写成已覆盖。因此**本提交不能关闭 #645 的 AC12/AC14 的 Mode A 部分、设计产出第 9 项的 Mode A 部分与第 15 项的账号/名册包络部分；#645 保持 OPEN**，直到这些 follow-up 有独立裁决与实现。
+**覆盖结论（不得读作全部满足）。** 21 条验收标准中，**19 条**的设计由本 ADR（Mode C/D）与 ADR-030（Mode A/B）共同覆盖；**AC12 与 AC14 只有 Mode C/D 与 Mode B 的部分被覆盖**——Mode A 下通用账号令牌在 attempt 在途时到期/重连的行为没有定义，ADR-030 只记 24h 覆盖“大部分”考试时长（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:264-266`）。这两项的 Mode A 部分记为 follow-up（Independent boundaries 第 11 项），本 ADR **不声称** 21 条验收标准已全部满足。设计产出中，**第 9 项**沿用这一未覆盖口径（Mode A 的连续性），**第 15 项**也有一部分不由本 ADR 覆盖：D14 只记录新增的三条包络，账号/名册的包络仅作对照（账号归 #587 的登录包络，名册在 ADR-030 中没有独立性能包络章节），其性能目标仍需各自的权威或后续决策。第 12 项（威胁分析）由 28 行矩阵完整覆盖，第 14 项（迁移兼容）设计已覆盖、实现待后续 PR。该缺口（Mode A 通用账号令牌在途到期/重连）需要 Owner 决定是否扩展账号会话包络，属于 Q1–Q3 之外的后续裁决；本 ADR 只把它记录为 follow-up，不写成已覆盖，由 Issue [#1097](https://github.com/jnhu76/exam/issues/1097) 承接。因此**本 ADR 不能关闭 #645 的 AC12/AC14 的 Mode A 部分、设计产出第 9 项的 Mode A 部分与第 15 项的账号/名册包络部分；#645 保持 OPEN**，直到这些 follow-up 有独立裁决与实现。
 
 ### Required design output（17 项）
 
@@ -2394,7 +2412,7 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 | 14 | migration compatibility with the existing account-candidate path | D13 | Schema 清单、契约兼容、默认部署回归与两段回退。设计已覆盖，实现待后续 PR。 |
 | 15 | performance envelope/test plan for each admission mode | D14 | D14 记录本 ADR 新增的三条包络（不冻结任何性能数字）：PROVISIONAL 与 FEDERATED 含 start 时的 attempt 创建/准入；EXTERNAL_RESULT_DELIVERY 是后台循环，明确不含考生请求路径成本。同表把 ACCOUNT_LOGIN（#587，不因本 ADR 改变）与 ROSTER_ADMISSION（Mode B，仅作**回归对照**、本 ADR 不重新冻结）列入对照。D14 的测试计划包含账号/名册相关的**回归场景**（双主体 409/503、清场 × 临时兑换、清场 × D7 launch 等），但**不含账号/名册的性能测试**；账号/名册的包络只作对照；默认部署回归（逐字段一致）由本文 **Acceptance / stop conditions 第 12 条**验收（**不是 #645 AC12，也不在 D14 测试计划内**）。设计已覆盖（新增三条）；账号/名册只作对照、**不由本 ADR 覆盖其包络**，实现待后续 PR。 |
 | 16 | relation to #678 Simple / General product profiles | Relationships、D11.1、Rejected alternatives | 准入机制与产品预设正交；三个能力经 ADR-022 通道登记，不进入默认预设。设计已覆盖。 |
-| 17 | independent semantic/security review before code | 「独立评审记录」 | 独立语义/威胁/引用评审已完成（终轮全部通过）；施工仍受 PROPOSED 状态与后续实现 PR 门禁约束。设计已覆盖。 |
+| 17 | independent semantic/security review before code | [独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md) | 独立语义/威胁/引用评审已完成（终轮全部通过）；施工按「Acceptance / stop conditions」在后续实现 PR 中逐条证明。设计已覆盖。 |
 
 ### Acceptance criteria（21 条）
 
@@ -2420,59 +2438,4 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 | 18 | #587 account-login performance remains a separate concern | I3、D14 | 准入包络分离、不走 Argon2。设计已覆盖。 |
 | 19 | #678 Product Profile semantics remain orthogonal to admission mechanism | Relationships、D11.1、Rejected alternatives | 能力经 ADR-022 通道登记，不进入预设默认值。设计已覆盖。 |
 | 20 | no second grading/Attempt/answer authority is introduced | I2 | 禁止复制作答语义、禁止来源分支。设计已覆盖。 |
-| 21 | implementation is blocked until the design receives independent semantic/security review | 「独立评审记录」、Status | 独立评审已完成（终轮全部通过）；在 Owner 裁决 Q1–Q3 并转 ACCEPTED 之前仍不授权施工。设计已覆盖。 |
-
----
-
-## 独立评审记录（#645 设计产出第 17 项的证据）
-
-**事实。** 本节只承担 #645 设计产出第 17 项要求的"独立评审已完成、结论如何"这一
-证据：本 ADR 的**规范决策在 Decision 各节**，本节不是第二份设计文档，也不把
-轮次/计数写成任何长期约束。本 ADR 在定稿前由**未参与撰写**的评审上下文做了三项独立工作：独立语义评审、独立安全威胁分析与引用核对（含机械引用核对）。轮次与计数按评审侧记录原样列出；每轮发现的具体文本由评审材料归档，本节不重复，只记录结论、计数与设计稿阶段的主要修订方向，避免把评审记录写成第二份设计文档。
-
-| 轮次 | 结论 | 语义（blocking / major / minor） | 安全（blocking / major / minor） | 引用（blocking / major / minor） | 机械核对 |
-| --- | --- | --- | --- | --- | --- |
-| 第 1 轮 | 未通过 | 2 / 11 / 9 | 9 / 4 / 6 | 1 / 0 / 5 | 通过 |
-| 第 2 轮 | 未通过 | 1 / 6 / 11 | 10 / 2 / 4 | 0 / 1 / 6 | 通过 |
-| 第 3 轮 | 未通过 | 0 / 2 / 3 | 2 / 2 / 4 | 1 / 1 / 1 | 通过 |
-| 第 4 轮 | 未通过 | 0 / 0 / 5 | 1 / 2 / 2 | 0 / 0 / 0 | 通过 |
-| 第 5 轮 | 未通过 | 0 / 0 / 2 | 1 / 0 / 2 | 0 / 0 / 0 | 通过 |
-| 第 6 轮 | 未通过 | 0 / 0 / 2 | 1 / 0 / 2 | 0 / 0 / 0 | 通过 |
-| 第 7 轮 | 未通过 | 0 / 0 / 1 | 1 / 1 / 2 | 0 / 0 / 0 | 通过 |
-| 第 8 轮 | 未通过 | 0 / 0 / 1 | 1 / 0 / 2 | 0 / 0 / 0 | 通过 |
-| 第 9 轮 | 全部通过 | 0 / 0 / 1 | 0 / 0 / 3 | 0 / 0 / 0 | 通过 |
-
-第 9 轮（定稿轮）的安全评审威胁分析矩阵共 **28 行**；该矩阵即本文「独立安全威胁分析矩阵」。
-
-**主要修订方向（跨轮汇总，按最终 diff 归纳）。** 不把逐轮发现原文搬进 ADR，只列被评审推动、最终落进正文的设计方向：
-
-- **准入来源与身份：** 准入凭据类型改为派生（不落判别列）；`candidateId` 永不为 NULL；E0 的档案供给拆成 `provision` + `bind` 两条命令。
-- **恢复与连续性：** 临时恢复改用已消费票据作为 selector（TTL 过后仍有效）；审批与领取各自重做授权判定（考试状态、名册准入开关、签发方与绑定）；联邦离线恢复改为 `handoffCode` + 两段式人工复核。
-- **信任根：** 签发方公钥/算法独立权限、`key_fingerprint`、默认立即切换与有界重叠窗口、重新启用要求密钥已轮换；Pull 密钥拆出独立权限。
-- **结果集成：** 服从发布门、投影数据源冻结为 attempt + 绑定、Outbox 领取与发送双复核、`cancelled` 与重新武装、签名 JWS 带 `kid`、Pull 读取审计与对账要求。
-- **锁序与并发：** 统一锁序（考试行 → 签发方 → 考试绑定 → 身份绑定 → 考生档案 → 准入会话）覆盖 launch、兑换、恢复的审批/领取、禁用、绑定/改绑、清场、投递，并补并发矩阵。
-- **契约与迁移：** 三处既有响应放宽 `rosterEntryId` 与来源；`operationId` 保持部署级；恢复请求行新增字段与唯一索引；命令级谓词收紧列入 D13。
-
-**评审员未能核实（设计稿第 1 轮·语义评审员原文）：**
-
-- 评审开头指定的 /tmp/pr2-survey/issue645-body.md 与 /tmp/pr2-survey/issue645-comments.md 不存在（ls 失败）；我改用 `gh issue view 645 --json number,title,state,body,comments` 取得了 Issue 正文与 2 条评论（jnhu76 2026-11-25、2026-12-11），并提取到 /tmp/i645-body.md、/tmp/i645-comments.md。
-- ADR-030 修订中「Owner 已确认；PR #1095 审查提出」与「2026-12-12 修订」没有仓库内证据（PR 评论/Owner 记录不在仓库），未核实；ADR-030 的 Date/Status 与 README 的 amended 标注与该修订一致。
-- ADR-031 的 Q1–Q3 尚无 Owner 裁决，全文为 PROPOSED；我没有核实任何裁决。
-- ES256/ECDSA 签名随机化是标准密码学性质，本轮没有在仓库中实际执行 jsonwebtoken 的 ES256 签名/验证来复现；也没有核实已安装的 jsonwebtoken 版本对 ES256 的支持。
-- 按指示未运行 `pnpm verify`、任何测试、数据库、E2E 或 `pnpm lint:arch`；所有结论均来自文档与代码阅读，不是执行结果。
-- 提议的 schema（external_issuers、external_identity_bindings、external_exam_bindings、launch_grants、external_result_outbox）、CHECK/FK 与迁移未在 PostgreSQL 上执行验证。
-- 没有读 docs/SPEC.md、docs/architecture/authorization.md、docs/architecture/frontend.md、docs/standards/ui-system.md，也没有读 ADR-010/ADR-012/ADR-021/ADR-022 全文，只读了与 ADR-031 引用、冲突判断直接相关的章节。
-- 没有核实 ADR-030 D6 第一批切片中「无账号导出/阅卷工作面」的 as-built 是否已覆盖临时考生；ADR-031 D2.8 的可行性依赖该项。
-
-**说明。** 第 1 条是第 1 轮的临时环境状态：评审上下文随后读取了评审提取的
-/tmp/i645-body.md 与 /tmp/i645-comments.md 并完成 #645 追溯表；其余条目在定稿
-轮仍成立（Owner 裁决、PostgreSQL/ES256/命令未执行等）。本节是 #645 第 17 项
-要求的评审证据，不是施工日志：它只保留轮次、结论、计数与跨轮修订方向；逐轮
-发现的原文与逐条修复**没有**随本 ADR、#645 或 PR 归档，只存在于评审当时的运行
-记录里，需要原文时须回到该记录。
-第 9 轮语义 0/0/1 与安全 0/0/3 的 minor 已在 Commit 2.2 中处置（例如 D8.6 形态
-(a) 已改为按固定周期对账、D5.2 锁序已对齐）；本表保留定稿轮的计数，不回填。
-本节随本 ADR 转 ACCEPTED 时整体迁入 `docs/archive/`，并在 ADR 保留一句指向；
-届时只需移动文字、不改设计条款。
-
-**评审结论的效力。** 独立评审的通过只说明设计稿通过了本轮语义、安全与引用核对，不等于 Owner 采纳：ADR 状态仍为 **PROPOSED**，Q1–Q3 待 Owner 裁决（见「Open questions」）。
+| 21 | implementation is blocked until the design receives independent semantic/security review | [独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md)、Status | 独立评审已完成（终轮全部通过）；Owner 已裁决 Q1–Q3，ADR 已于 2026-12-12 转 ACCEPTED，施工在实现 PR 中按 Acceptance 逐条证明。设计已覆盖。 |
