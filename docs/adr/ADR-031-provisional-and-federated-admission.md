@@ -87,11 +87,12 @@ Mode B（名册）的权威是 ADR-030，本文不重述、不改写其条款。
   的答案完整性语义不变；本 ADR 只为 Mode C / Mode D 定义"会话如何重新取得"，
   不触碰其保存/恢复协议。"恢复操作必须证明调用者仍持有参与者授权"由
   `CandidateActor` 加（按考试策略）租约代际承担（D9、D10）。
-- **depends on [ADR-003](ADR-003-job-queue.md)** — 外部结果投递属 A 类
-  "投递/副作用队列"（`docs/adr/ADR-003-job-queue.md:54`）：投递意图、载荷与投递
-  状态持久化在 PostgreSQL 的工作负载专属 Outbox 中；入队由收敛扫描在业务事务
-  **之外**完成（D8.3），因为 ADR-003 Class A 的事务内入队条件是"投递意图只在业务
-  事务内可得"，而本 ADR 的投递意图由已持久事实确定（`docs/adr/ADR-003-job-queue.md:164-180`）。
+- **depends on [ADR-003](ADR-003-job-queue.md)** — 外部结果投递属于 ADR-003 分类中的
+  A 类，即投递 / 副作用队列（`docs/adr/ADR-003-job-queue.md:54`）：投递意图、载荷
+  与投递状态持久化在 PostgreSQL 的工作负载专属 Outbox 中；入队由收敛扫描在业务
+  事务**之外**完成（D8.3）。ADR-003 对 A 类的要求是投递意图须与业务状态原子时才
+  在业务事务内入队（`docs/adr/ADR-003-job-queue.md:166-170`，此处为译文）；本 ADR
+  的投递意图由已持久事实确定，不属于该情形。
   通用队列平台仍 Deferred，PostgreSQL 是默认持久权威，Redis 不承载任何投递
   真相（`docs/adr/ADR-003-job-queue.md:86-93`）。本 ADR 不 supersede ADR-003。
 - **related [ADR-011](ADR-011-notification-and-email-delivery.md)** — 邮件 Outbox
@@ -423,6 +424,11 @@ admission_session_recovery_requests
   系统无从识别；按 `candidateId` 计的冻结策略（重考次数、及格后停考）因此**不
   约束自然人**。需要按人限制重考的考试不得使用临时准入——该判断由考务在签发
   票据时负责，系统不提供也不声称提供这种约束。
+- **成绩不对到实名自然人。** 临时考生的 attempt、答案、评分与成绩交付只归属
+  `(organizationId, candidateId)`；Exam 不持有其真实身份，成绩在设计上**不对到
+  实名自然人**，这是 Mode C 的既定语义而不是待补的缺口。需要实名成绩的考试不得
+  只以临时票据入场。考生事后按 D2.6 绑定账号或外部身份的，展示与报表自此按
+  D2.6 读取当前身份资料；在此之前，成绩只对应一个匿名的 `candidateId`。
 
 #### D2.2 票据即准入证明
 
@@ -536,6 +542,30 @@ admission_session_recovery_requests
   传入来源（现状绕开投影、直接查名册行并回退"名册考生"，
   `apps/api/src/routes/auth.ts:714-743`；API 侧载荷见
   `apps/api/src/lib/candidateDisplay.ts:14-56`）。
+- **无账号会话的展示短码按来源生成。** `/auth/me` 会话分支现状把 `username` 合成
+  为固定的 `roster-` 前缀（`apps/api/src/routes/auth.ts:735`），临时与联邦会话
+  套用会得出错误的来源。获准后必须按来源合成：临时来源形如
+  `provisional-<candidateProfileId 前 8 位>`，联邦来源使用不含签发方标识与
+  `externalSubject` 的中性前缀（如 `federated-<candidateProfileId 前 8 位>`）；
+  线格式不变（`username` 仍是字符串，`packages/contracts/src/auth.ts:96`）。短码
+  取自服务器生成的随机 `candidateProfileId`，**只用于展示与考务控制台的单人
+  处置区分**——占位同为"临时考生"的多名考生靠它区分，撤销会话等处置才能落到
+  对的人身上。它不是凭据，也**绝不是入场或恢复的 selector**：入场只认票据 /
+  LaunchGrant，恢复只认已消费票据 / `handoffCode`（D2.1、D2.7），知道短码不授予
+  任何能力。控制台侧"票据 → 会话 → 考生"的直接链路见 D13 的 `credentialId`。
+- **施工前置条件：无账号障碍以 `user_id` 判据全库重扫。** ADR-030 D6 列出的四类
+  无账号障碍（JOIN 缺席、`leftJoin` + fail-closed、EXISTS 过滤、归属判据 / wire
+  契约 / 写侧依赖，
+  `docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:853-875`）必须
+  先落地，Mode C / D 才能施工；重扫与改造的唯一判据是
+  `candidate_profiles.user_id` 是否为空，**不得以 `source === 'roster'` 或
+  `roster_entry_id` 写死**——临时与联邦档案同样 `user_id` 为空，却没有名册行。
+  两处现网位置必须同步修正：恢复视图对无名册档案的展示名回退 `"-"`
+  （事故聚合 `packages/db/src/repository/recoveryRepo.ts:972`、恢复队列
+  `packages/db/src/repository/recoveryRepo.ts:2471`），违反上面的"禁止用 `"-"`
+  冒充姓名"；审计 actor 名只按名册行水合
+  （`apps/api/src/lib/candidateDisplay.ts:80-98`），临时与联邦考生会被显示成
+  "名册考生"。
 - **保留期不特殊化。** 临时档案与其他来源档案适用同一保留与清理规则，不因"临时"
   而单独缩短或延长；本 ADR 不引入任何档案清理路径。
 - **考试范围。** 档案是机构级档案，授权是单场考试的（`examScope = single`）。
@@ -598,8 +628,23 @@ BOUND / UNBOUND
   目标账号已有本机构档案 → `CANDIDATE_IDENTITY_CONFLICT`；目标
   `(issuer, subject)` 已绑到别的档案 → `EXTERNAL_IDENTITY_CONFLICT`。档案归并是
   独立决策（ADR-030 Independent boundaries 第 7 项）。
-- **绑定时点不限**：开考前、作答中、交卷后都可以。绑定永不改写既有 attempt 的
-  `candidateId`（EXSEM-015）。
+- **临时档案的绑定必须有持票核验依据。** 临时档案（`source = 'provisional'`）没有
+  账号、没有名册行，也没有任何可核对的身份资料。它从 `UNBOUND` 走普通 bind——
+  无论账号轴的 `candidate.binding.bind` 还是外部身份轴的
+  `integration.identity_binding.bind`——都必须要求考生**出示其已消费票据**
+  （明文，只经请求体提交），并由服务器核验：按摘要找到票据、`consumed_at`
+  非空、且该票据创建的会话所属档案（`admission_sessions.created_by_credential_id`
+  → `candidate_profile_id`，即 D2.7 第 1 步所依赖的同一条查询）恰是本次 bind 的
+  目标档案。未知、未消费与不相符的票据一律同形 409，不写入绑定。这与 D2.7 的
+  恢复核验同构：已消费票据既是恢复 selector，也是"这名持票人就是这个匿名档案"
+  的唯一证据。**严禁**工作人员在没有持票证明的情况下把一个匿名档案指定给任何
+  人——那等于把该档案名下的 attempt 与成绩划给任意人。两条 bind 命令的同事务
+  审计 metadata 必须包含核验依据 `credentialId`，不得含票据明文或摘要（D12）。
+  票据遗失时没有替代核验路径，与 D2.7 的"票据与设备都丢失时没有恢复路径"是
+  同一代价。
+- **绑定时点不限**：开考前、作答中、交卷后都可以（临时档案只可能在兑换之后
+  存在，且在每个时点都须持票核验）。绑定永不改写既有 attempt 的 `candidateId`
+  （EXSEM-015）。
 - **证据保留**：票据签发、兑换、撤销与会话事件的审计行（append-only）加绑定事件
   账本（`audit_logs` 中的操作者、依据、前后指向）。匿名状态本身没有可保留的身份
   字段；禁止为此冻结任何额外资料，`AUDIT_GRADE_IDENTITY_POLICY` 不变。
@@ -649,7 +694,10 @@ selector 就是票据本身：**已消费的票据仍是恢复 selector，但不
    没有其它未吊销会话；任一不满足即同形 409。禁止把审批时的判定当作领取时的
    前提——审批之后开启名册准入、取消考试或撤销会话都在这里被挡住。联邦行另有
    D7 的部分唯一索引兜底；临时行的兜底只有档案行锁与这次查询，没有数据库级
-   唯一约束。
+   唯一约束。本步在持有考试行锁时插入的新会话以在考 attempt 为
+   `bound_attempt_id`，会经外键对该 attempt 行取 `FOR KEY SHARE`，与引擎"先
+   attempt 行、后考试行"的顺序互逆；因此领取事务必须保持幂等可重试，以 `40P01`
+   全局重试为预期处置（D7「锁序的两个边界」第 1 条）。
 
 - **实现义务（与 as-built 的差异必须显式落地）。** 现状的 `recovery-request` 在
   考试未启用 `requireRosterAdmission` 时直接返回同形响应且不落行
@@ -693,7 +741,9 @@ selector 就是票据本身：**已消费的票据仍是恢复 selector，但不
 #### D2.8 结果与导出
 
 - 临时考生**必须**出现在本场成绩列表、阅卷工作面与发布门后的成绩交付导出里，
-  不得按来源过滤（ADR-030 D6 / C4 口径）；行数与统计一致。
+  不得按来源过滤（ADR-030 D6 / C4 口径）；行数与统计一致。这些行以
+  `(organizationId, candidateId)` 归属、按 D2.5 的来源占位展示：**成绩设计上不对
+  到实名自然人**（D2.1），成绩交付导出不得为临时考生伪造姓名或身份字段。
 - 自助查分不开放：准入会话的固定能力子集不含 `ScoreOwnView`
   （`packages/authz/src/presets.ts:280-289`）。交卷确认对本次会话可见；会话绑定
   终态 attempt 后按结束态处理。
@@ -968,7 +1018,14 @@ external_identity_bindings
   档案**（`Scope.Candidate`），不再隐式新建。as-built 的 `POST /candidates` 总是
   同时创建 `users` 行并要求口令（`apps/api/src/routes/candidate.ts:321-402`），
   不能用于无账号档案。E0 因此是"先 provision 再 bind"的两条命令；JIT 是同一写入
-  路径在启动事务内的自动触发（D6）。
+  路径在启动事务内的自动触发（D6）。**滥用边界。** provision 是经认证的工作人员
+  命令（首轮 Admin-only，D3.2），不在公开面；每次调用写一条同事务审计
+  （`integration.candidate.provision`，D12），逐条可计量、可追责。命令在全局限流
+  之上设每路由限流（写法同
+  `apps/api/src/routes/admissionRecovery.ts:54-56`；默认值是设计值，取值须容纳
+  考前为整场考生批量供给的正当用法），只用来界定失控脚本或被劫持会话的创建
+  速率，不是授权机制。本 ADR **不设档案数量配额**——配额属于容量语义，需要时
+  另行决策。
 - **单条 bind / unbind 的锁序。** bind 一律按 签发方行 → 身份绑定 → 目标档案
   取锁（即使目标档案不需要修改也要锁，以与 launch / 改绑串行）；unbind 只取
   签发方行 → 身份绑定，不触碰档案。两条命令都不得先锁档案再回头锁签发方或
@@ -980,7 +1037,8 @@ external_identity_bindings
   断言"，并**同时**授权该签发方读取该档案已可见结果的投影（D8.3 入队、D8.6
   Pull）。bind 命令的确认文案必须同时陈述这两项，审计 metadata 记录操作员声明
   已核对；bind 是核验后办理的特权命令，不是自助服务，也永不是登录或入场的
-  副作用。签发方被侵入时，它能启动与读取的范围恰是"其命名空间内已绑定的
+  副作用；目标为临时档案时，核验依据只能是持票（D2.6）。签发方被侵入时，它能
+  启动与读取的范围恰是"其命名空间内已绑定的
   subject"所对应的档案，伤害面由绑定关系界定，并由禁用签发方立即切断（D3.3）。
 - **两段式改绑的形状。** 请求 `external_identity_rebind_requests`：`id`、
   `organization_id`、`identity_binding_id`、`from_candidate_profile_id`、
@@ -1012,7 +1070,8 @@ external_identity_bindings
 - 禁止把复核者写成请求字段：复核端点只接受 `requestId`，复核者取自已认证的
   请求上下文（D3.2）。
 - **禁止删除绑定行**：`revoked` 是终态，历史以行与审计双重保留。
-- **临时档案绑外部身份**即 D2.6 的一条普通 bind，目标为该临时档案。
+- **临时档案绑外部身份**即 D2.6 的一条普通 bind，目标为该临时档案，并须满足
+  D2.6 的持票核验（票据不是该档案兑出的即拒绝）。
 - 绑定指向的档案可以已绑定账号；这不改变联邦会话的性质（它始终是考试范围的
   准入会话）。
 
@@ -1127,6 +1186,16 @@ enrollment）。审计失败则整个启动回滚。
   生产环境对非安全方法强制同源，跨站表单无法直接 POST 到 API（现状见
   `apps/api/src/plugins/security.ts:150-173`）。因此本 ADR **不采用**跨站
   `form_post`：为它开 CSRF 豁免等于给一个会签发会话的端点开会话替换缺口。
+  **公开入口的 Login CSRF / 会话固定边界。** `/federation/launch` 与
+  `/admission-sessions/redeem` 是本 ADR 仅有的两个匿名可达且会签发会话的端点，
+  两者都**不得加入任何 CSRF 豁免**：同源校验对它们一律适用，且只接受 JSON 请求
+  体（表单编码不被解析，`apps/api/src/plugins/security.ts:114-140`）。请求携带的
+  既有会话只用于拒绝、绝不被静默替换——两道 Cookie 门见 SI5；会话令牌只由服务器
+  生成、只经 `Set-Cookie` 交付，请求带来的任何会话标识都不被采纳为新会话，因此
+  没有会话固定。凭据是一次性 bearer：攻击者至多把**自己的**票据或 LaunchGrant
+  强加给一名尚无会话的受害者，每尝试一次烧掉一张，且得不到受害者的任何数据。
+  **边界**：同源校验现状只在生产模式启用
+  （`apps/api/src/plugins/security.ts:143`），非生产部署不受此控制。
 - **禁止**把 LaunchGrant 放进查询串；禁止服务端重定向时把 LaunchGrant 拼进
   `Location`；禁止把 LaunchGrant 写入日志、审计或 `launch_grants` 以外的任何表
   （表中只存其 `jti` 与各标识，不存令牌本体）。
@@ -1145,7 +1214,10 @@ launch_grants
 ```
 
 行在事务外永不更新、**永不删除**：它既是重放护栏，也是"谁在何时被授权进入这场
-考试"的证据。表中**没有** `session_id`：交付对象由会话行反向指向（见下），避免
+考试"的证据。**容量口径：**"永不删除"是重放控制与证据保留的语义要求，不是把
+`launch_grants` 当作无限增长的在线热表的假设——每次成功启动写入一行，写入速率
+以联邦入场的上界为界；长期按时间分区或归档的策略留待后续效能决策，本 ADR 不
+冻结。表中**没有** `session_id`：交付对象由会话行反向指向（见下），避免
 两张表互为外键；幂等复用一次既有会话的后续启动只以审计行记录交付对象。
 `candidate_profile_id` 的"插入后在同一事务内写定"是唯一的例外，原因是 JIT 路径
 必须先建档案才能写下归属。
@@ -1162,8 +1234,8 @@ launch_grants
 
 1. **锁下复核考试行**：D4.2 第 9 步已由 `exam_key` 解析出考试（只读预读）；事务内
    用 `findByIdForUpdate` 重读并确认仍为 `published` / `open`
-   （`packages/db/src/repository/examRepo.ts:317`）——考试行是所有入场/恢复路径的
-   串行化点，与 cancel、清场、其他兑换互斥。
+   （`packages/db/src/repository/examRepo.ts:317`）——考试行是临时 / 联邦入场与恢复
+   路径的串行化点，与 cancel、清场、其他兑换互斥。
 2. **锁下复核签发方**：`SELECT … FOR UPDATE` 并确认仍为 `enabled`——与禁用命令
    串行化，禁用若先提交，本次启动不得签出会话。
 3. **锁下复核考试绑定**仍为 `active`（并复核 `exam_key` 仍映射到第 1 步的考试）。
@@ -1182,10 +1254,14 @@ launch_grants
     会话）；如有 JIT，另写 `integration.jit.provision`。
 
 **跨路径锁序（规范性）。** 统一顺序是 **考试行 → 签发方行 → 考试绑定 →
-身份绑定 → 考生档案 → 准入会话**：不触及的资源跳过，绝不逆序获取。**任何经由
-入场/恢复入口创建或取代会话的路径都先锁考试行**，因此考试行是所有入场/恢复
-路径的串行化点；D3.3 的批量吊销不经过入场入口，按"签发方 → 其会话"执行，
-与这些路径在签发方/会话上的相遇顺序相同。只读预读（由 `exam_key` 解析考试、
+身份绑定 → 考生档案 → 准入会话**：不触及的资源跳过，绝不逆序获取。**任何签出
+或取代临时 / 联邦会话的路径，以及任何插入 `active` 联邦考试绑定的路径，都先锁
+考试行**，因此考试行是这些路径的串行化点；D3.3 的批量吊销不经过入场入口，按
+"签发方 → 其会话"执行，与这些路径在签发方/会话上的相遇顺序相同。名册路径不在
+此列，也不需要在：名册兑换锁名册行而不锁考试行
+（`apps/api/src/routes/admissionRedemption.ts:228`；考试只是普通读，
+`apps/api/src/routes/admissionRedemption.ts:183`），名册会话的重签同理。
+只读预读（由 `exam_key` 解析考试、
 由会话行取得考生等）可以在进入序列前发生，但进入序列后必须在锁下重读并复核。凡在一次事务里触及多类资源的
 路径都必须按表中顺序加锁：
 
@@ -1203,15 +1279,45 @@ launch_grants
 | D5.2 考试绑定创建 / 更新 / 撤销 | 考试行 → 签发方 → 更新 / 撤销时绑定行（创建插入新行） |
 | D5.1 两段式改绑的复核 | 签发方 → 身份绑定 → 目标 / 来源档案 |
 | D2.4 兑换 | 凭据 CAS（不属于资源类）→ 考试行 → 插入新档案 → 会话 |
-| D2.5 开启名册准入（清场） | 考试行（`findByIdForUpdate`，`apps/api/src/routes/admissionRoster.ts:888`）→ 只读检查绑定 / 会话 / 请求 / attempt；因为所有会签出会话的路径都先锁考试行，清场与它们串行 |
+| D2.5 开启名册准入（清场） | 考试行（`findByIdForUpdate`，`apps/api/src/routes/admissionRoster.ts:888`）→ 只读检查绑定 / 会话 / 请求 / attempt；因为所有签出或取代临时/联邦会话的路径与插入 `active` 联邦考试绑定的路径都先锁考试行，清场与它们串行（名册会话不在清场检查范围内） |
 | D8.4 结果投递 | 只锁 Outbox 行 |
 
 请求行与凭据行的 CAS 行锁不属于上述资源类，可在进入相应序列前获取。统一锁序
-是唯一的死锁预防条款：并发 launch / 复核 / 领取 / 禁用 / 绑定 / 清场只会
-串行等待（`lock_timeout` 到达时按既有事务失败映射），不会互相持锁等待；禁止
-在任一路径上"先锁会话或档案、再回头锁签发方或考试行"。兑换路径在持有考试行锁
-时只插入新档案、不请求既有档案行锁，因此不进入该循环（名册兑换沿用其对名册行
-的锁序，ADR-030 D3 不变）。
+是本表各路径之间**唯一**的死锁预防条款：并发 launch / 复核 / 领取 / 禁用 / 绑定 /
+清场只会串行等待（`lock_timeout` 到达时按既有事务失败映射），不会互相持锁等待；
+禁止在任一路径上"先锁会话或档案、再回头锁签发方或考试行"。兑换路径在持有
+考试行锁时只插入新档案、不请求既有档案行锁，因此不进入该循环（名册兑换沿用其
+对名册行的锁序，ADR-030 D3 不变）。
+
+**锁序的两个边界（规范性）。** 上一段的保证只覆盖表中的路径，以下两条不在其内：
+
+1. **与引擎路径之间的反向边——`40P01` 重试是预期处置。** 统一锁序不覆盖
+   exam-engine；引擎对考试行有自己的既有顺序：先锁 attempt 行、再锁考试行。
+   截止扫描（`apps/api/src/plugins/deadlineScanner.ts:285-286`）、租约接管执行
+   （`apps/api/src/orchestrators/leaseTakeoverExecution.ts:223-225`）、操作员授权
+   （`packages/exam-engine/src/operatorGrant.ts:205-209`）与中断恢复
+   （`packages/exam-engine/src/restoreInterruption.ts:295-301`）都是这个顺序。临时 /
+   联邦的恢复领取（D2.7 第 3 步、D7.1 第 4 步）则按本表**先锁考试行**，随后
+   插入一行 `bound_attempt_id` 指向在考 attempt 的新会话；这次插入经外键
+   `admission_sessions_org_attempt_fk`（`packages/db/src/schema/pg.ts:2913-2917`）
+   对该 attempt 行取 `FOR KEY SHARE`。两侧并发时互为等待——领取持有考试行、
+   等 attempt 行，引擎持有 attempt 行、等考试行——成环。凡持有考试行锁的事务
+   插入 `bound_attempt_id` 非空的会话行，都有这条反向边。**本 ADR 不改动统一
+   锁序，也不改动引擎顺序**：成环由 PostgreSQL 检测并中止其中一侧（SQLSTATE
+   `40P01`）。被中止的若是领取事务，它整体回滚后由 `executeInTransaction` 的
+   全局重试重跑（`40001` / `40P01` 至多重试 3 次，
+   `packages/db/src/types.ts:100-106`）；被中止的若是引擎事务，其处置由引擎
+   既有的事务封装决定，本 ADR 不改变它。因此**领取事务必须保持幂等可重试**：
+   请求行的一次性消费、新会话插入与审计都在同一事务内，回滚即全部消失，重跑
+   等价于首次执行。重试耗尽（连续多次成环）不在预期处置之内：`40P01` 不在
+   既有的 409 映射里（`apps/api/src/plugins/errors.ts:57`），会以 500
+   `INTERNAL_ERROR` 上抛（`apps/api/src/plugins/errors.ts:135-138`）。
+2. **锁序没有静态守卫。** 统一锁序目前只靠评审与 D14 的锁序并发矩阵维持。
+   `MODULE_BOUNDARY_RULES`（D11.3）检查的是依赖与写方法形状，不检查取锁顺序；
+   引擎的结构测试只约束其 Enrollment → Attempt 协议
+   （`apps/api/src/runtime/lock-order.structural.test.ts:9-15`），不覆盖本表。新增
+   任何触及表中资源的路径时，必须在评审中对照本表，并在并发矩阵里补上相应的
+   一对。
 
 **`admission-session` 门与会话处理：**
 
@@ -1291,7 +1397,8 @@ https origin 的部署上启用（D3.1），集成方文档必须写明该链接
    `requireRosterAdmission`；任一不满足即同形
    409，不铸造新会话。新会话
    复制原会话的 `launch_grant_id`（D1 的联邦分支因此成立），`boundAttemptId` 取
-   在考 attempt。
+   在考 attempt。这次插入同样落在 D7「锁序的两个边界」第 1 条的反向边上：
+   领取事务必须幂等可重试，以 `40P01` 全局重试为预期处置。
 
 - **禁止**把第 1、3 步合并成一个命令，也禁止同一账号完成两步；复核者绝不取自
   请求字段（D3.2）。
@@ -1464,6 +1571,13 @@ external_result_outbox
   https 目标必须校验证书，不提供关闭校验的配置；不解析上游响应体，也不把它写入
   日志或 `last_error`。单次超时默认 10 秒，禁止无界重试，禁止在请求处理路径内
   同步调用上游。出站客户端使用运行时内置能力，不新增依赖。
+- **按签发方的并发上限。** 投递循环对同一签发方的在途投递数设上限（默认值是
+  设计值，实现可配置）：领取不得让任一签发方的 `processing` 行超过其上限，
+  达到上限的签发方的行本轮不被领取——留在 `pending`，不递增
+  `attempt_count`，也不进入退避。因此单个慢或故障的上游挂住的只是它自己的
+  名额，其余签发方的投递照常推进，不会占满循环的并发额度、拖住共享的事件循环
+  与连接资源（「独立安全威胁分析矩阵」第 25 行）。上限不是 circuit breaker：
+  上游持续故障时，该签发方的行仍各自走完有界重试并进入死信。
 - **失败隔离**：投递循环是受监管的进程内循环（范式同
   `apps/api/src/plugins/emailOutboxLoop.ts:24-39`）。循环内任何失败只降级结果
   投递：记一条结构化日志与 worker 心跳，不得使 API 进程退出，不得阻塞考生的任何
@@ -1772,7 +1886,7 @@ atomic）：**
    写定。
 5. 新表：`external_issuers`、`external_identity_bindings`、`external_exam_bindings`、
    `external_identity_rebind_requests`（到绑定与两个候选均为机构复合外键，D5.1；含 `(organization_id, identity_binding_id) WHERE status = 'pending'` 部分唯一）、
-   `launch_grants`、`external_result_outbox`。
+   `launch_grants`（只增不删，容量口径见 D7）、`external_result_outbox`。
 6. `exam_attempts`、`exam_enrollments`、答案、评分、租约：**零变更**。
 7. 机构复合外键的靶索引：`candidate_profiles (organization_id, id)`（现状只有
    `(organization_id, user_id)` 唯一索引，`packages/db/src/schema/pg.ts:200-204`），
@@ -1790,7 +1904,12 @@ atomic）：**
 `consumed_at IS NULL`（现状 `packages/db/src/repository/admissionCredentialRepo.ts:218-235`
 只检查 `revoked_at IS NULL`，D2.2）；签发命令增加既有行 `examId` 与形态的比对
 （D2.3）；启用命令在清场条件不满足时 409（D2.5）；恢复的审批与领取各自重做
-授权判定（D2.7、D7.1）；密钥命令在重叠窗口内拒绝改变算法（D3.4）。
+授权判定（D2.7、D7.1）；密钥命令在重叠窗口内拒绝改变算法（D3.4）；绑定命令在
+目标为临时档案时要求持票核验（D2.6）。
+
+**施工前置条件。** ADR-030 D6 的四类无账号障碍必须先以 `user_id` 判据全库重扫
+落地，并修正 D2.5 点名的两处现网位置（`recoveryRepo` 的 `"-"` 回退、审计 actor
+名的名册水合）；这是 Mode C / D 任何实现切片的起点，不随切片另立口径。
 
 **账号路径零影响。** 账号认证边界、账号会话、own-scope 授权判据与账号考生的
 读写面不改动。未追加新能力的部署里，新增的工作人员命令一律被 ceiling guard
@@ -1798,21 +1917,43 @@ atomic）：**
 照常。唯一的例外是签发命令对既有行 `examId` 与形态的比对（第 2 项）——它是
 对既有跨考试 `operationId` 冲突缺陷的修复，不改变名册签发的成功路径。
 
+**切片解耦。** D8（`external_result_outbox`、投递循环、签名 Webhook 与 Pull）与
+Mode C / Mode D 的入场互不依赖，可以作为独立的后置切片交付：入场只写
+`launch_grants`、档案、绑定、enrollment 与会话，不调用任何在线接口、不读
+Outbox；D8 只读取已持久的 attempt 终态与绑定，入队不写进评分或发布事务
+（D8.3）。D8 依赖签发方与绑定模型（D3、D5），但不依赖 D7 的启动事务。反过来，
+`integration.external_result` 依赖 `admission.federated`（D11.1），所以 D8 不能
+先于 Mode D 的能力登记单独启用。本 ADR 不规定切片顺序与批次，实现计划另行
+决定。
+
 **契约兼容。** 名册形态的签发请求与恢复请求线格式不变：签发请求与恢复请求扩为
 判别联合，名册分支就是现状形状（`packages/contracts/src/admission.ts:82-86`、
-`packages/contracts/src/admission.ts:162-167`）。**三处既有响应必须同步放宽**，
-否则临时/联邦行会让 Zod 解析抛错、考务列表 500：`IssuedAdmissionCredentialSchema`
+`packages/contracts/src/admission.ts:162-167`）。**四处既有响应必须同步放宽**，
+否则临时/联邦行会让 Zod 序列化抛错、以 500 失败：`IssuedAdmissionCredentialSchema`
 的 `rosterEntryId`（`packages/contracts/src/admission.ts:92-104`）、
 `AdmissionConsoleCredentialSchema`（`packages/contracts/src/admission.ts:248-257`）
 与 `AdmissionConsoleSessionSchema`（`packages/contracts/src/admission.ts:270-280`）
-的同一列；后两者还必须增加来源判别，供 D2.7 的控制台展示与审批使用。列表查询
-本身不按来源过滤（现状 `listByExam` 返回全量行，
+的同一列，以及 `CandidateBindingResponseSchema` 的 `source`——现状枚举只有
+`account` / `roster`（`packages/contracts/src/admission.ts:150`），路由原样回传
+档案的 `source`（`apps/api/src/routes/candidateBinding.ts:257`），必须扩为四个
+来源值，与 Schema 清单第 8 项的 `CandidateBindingState.source` 同步；Web 侧消费
+该字段的类型与分支一并更新。`AdmissionConsoleCredentialSchema` 与
+`AdmissionConsoleSessionSchema` 还必须增加来源判别，供 D2.7 的控制台展示与审批
+使用；`AdmissionConsoleSessionSchema` 另增**可空的 `credentialId`**（会话行的
+`created_by_credential_id`：名册 / 临时会话指向各自的授予凭据，联邦会话为空）
+及对应的只读投影。现状凭据行不带任何档案 / 会话定位，会话行也不回传凭据，考务
+无法从一张已消费票据找到它兑出的考生；有了它，控制台才具备"票据 → 会话 →
+考生"的直接链路（D2.5 的单人处置）。列表查询本身不按来源过滤（现状
+`listByExam` 返回全量行，
 `packages/db/src/repository/admissionCredentialRepo.ts:133-151`、
 `packages/db/src/repository/admissionSessionRepo.ts:149-164`），签发响应字段见
-`apps/api/src/routes/admissionRoster.ts:536-543`。
+`apps/api/src/routes/admissionRoster.ts:536-543`。`/auth/me` 会话分支的合成
+`username` 按来源区分（D2.5），线格式不变。
 
 新增请求 / 响应 Schema（Launch 兑换、三种恢复形态、恢复提议/复核与审批体、
-provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、Pull 读取）与三个
+provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、绑定命令对临时档案的
+持票证明字段（D2.6；票据明文只经请求体提交，字段须落入 D12 的 `req.body.token`
+脱敏路径）、Pull 读取）与三个
 错误码（`LAUNCH_GRANT_INVALID`、`EXTERNAL_IDENTITY_CONFLICT`、
 `INTEGRATION_UNAUTHORIZED`）登记到
 `@exam/contracts` 与 OpenAPI；未登记即视为未实现。`PrincipalScope` 的新取值 `integration` 与 `/federation/launch` 的公开
@@ -1885,13 +2026,23 @@ provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、Pull �
   请求与复核在 `to` 候选上缺少 bind 权限时 403/404；**锁序并发矩阵**：D7 launch ×
   D7.1 复核、D7 launch × D7.1 领取、D7.1 复核 × 禁用签发方、D7.1 领取 × 禁用
   签发方、改绑复核 × D7 launch、bind / unbind × D7 launch、考试绑定创建 / 更新 ×
-  清场、考试绑定创建 / 更新 × D7 launch、清场 × D7 launch、清场 × 临时兑换、清场 ×
-  临时恢复领取，全部按统一锁序串行、无死锁
-  （结果只会是成功或同形 409/200，不得出现 500 / 死锁超时）；密钥命令在
+  清场、考试绑定创建 / 更新 × D7 launch、考试绑定撤销 × 清场、考试绑定撤销 ×
+  D7 launch、清场 × D7 launch、清场 × 临时兑换、清场 × 临时恢复领取，全部按
+  统一锁序串行、无死锁
+  （结果只会是成功或同形 409/200，不得出现 500 / 死锁超时）；**领取 × 引擎
+  路径**（D7「锁序的两个边界」第 1 条）：D2.7 领取、D7.1 领取分别对截止扫描、
+  租约接管执行、操作员授权、中断恢复四条路径各一对，用确定性屏障把两侧分别
+  停在"已持考试行锁、未插入会话行"与"已持 attempt 行锁、未请求考试行锁"的点上
+  再放行，断言成环一侧被 `40P01` 中止并重试后收敛——两侧都以成功或同形
+  409/200 结束、不出现 500，请求行恰被消费一次、恰多出一行会话、审计不重复；
+  密钥命令在
   重叠窗口内改变算法 409；http origin 追加 `admission.federated` 启动失败；三种
   发布模式下的入队门与迟到绑定入队；ceiling 撤回后已入场会话仍可认证、Pull
-  仍可读；签发方密钥轮换（默认立即切换、显式重叠窗口、重新启用要求密钥已
-  轮换）；三处既有响应在临时/联邦行下不再 500；跨考试 `operationId` 同形 409。
+  仍可读；**R2 回退链路**（临时、联邦各一遍）：入场后撤回对应能力，逐路径验证
+  已入场考生的等待、作答、恢复（D2.7 / D7 / D7.1）、交卷、阅卷与成绩交付全部
+  不受影响，同时新入场被同形拒绝、已入队的投递行保持原状态；签发方密钥轮换
+  （默认立即切换、显式重叠窗口、重新启用要求密钥已
+  轮换）；四处既有响应在临时/联邦行下不再 500；跨考试 `operationId` 同形 409。
 - **投递循环（本地 HTTP 见证服务）**：2xx / 5xx / 4xx / 3xx 的状态映射；超时与
   退避；不跟随重定向；重试签出**声明相同**的 JWS（同一 `jti`、同一 `iat`；
   `ES256` 下不比较字节）；上游响应体不出现在日志与 `last_error`；loopback /
@@ -2088,7 +2239,8 @@ provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、Pull �
 17. 投递越权：身份解绑或绑定撤销后，已入队行进入 `cancelled` 且不再投递；重新
     绑定后重新武装为 `pending`，载荷与 `deliveryId` 不变；签发方禁用只暂停、不
     取消；领取与发送之间撤销时，发送前复核阻止投递。
-18. 契约：临时/联邦行在签发响应与考务凭据/会话列表里不再触发 Zod 解析错误；
+18. 契约：临时/联邦行在签发响应、考务凭据/会话列表与绑定命令响应里不再触发
+    Zod 解析错误；
     `requireRosterAdmission` 考试拒绝临时签发、临时兑换与联邦绑定创建，且在该
     考试上开启该标志前必须清场。
 19. Pull：成功读取写 `integration.result.pull`；摘要多行命中或旧密钥轮换后一律
@@ -2107,7 +2259,18 @@ provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、Pull �
 25. 锁序：D7 launch、D7.1 复核/领取、D2.7 复核/领取、禁用签发方、bind/unbind、
     改绑复核、考试绑定创建/更新/撤销、清场在任意两两并发下按统一锁序串行，不出现
     死锁超时或非映射的 500；清场与 D2.4/D2.7/D7.1/D5.2 经考试行锁互斥（清场
-    提交后，并发的兑换/审批/领取/绑定创建看到已开启的 flag 并同形 409）。
+    提交后，并发的兑换/审批/领取/绑定创建看到已开启的 flag 并同形 409）。矩阵
+    还须包含考试绑定撤销 × 清场 / D7 launch 两对，以及**领取 × 引擎路径**：
+    D2.7 领取、D7.1 领取分别对截止扫描、租约接管执行、操作员授权、中断恢复
+    （D14 的屏障用法）——成环一侧被 `40P01` 中止并重试后收敛，两侧都以成功或
+    同形 409/200 结束、不出现 500，请求行恰被消费一次、恰多出一行会话、审计不
+    重复（D7「锁序的两个边界」第 1 条；领取事务幂等）。
+26. R2 回退链路：临时与联邦考生入场后分别撤回对应能力（`admission.provisional`、
+    `admission.federated`、`integration.external_result`），逐路径验证已入场考生
+    的等待、作答（保存 / 心跳）、恢复（D2.7 持票重签、D7 重新启动、D7.1 人工
+    恢复）、交卷、阅卷与发布门后的成绩交付导出全部不受影响，同时新入场被同形
+    拒绝；撤回 `integration.external_result` 时已入队的投递行保持原状态（不进入
+    死信），重新追加后恢复投递（D13 的 R2）。
 
 以上任何一条要求修改 EXSEM 冻结语义或 Accepted ADR 时，停止并走显式
 superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030`、
@@ -2151,7 +2314,17 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 | 27 | signed launches（#645 设计产出第 12 项） | 攻击者伪造、重放或窃取 LaunchGrant，或替换签发方公钥后自签。 | D4.1 线格式与 alg/typ/iss/aud/iat/exp/jti/exam_key；D4.2 固定验证顺序与同形 401；D7 jti 唯一仲裁与 fragment 交付；D3.4 密钥分离。 | 首次使用前窃取（无在考 attempt 时）显式接受；有在考 attempt 时 401 + D7.1。 | high | `false` |
 | 28 | URL leakage（#645 设计产出第 12 项） | 攻击者从 URL、Referer、日志、审计或错误响应中取得 ticket、LaunchGrant 或 session token。 | I4 禁止查询串、fragment + replaceState、禁止日志/审计/错误响应；D7 禁止 Location/日志/表外持久化；D12 红线并明确补 `req.body.token`。 | fragment 瞬时地址栏、截图、复制；HTTP LAN 的 Mode A/B/C cookie 见 ② 行。 | medium | `false` |
 
-**主笔说明（不是评审员原文）。** 上表保留评审员给出的严重度与残余风险判断。表中 `designChangeRequired=false` 表示评审员认可现有控制；本 ADR 的「Consequences / Costs」与相应章节已显式接受这些残余风险（如启动链接在无在考 attempt 时被窃取、HTTP LAN 的 cookie 明文、上游 dedupe 保留期）。评审员在“设计控制”列引用的是评审当时的条款编号；定稿后的条款编号未变，但个别条款在本 ADR 定稿过程中经过了同一主题的收紧（锁序、恢复双查、清场），以正文为准。第 14 行的 **D5.2 锁序部分**已修正（现行 D5.2 为“更新 / 撤销时取绑定行（创建插入新行）”，锁序表同步）；同行的另一条残余“D3.2 创建绑定未要求签发方 `enabled`”**仍成立**，按已接受残余保留：被禁用签发方的绑定是惰性的，启动（D4.2 第 3 步）与入队（D8.3）都会拒绝。第 15、19 行的“`to` 候选只做同机构数据校验”也已过时：现行 D5.1 要求请求与复核两条命令都在 `to_candidate_profile_id` 上通过 `IntegrationIdentityBindingBind` 的资源检查，设计条款以正文为准。
+**主笔说明（不是评审员原文）。** 上表保留评审员给出的严重度与残余风险判断。表中 `designChangeRequired=false` 表示评审员认可现有控制；本 ADR 的「Consequences / Costs」与相应章节已显式接受这些残余风险（如启动链接在无在考 attempt 时被窃取、HTTP LAN 的 cookie 明文、上游 dedupe 保留期）。第 14、15、19 行“设计控制”列引用的条款与定稿正文一致；这三行“剩余风险”列里有三句话已被定稿正文取代，以正文为准：
+
+- 第 14 行的 **D5.2 锁序部分**已修正（现行 D5.2 为“更新 / 撤销时取绑定行（创建插入新行）”，锁序表同步）；同行的另一条残余“D3.2 创建绑定未要求签发方 `enabled`”**仍成立**，按已接受残余保留：被禁用签发方的绑定是惰性的，启动（D4.2 第 3 步）与入队（D8.3）都会拒绝。
+- 第 15、19 行的“`to` 候选只做同机构数据校验”已过时：现行 D5.1 要求请求与复核两条命令都在 `to_candidate_profile_id` 上通过 `IntegrationIdentityBindingBind` 的资源检查。
+
+**评审后补充的边界（Owner 裁决新增；未经第 9 轮评审员复核）。** 条款在正文，此处只做索引，并指出上表哪些残余因此收窄：
+
+1. **公开入口的 Login CSRF / 会话固定**（`POST /admission-sessions/redeem` 与 `POST /federation/launch`）：两个端点不得设 CSRF 豁免、只接受 JSON 请求体；请求携带的既有会话只被拒绝、不被静默替换；会话令牌只由服务器生成并只经 `Set-Cookie` 交付，请求带来的会话标识不被采纳。边界是同源校验现状只在生产模式启用。条款见 D7「为什么是 fragment」。
+2. **`integration.candidate.provision` 的速率限制 / 配额**（第 16 行）：provision 是首轮 Admin-only 的认证命令、逐条审计，另设每路由限流（取值须容纳考前批量供给），只界定失控脚本或被劫持会话的创建速率；本 ADR **不设档案数量配额**。第 16 行“可无限创建无账号档案”因此收窄为“不设数量配额”，“Admin-only、数据污染面需运维约束”不变。条款见 D5.1「E0 的档案供给」。
+3. **投递循环的按签发方并发上限**（第 25 行）：第 25 行残余里的“没有 per-issuer circuit breaker 或并发上限”，其中并发上限一项已由 D8.4 的按签发方上限取代；“没有 circuit breaker”与“DNS 解析挂起未讨论”两点不变。
+4. **恢复领取与引擎路径的反向边**（第 17、19 行所涉的恢复领取）：领取先锁考试行、再经外键对在考 attempt 取 `FOR KEY SHARE`，与引擎“先 attempt 行、后考试行”互逆成环；处置是不改锁序、以 `40P01` 全局重试收敛（领取事务幂等）。第 17、19 行“设计控制”列引用的统一锁序不变。条款见 D7「锁序的两个边界」。
 
 ---
 
@@ -2254,10 +2427,12 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 **说明。** 第 1 条是第 1 轮的临时环境状态：评审上下文随后读取了评审提取的
 /tmp/i645-body.md 与 /tmp/i645-comments.md 并完成 #645 追溯表；其余条目在定稿
 轮仍成立（Owner 裁决、PostgreSQL/ES256/命令未执行等）。本节是 #645 第 17 项
-要求的评审证据，不是施工日志；逐轮发现与修复的完整记录随 Issue/PR 归档。
+要求的评审证据，不是施工日志：它只保留轮次、结论、计数与跨轮修订方向；逐轮
+发现的原文与逐条修复**没有**随本 ADR、#645 或 PR 归档，只存在于评审当时的运行
+记录里，需要原文时须回到该记录。
 第 9 轮语义 0/0/1 与安全 0/0/3 的 minor 已在 Commit 2.2 中处置（例如 D8.6 形态
 (a) 已改为按固定周期对账、D5.2 锁序已对齐）；本表保留定稿轮的计数，不回填。
-若 Owner 认为过程记录不宜长期留在 ADR，可把本节整体迁入 `docs/archive/` 并在
-ADR 保留一句指向，届时只需移动文字、不改设计条款。
+本节随本 ADR 转 ACCEPTED 时整体迁入 `docs/archive/`，并在 ADR 保留一句指向；
+届时只需移动文字、不改设计条款。
 
 **评审结论的效力。** 独立评审的通过只说明设计稿通过了本轮语义、安全与引用核对，不等于 Owner 采纳：ADR 状态仍为 **PROPOSED**，Q1–Q3 待 Owner 裁决（见「Open questions」）。
