@@ -323,6 +323,7 @@ ADR-030 的 candidate-runtime。全 ADR 适用以下不变量（规范性）：
 - 身份断言被当作报考资格（JIT 提权、名册准入考试被绕过）→ D2.3、D3.2、D5.2、D6；
 - 绑定劫持与改绑（含两段式复核）→ D2.6、D5.1；
 - 恢复流程的会话劫持（盲选会话、盲选改绑）→ D2.7、D7.1、D3.2；
+- 公开会话签发端点的跨站利用与会话固定（Login CSRF）→ D7、SI5；
 - Webhook 伪造、出站 SSRF 与投递越权 → D8.3、D8.4、D8.5；
 - 上游不可用（入场、恢复、投递）→ D7.1、D8.4、D9。
 
@@ -560,9 +561,10 @@ admission_session_recovery_requests
   先落地，Mode C / D 才能施工；重扫与改造的唯一判据是
   `candidate_profiles.user_id` 是否为空，**不得以 `source === 'roster'` 或
   `roster_entry_id` 写死**——临时与联邦档案同样 `user_id` 为空，却没有名册行。
-  两处现网位置必须同步修正：恢复视图对无名册档案的展示名回退 `"-"`
+  三处现网位置必须同步修正：恢复视图对无名册档案的展示名回退 `"-"`
   （事故聚合 `packages/db/src/repository/recoveryRepo.ts:972`、恢复队列
-  `packages/db/src/repository/recoveryRepo.ts:2471`），违反上面的"禁止用 `"-"`
+  `packages/db/src/repository/recoveryRepo.ts:2471`、恢复操作详情的候选摘要
+  `packages/db/src/repository/recoveryRepo.ts:1977`），违反上面的"禁止用 `"-"`
   冒充姓名"；审计 actor 名只按名册行水合
   （`apps/api/src/lib/candidateDisplay.ts:80-98`），临时与联邦考生会被显示成
   "名册考生"。
@@ -629,16 +631,20 @@ BOUND / UNBOUND
   `(issuer, subject)` 已绑到别的档案 → `EXTERNAL_IDENTITY_CONFLICT`。档案归并是
   独立决策（ADR-030 Independent boundaries 第 7 项）。
 - **临时档案的绑定必须有持票核验依据。** 临时档案（`source = 'provisional'`）没有
-  账号、没有名册行，也没有任何可核对的身份资料。它从 `UNBOUND` 走普通 bind——
-  无论账号轴的 `candidate.binding.bind` 还是外部身份轴的
-  `integration.identity_binding.bind`——都必须要求考生**出示其已消费票据**
-  （明文，只经请求体提交），并由服务器核验：按摘要找到票据、`consumed_at`
+  账号、没有名册行，也没有任何可核对的身份资料。凡把一个账号或外部身份关联到
+  临时档案，都必须要求考生**出示其已消费票据**（明文，只经请求体提交），并由
+  服务器核验：按摘要找到票据、`consumed_at`
   非空、且该票据创建的会话所属档案（`admission_sessions.created_by_credential_id`
-  → `candidate_profile_id`，即 D2.7 第 1 步所依赖的同一条查询）恰是本次 bind 的
-  目标档案。未知、未消费与不相符的票据一律同形 409，不写入绑定。这与 D2.7 的
+  → `candidate_profile_id`，即 D2.7 第 1 步所依赖的同一条查询）恰是本次要绑定的
+  目标档案。本条适用于三条命令：从 `UNBOUND` 出发的普通 bind——账号轴的
+  `candidate.binding.bind` 与外部身份轴的 `integration.identity_binding.bind`——
+  以及外部身份轴的两段式改绑把 `to` 指向临时档案时的复核命令（D5.1；绑定在
+  复核时生效，核验也在复核时做）。账号轴的 `rebind` 要求档案已绑定账号
+  （`packages/domain/src/admission.ts:144-148`），不能把未绑定的临时档案首次
+  关联到账号。未知、未消费与不相符的票据一律同形 409，不写入绑定。这与 D2.7 的
   恢复核验同构：已消费票据既是恢复 selector，也是"这名持票人就是这个匿名档案"
   的唯一证据。**严禁**工作人员在没有持票证明的情况下把一个匿名档案指定给任何
-  人——那等于把该档案名下的 attempt 与成绩划给任意人。两条 bind 命令的同事务
+  人——那等于把该档案名下的 attempt 与成绩划给任意人。这些命令的同事务
   审计 metadata 必须包含核验依据 `credentialId`，不得含票据明文或摘要（D12）。
   票据遗失时没有替代核验路径，与 D2.7 的"票据与设备都丢失时没有恢复路径"是
   同一代价。
@@ -742,8 +748,9 @@ selector 就是票据本身：**已消费的票据仍是恢复 selector，但不
 
 - 临时考生**必须**出现在本场成绩列表、阅卷工作面与发布门后的成绩交付导出里，
   不得按来源过滤（ADR-030 D6 / C4 口径）；行数与统计一致。这些行以
-  `(organizationId, candidateId)` 归属、按 D2.5 的来源占位展示：**成绩设计上不对
-  到实名自然人**（D2.1），成绩交付导出不得为临时考生伪造姓名或身份字段。
+  `(organizationId, candidateId)` 归属，未绑定时按 D2.5 的来源占位展示：
+  **成绩设计上不对到实名自然人**（D2.1），成绩交付导出不得为临时考生伪造姓名
+  或身份字段。
 - 自助查分不开放：准入会话的固定能力子集不含 `ScoreOwnView`
   （`packages/authz/src/presets.ts:280-289`）。交卷确认对本次会话可见；会话绑定
   终态 attempt 后按结束态处理。
@@ -969,9 +976,9 @@ Schema 与类型来自 `@exam/contracts`，签名机制由 `@exam/auth` 以显�
   `ADMISSION_SESSION_ACTIVE`），此时不消费 LaunchGrant。
 - **日志**：每次失败写一条结构化 warn，含粗粒度原因类别、（解析得出的）
   `issuerKey` 与 requestId；**不得含令牌、令牌片段或其摘要**。响应里不出现原因。
-- **限流**：端点在全局限流之上设每路由限流（默认每客户端 IP 每分钟 30 次，写法
-  同 `apps/api/src/routes/admissionRecovery.ts:54-56`），以界定被滥用时的签名验证
-  CPU。
+- **限流**：端点单独设每路由限流（默认每客户端 IP 每分钟 30 次，写法同
+  `apps/api/src/routes/admissionRecovery.ts:54-56`；路由自带的限流配置取代该路由的
+  全局预算），以界定被滥用时的签名验证 CPU。
 - **重放语义**：`jti` 的一次性由数据库唯一约束保证（D7），不依赖缓存或进程内
   状态。
 
@@ -1020,9 +1027,10 @@ external_identity_bindings
   不能用于无账号档案。E0 因此是"先 provision 再 bind"的两条命令；JIT 是同一写入
   路径在启动事务内的自动触发（D6）。**滥用边界。** provision 是经认证的工作人员
   命令（首轮 Admin-only，D3.2），不在公开面；每次调用写一条同事务审计
-  （`integration.candidate.provision`，D12），逐条可计量、可追责。命令在全局限流
-  之上设每路由限流（写法同
-  `apps/api/src/routes/admissionRecovery.ts:54-56`；默认值是设计值，取值须容纳
+  （`integration.candidate.provision`，D12），逐条可计量、可追责。命令单独设每路由
+  限流（写法同
+  `apps/api/src/routes/admissionRecovery.ts:54-56`；路由自带的限流配置取代该路由的
+  全局预算；默认值是设计值，取值须容纳
   考前为整场考生批量供给的正当用法），只用来界定失控脚本或被劫持会话的创建
   速率，不是授权机制。本 ADR **不设档案数量配额**——配额属于容量语义，需要时
   另行决策。
@@ -1065,6 +1073,11 @@ external_identity_bindings
   "当前的 C" 改成 "请求的 B"；通过后目标档案再满足 D2.6 的冲突规则
   （`EXTERNAL_IDENTITY_CONFLICT`），把旧绑定置 `revoked`、插入新绑定，写
   `integration.identity_binding.rebind` 与 `.rebind.approve`。
+  `to_candidate_profile_id` 为临时档案时，复核命令还必须按 D2.6 核验持票证明：
+  复核请求体携带该档案兑出的已消费票据明文，核验不符即同形 409、不写绑定、
+  请求行保持不变；`.rebind` 与 `.rebind.approve` 的审计 metadata 记录
+  `credentialId`。**禁止**经改绑把一个外部 subject 指到没有持票证明的临时档案
+  上。
   请求人可以取消自己的请求（写 `.rebind.cancel`）；过期未复核由复核命令的 CAS
   拒绝，不需要后台循环。
 - 禁止把复核者写成请求字段：复核端点只接受 `requestId`，复核者取自已认证的
@@ -1187,8 +1200,11 @@ enrollment）。审计失败则整个启动回滚。
   `apps/api/src/plugins/security.ts:150-173`）。因此本 ADR **不采用**跨站
   `form_post`：为它开 CSRF 豁免等于给一个会签发会话的端点开会话替换缺口。
   **公开入口的 Login CSRF / 会话固定边界。** `/federation/launch` 与
-  `/admission-sessions/redeem` 是本 ADR 仅有的两个匿名可达且会签发会话的端点，
-  两者都**不得加入任何 CSRF 豁免**：同源校验对它们一律适用，且只接受 JSON 请求
+  `/admission-sessions/redeem` 是本 ADR 仅有的两个**只凭一次性 bearer 凭据**就能
+  签发会话的匿名端点；`/admission-sessions/recovery-claim` 同样匿名可达并签发
+  会话，但另需已审批的请求行与 `recovery-device` Cookie
+  （`apps/api/src/routes/admissionRecovery.ts:237-270`）。三者都**不得加入任何
+  CSRF 豁免**：同源校验一律适用，且只接受 JSON 请求
   体（表单编码不被解析，`apps/api/src/plugins/security.ts:114-140`）。请求携带的
   既有会话只用于拒绝、绝不被静默替换——两道 Cookie 门见 SI5；会话令牌只由服务器
   生成、只经 `Set-Cookie` 交付，请求带来的任何会话标识都不被采纳为新会话，因此
@@ -1292,11 +1308,22 @@ launch_grants
 **锁序的两个边界（规范性）。** 上一段的保证只覆盖表中的路径，以下两条不在其内：
 
 1. **与引擎路径之间的反向边——`40P01` 重试是预期处置。** 统一锁序不覆盖
-   exam-engine；引擎对考试行有自己的既有顺序：先锁 attempt 行、再锁考试行。
-   截止扫描（`apps/api/src/plugins/deadlineScanner.ts:285-286`）、租约接管执行
+   exam-engine。引擎在同一事务里先持有 attempt 行锁、再对考试行取锁的位置，
+   as-built 有两类。取考试行 `FOR UPDATE` 的四条路径：截止扫描
+   （`apps/api/src/plugins/deadlineScanner.ts:285-286`）、租约接管执行
    （`apps/api/src/orchestrators/leaseTakeoverExecution.ts:223-225`）、操作员授权
    （`packages/exam-engine/src/operatorGrant.ts:205-209`）与中断恢复
-   （`packages/exam-engine/src/restoreInterruption.ts:295-301`）都是这个顺序。临时 /
+   （`packages/exam-engine/src/restoreInterruption.ts:295-301`）。取考试行
+   `FOR SHARE` 的两处 seam：截止对账——考生保存 / 恢复与交卷评分都会经过，调用见
+   `apps/api/src/routes/attempts.candidate.ts:1136`、
+   `apps/api/src/orchestrators/submitAndGradeAttempt.ts:277`，取锁见
+   `packages/exam-engine/src/deadlineReconciliation.ts:237-238` 与
+   `packages/exam-engine/src/deadlineReconciliation.ts:405`——以及终态评分
+   （`packages/exam-engine/src/grading.ts:273-277`）。`FOR SHARE` 与 `FOR UPDATE`
+   都和领取持有的考试行 `FOR UPDATE` 冲突。新建 attempt 的开考路径先取考试行、
+   之后才插入 attempt 行
+   （`packages/exam-engine/src/attemptCommands.ts:385-399`），不持有既有 attempt
+   行的锁，不构成反向边。临时 /
    联邦的恢复领取（D2.7 第 3 步、D7.1 第 4 步）则按本表**先锁考试行**，随后
    插入一行 `bound_attempt_id` 指向在考 attempt 的新会话；这次插入经外键
    `admission_sessions_org_attempt_fk`（`packages/db/src/schema/pg.ts:2913-2917`）
@@ -1572,12 +1599,14 @@ external_result_outbox
   日志或 `last_error`。单次超时默认 10 秒，禁止无界重试，禁止在请求处理路径内
   同步调用上游。出站客户端使用运行时内置能力，不新增依赖。
 - **按签发方的并发上限。** 投递循环对同一签发方的在途投递数设上限（默认值是
-  设计值，实现可配置）：领取不得让任一签发方的 `processing` 行超过其上限，
-  达到上限的签发方的行本轮不被领取——留在 `pending`，不递增
-  `attempt_count`，也不进入退避。因此单个慢或故障的上游挂住的只是它自己的
-  名额，其余签发方的投递照常推进，不会占满循环的并发额度、拖住共享的事件循环
-  与连接资源（「独立安全威胁分析矩阵」第 25 行）。上限不是 circuit breaker：
-  上游持续故障时，该签发方的行仍各自走完有界重试并进入死信。
+  设计值，实现可配置）：领取查询按快照里该签发方的 `processing` 行数过滤候选，
+  达到上限的签发方的行本轮不被领取——留在 `pending`，不递增 `attempt_count`，
+  也不进入退避。这是领取侧的过滤语义，不是跨事务的硬性不变量：并发领取的窗口
+  内同一签发方的在途数可能瞬时超过上限，超出部分随后续各轮领取自然收敛，实现
+  不得为此在 Outbox 行以外新增按签发方的锁。因此单个慢或故障的上游挂住的只是
+  它自己的名额，其余签发方的投递照常推进，不会占满循环的并发额度、拖住共享的
+  事件循环与连接资源（「独立安全威胁分析矩阵」第 25 行）。上限不是 circuit
+  breaker：上游持续故障时，该签发方的行仍各自走完有界重试并进入死信。
 - **失败隔离**：投递循环是受监管的进程内循环（范式同
   `apps/api/src/plugins/emailOutboxLoop.ts:24-39`）。循环内任何失败只降级结果
   投递：记一条结构化日志与 worker 心跳，不得使 API 进程退出，不得阻塞考生的任何
@@ -1843,7 +1872,7 @@ atomic）：**
 | `integration.candidate.provision` | 操作员 | 新建档案 | `source = 'federated'`、`user_id = NULL`；不得含 `fields` |
 | `integration.exam_binding.create` / `.update` / `.revoke` | 操作员 | 考试绑定 | `examId`、`issuerId`、JIT 变更前后值 |
 | `integration.identity_binding.bind` / `.unbind` | 操作员 | 身份绑定 | 依据、前后指向的档案 |
-| `integration.identity_binding.rebind.request` / `.rebind.cancel` / `.rebind.approve` / `.rebind` | 请求者 / 取消者 / 复核者 | 改绑请求 → 身份绑定 | 请求行 id、`requested_by`、前后档案 |
+| `integration.identity_binding.rebind.request` / `.rebind.cancel` / `.rebind.approve` / `.rebind` | 请求者 / 取消者 / 复核者 | 改绑请求 → 身份绑定 | 请求行 id、`requested_by`、前后档案；目标为临时档案时另含持票核验的 `credentialId`（D2.6） |
 | `integration.launch.redeem` | `candidate:<candidateId>` | LaunchGrant 行 | `issuerId`、`examId`、`sessionId`、是否取代了旧会话；**不含**令牌 |
 | `integration.jit.provision` | `issuer:<issuerId>` | 新建档案 | 建立了哪些对象、`launchGrantId` |
 | `integration.result_delivery.dead` / `.cancel` / `.requeue` | 死信与失效为系统合成身份；重排为操作员 | 投递行 | `attemptCount`、错误类别或 `cancel_reason`；**不含**上游响应体 |
@@ -1904,11 +1933,11 @@ atomic）：**
 `consumed_at IS NULL`（现状 `packages/db/src/repository/admissionCredentialRepo.ts:218-235`
 只检查 `revoked_at IS NULL`，D2.2）；签发命令增加既有行 `examId` 与形态的比对
 （D2.3）；启用命令在清场条件不满足时 409（D2.5）；恢复的审批与领取各自重做
-授权判定（D2.7、D7.1）；密钥命令在重叠窗口内拒绝改变算法（D3.4）；绑定命令在
-目标为临时档案时要求持票核验（D2.6）。
+授权判定（D2.7、D7.1）；密钥命令在重叠窗口内拒绝改变算法（D3.4）；绑定命令与
+改绑复核在目标为临时档案时要求持票核验（D2.6、D5.1）。
 
 **施工前置条件。** ADR-030 D6 的四类无账号障碍必须先以 `user_id` 判据全库重扫
-落地，并修正 D2.5 点名的两处现网位置（`recoveryRepo` 的 `"-"` 回退、审计 actor
+落地，并修正 D2.5 点名的三处现网位置（`recoveryRepo` 的 `"-"` 回退、审计 actor
 名的名册水合）；这是 Mode C / D 任何实现切片的起点，不随切片另立口径。
 
 **账号路径零影响。** 账号认证边界、账号会话、own-scope 授权判据与账号考生的
@@ -1919,7 +1948,8 @@ atomic）：**
 
 **切片解耦。** D8（`external_result_outbox`、投递循环、签名 Webhook 与 Pull）与
 Mode C / Mode D 的入场互不依赖，可以作为独立的后置切片交付：入场只写
-`launch_grants`、档案、绑定、enrollment 与会话，不调用任何在线接口、不读
+`launch_grants`、票据行（兑换置已消费，D2.2）、档案、绑定、enrollment、会话与
+各自的审计行（D12），不调用任何在线接口、不读
 Outbox；D8 只读取已持久的 attempt 终态与绑定，入队不写进评分或发布事务
 （D8.3）。D8 依赖签发方与绑定模型（D3、D5），但不依赖 D7 的启动事务。反过来，
 `integration.external_result` 依赖 `admission.federated`（D11.1），所以 D8 不能
@@ -1936,8 +1966,9 @@ Outbox；D8 只读取已持久的 attempt 终态与绑定，入队不写进评�
 的同一列，以及 `CandidateBindingResponseSchema` 的 `source`——现状枚举只有
 `account` / `roster`（`packages/contracts/src/admission.ts:150`），路由原样回传
 档案的 `source`（`apps/api/src/routes/candidateBinding.ts:257`），必须扩为四个
-来源值，与 Schema 清单第 8 项的 `CandidateBindingState.source` 同步；Web 侧消费
-该字段的类型与分支一并更新。`AdmissionConsoleCredentialSchema` 与
+来源值，与 Schema 清单第 8 项的 `CandidateBindingState.source` 同步。as-built
+的 `apps/web` 尚无消费该响应的代码；后续引入消费时，其类型与分支必须一次覆盖
+四个来源值。`AdmissionConsoleCredentialSchema` 与
 `AdmissionConsoleSessionSchema` 还必须增加来源判别，供 D2.7 的控制台展示与审批
 使用；`AdmissionConsoleSessionSchema` 另增**可空的 `credentialId`**（会话行的
 `created_by_credential_id`：名册 / 临时会话指向各自的授予凭据，联邦会话为空）
@@ -1951,8 +1982,9 @@ Outbox；D8 只读取已持久的 attempt 终态与绑定，入队不写进评�
 `username` 按来源区分（D2.5），线格式不变。
 
 新增请求 / 响应 Schema（Launch 兑换、三种恢复形态、恢复提议/复核与审批体、
-provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、绑定命令对临时档案的
-持票证明字段（D2.6；票据明文只经请求体提交，字段须落入 D12 的 `req.body.token`
+provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、绑定命令与改绑复核在
+目标为临时档案时的持票证明字段（D2.6、D5.1；票据明文只经请求体提交，字段须落入
+D12 的 `req.body.token`
 脱敏路径）、Pull 读取）与三个
 错误码（`LAUNCH_GRANT_INVALID`、`EXTERNAL_IDENTITY_CONFLICT`、
 `INTEGRATION_UNAUTHORIZED`）登记到
@@ -2031,16 +2063,20 @@ provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、绑定�
   统一锁序串行、无死锁
   （结果只会是成功或同形 409/200，不得出现 500 / 死锁超时）；**领取 × 引擎
   路径**（D7「锁序的两个边界」第 1 条）：D2.7 领取、D7.1 领取分别对截止扫描、
-  租约接管执行、操作员授权、中断恢复四条路径各一对，用确定性屏障把两侧分别
-  停在"已持考试行锁、未插入会话行"与"已持 attempt 行锁、未请求考试行锁"的点上
-  再放行，断言成环一侧被 `40P01` 中止并重试后收敛——两侧都以成功或同形
-  409/200 结束、不出现 500，请求行恰被消费一次、恰多出一行会话、审计不重复；
+  租约接管执行、操作员授权、中断恢复（考试行 `FOR UPDATE`）与考生保存 / 恢复
+  路径上的截止对账、终态评分（考试行 `FOR SHARE`）各一对，用确定性屏障把两侧
+  分别停在"已持考试行锁、未插入会话行"与"已持 attempt 行锁、未请求考试行锁"
+  的点上再放行，断言成环一侧被 `40P01` 中止并重试后收敛——领取一侧以成功或
+  同形 409 结束，引擎一侧以成功或同形 409/200 结束且不出现 500（截止扫描是
+  后台轮次，没有 HTTP 状态：该 attempt 的这一轮以完成或 no-op 结束、不计入单
+  考生失败），请求行恰被消费一次、恰多出一行会话、审计不重复；
   密钥命令在
   重叠窗口内改变算法 409；http origin 追加 `admission.federated` 启动失败；三种
   发布模式下的入队门与迟到绑定入队；ceiling 撤回后已入场会话仍可认证、Pull
   仍可读；**R2 回退链路**（临时、联邦各一遍）：入场后撤回对应能力，逐路径验证
-  已入场考生的等待、作答、恢复（D2.7 / D7 / D7.1）、交卷、阅卷与成绩交付全部
-  不受影响，同时新入场被同形拒绝、已入队的投递行保持原状态；签发方密钥轮换
+  已入场考生的等待、作答、凭现有会话的重连、恢复（D2.7 / D7.1）、交卷、阅卷
+  与成绩交付全部不受影响，同时新入场（含"回到上游再次启动"）被同形拒绝、已
+  入队的投递行保持原状态；签发方密钥轮换
   （默认立即切换、显式重叠窗口、重新启用要求密钥已
   轮换）；四处既有响应在临时/联邦行下不再 500；跨考试 `operationId` 同形 409。
 - **投递循环（本地 HTTP 见证服务）**：2xx / 5xx / 4xx / 3xx 的状态映射；超时与
@@ -2240,7 +2276,7 @@ provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、绑定�
     绑定后重新武装为 `pending`，载荷与 `deliveryId` 不变；签发方禁用只暂停、不
     取消；领取与发送之间撤销时，发送前复核阻止投递。
 18. 契约：临时/联邦行在签发响应、考务凭据/会话列表与绑定命令响应里不再触发
-    Zod 解析错误；
+    Zod 序列化抛错；
     `requireRosterAdmission` 考试拒绝临时签发、临时兑换与联邦绑定创建，且在该
     考试上开启该标志前必须清场。
 19. Pull：成功读取写 `integration.result.pull`；摘要多行命中或旧密钥轮换后一律
@@ -2262,15 +2298,18 @@ provision、两段式改绑、启用命令的 `expectedKeyFingerprint`、绑定�
     提交后，并发的兑换/审批/领取/绑定创建看到已开启的 flag 并同形 409）。矩阵
     还须包含考试绑定撤销 × 清场 / D7 launch 两对，以及**领取 × 引擎路径**：
     D2.7 领取、D7.1 领取分别对截止扫描、租约接管执行、操作员授权、中断恢复
-    （D14 的屏障用法）——成环一侧被 `40P01` 中止并重试后收敛，两侧都以成功或
-    同形 409/200 结束、不出现 500，请求行恰被消费一次、恰多出一行会话、审计不
-    重复（D7「锁序的两个边界」第 1 条；领取事务幂等）。
+    （考试行 `FOR UPDATE`）与考生保存 / 恢复路径上的截止对账、终态评分（考试行
+    `FOR SHARE`）（D14 的屏障用法）——成环一侧被 `40P01` 中止并重试后收敛，
+    领取以成功或同形 409 结束，引擎一侧以成功或同形 409/200 结束且不出现 500
+    （后台轮次以完成或 no-op 结束），请求行恰被消费一次、恰多出一行会话、审计
+    不重复（D7「锁序的两个边界」第 1 条；领取事务幂等）。
 26. R2 回退链路：临时与联邦考生入场后分别撤回对应能力（`admission.provisional`、
     `admission.federated`、`integration.external_result`），逐路径验证已入场考生
-    的等待、作答（保存 / 心跳）、恢复（D2.7 持票重签、D7 重新启动、D7.1 人工
-    恢复）、交卷、阅卷与发布门后的成绩交付导出全部不受影响，同时新入场被同形
-    拒绝；撤回 `integration.external_result` 时已入队的投递行保持原状态（不进入
-    死信），重新追加后恢复投递（D13 的 R2）。
+    的等待、作答（保存 / 心跳）、凭现有会话的重连、恢复（D2.7 持票重签、D7.1
+    人工恢复）、交卷、阅卷与发布门后的成绩交付导出全部不受影响；同时新入场被
+    同形拒绝，其中包括"回到上游再次启动"与新票据兑换——丢 Cookie 的联邦考生
+    此后只能走 D7.1。撤回 `integration.external_result` 时已入队的投递行保持原
+    状态（不进入死信），重新追加后恢复投递（D13 的 R2）。
 
 以上任何一条要求修改 EXSEM 冻结语义或 Accepted ADR 时，停止并走显式
 superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030`、
@@ -2316,15 +2355,16 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 
 **主笔说明（不是评审员原文）。** 上表保留评审员给出的严重度与残余风险判断。表中 `designChangeRequired=false` 表示评审员认可现有控制；本 ADR 的「Consequences / Costs」与相应章节已显式接受这些残余风险（如启动链接在无在考 attempt 时被窃取、HTTP LAN 的 cookie 明文、上游 dedupe 保留期）。第 14、15、19 行“设计控制”列引用的条款与定稿正文一致；这三行“剩余风险”列里有三句话已被定稿正文取代，以正文为准：
 
-- 第 14 行的 **D5.2 锁序部分**已修正（现行 D5.2 为“更新 / 撤销时取绑定行（创建插入新行）”，锁序表同步）；同行的另一条残余“D3.2 创建绑定未要求签发方 `enabled`”**仍成立**，按已接受残余保留：被禁用签发方的绑定是惰性的，启动（D4.2 第 3 步）与入队（D8.3）都会拒绝。
+- 第 14 行的 **D5.2 锁序部分**已修正（现行 D5.2 为“更新 / 撤销时绑定行（创建插入新行）”，锁序表同步）；同行的另一条残余“D3.2 创建绑定未要求签发方 `enabled`”**仍成立**，按已接受残余保留：被禁用签发方的绑定是惰性的，启动（D4.2 第 3 步）与入队（D8.3）都会拒绝。
 - 第 15、19 行的“`to` 候选只做同机构数据校验”已过时：现行 D5.1 要求请求与复核两条命令都在 `to_candidate_profile_id` 上通过 `IntegrationIdentityBindingBind` 的资源检查。
 
 **评审后补充的边界（Owner 裁决新增；未经第 9 轮评审员复核）。** 条款在正文，此处只做索引，并指出上表哪些残余因此收窄：
 
-1. **公开入口的 Login CSRF / 会话固定**（`POST /admission-sessions/redeem` 与 `POST /federation/launch`）：两个端点不得设 CSRF 豁免、只接受 JSON 请求体；请求携带的既有会话只被拒绝、不被静默替换；会话令牌只由服务器生成并只经 `Set-Cookie` 交付，请求带来的会话标识不被采纳。边界是同源校验现状只在生产模式启用。条款见 D7「为什么是 fragment」。
+1. **公开入口的 Login CSRF / 会话固定**（`POST /admission-sessions/redeem`、`POST /federation/launch` 与 `POST /admission-sessions/recovery-claim`；恢复领取另需已审批的请求行与 `recovery-device` Cookie，不是单凭 bearer 凭据）：三个端点不得设 CSRF 豁免、只接受 JSON 请求体；请求携带的既有会话只被拒绝、不被静默替换；会话令牌只由服务器生成并只经 `Set-Cookie` 交付，请求带来的会话标识不被采纳。边界是同源校验现状只在生产模式启用。条款见 D7「为什么是 fragment」。
 2. **`integration.candidate.provision` 的速率限制 / 配额**（第 16 行）：provision 是首轮 Admin-only 的认证命令、逐条审计，另设每路由限流（取值须容纳考前批量供给），只界定失控脚本或被劫持会话的创建速率；本 ADR **不设档案数量配额**。第 16 行“可无限创建无账号档案”因此收窄为“不设数量配额”，“Admin-only、数据污染面需运维约束”不变。条款见 D5.1「E0 的档案供给」。
 3. **投递循环的按签发方并发上限**（第 25 行）：第 25 行残余里的“没有 per-issuer circuit breaker 或并发上限”，其中并发上限一项已由 D8.4 的按签发方上限取代；“没有 circuit breaker”与“DNS 解析挂起未讨论”两点不变。
 4. **恢复领取与引擎路径的反向边**（第 17、19 行所涉的恢复领取）：领取先锁考试行、再经外键对在考 attempt 取 `FOR KEY SHARE`，与引擎“先 attempt 行、后考试行”互逆成环；处置是不改锁序、以 `40P01` 全局重试收敛（领取事务幂等）。第 17、19 行“设计控制”列引用的统一锁序不变。条款见 D7「锁序的两个边界」。
+5. **临时档案绑定的持票核验**（第 15 行所涉的临时目标）：把账号或外部身份关联到临时档案的三条命令——账号轴 bind、外部身份轴 bind、以及两段式改绑把 `to` 指向临时档案时的复核——都必须出示该档案兑出的已消费票据（D2.6）；第 15 行“把外部 subject 绑到别人的档案”对临时目标因此收窄为“还须持有该档案的已消费票据”。条款见 D2.6、D5.1。
 
 ---
 
