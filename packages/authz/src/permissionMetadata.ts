@@ -128,6 +128,10 @@ export const PERMISSION_METADATA = {
   [Permission.ExamAdmissionSessionRevoke]: {
     category: PermissionCategory.Exam,
   },
+  // Read-only exam-scoped session list (ADR-031 D2.7).
+  [Permission.ExamAdmissionSessionView]: {
+    category: PermissionCategory.Exam,
+  },
   [Permission.ExamAdmissionSessionReissue]: {
     category: PermissionCategory.Exam,
   },

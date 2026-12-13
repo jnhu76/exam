@@ -109,6 +109,32 @@ describe("ADR-014 — Incident permission matrix", () => {
   });
 });
 
+describe("ADR-031 D2.7 — admission session list is a separate read grant", () => {
+  it("grants the read-only session view to Admin only", () => {
+    const adminPerms = asSet(permissionsForRole(Role.Admin));
+    expect(adminPerms.has(Permission.ExamAdmissionSessionView)).toBe(true);
+    // The grant is additive: Admin keeps the revoke and reissue commands, so
+    // the list gate is genuinely separated from them rather than replacing
+    // them.
+    expect(adminPerms.has(Permission.ExamAdmissionSessionRevoke)).toBe(true);
+    expect(adminPerms.has(Permission.ExamAdmissionSessionReissue)).toBe(true);
+
+    for (const role of [
+      Role.Teacher,
+      Role.Proctor,
+      Role.Grader,
+      Role.Candidate,
+      Role.Maintainer,
+      Role.System,
+    ]) {
+      expect(
+        permissionsForRole(role),
+        `${role} must not hold the session-list read grant`,
+      ).not.toContain(Permission.ExamAdmissionSessionView);
+    }
+  });
+});
+
 describe("retired backup-evidence capability keys are ungrantable", () => {
   // The backup-evidence subsystem was removed with its four capability keys
   // (system.backup.view / system.restore_readiness.view /

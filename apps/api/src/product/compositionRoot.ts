@@ -56,9 +56,9 @@ function resolveOnce(): ResolvedProductConfiguration {
     const base = CONFIGURATION_BY_PRESET[runtime.preset];
     // The ONE explicit channel beside the preset vocabulary (#645 /
     // ADR-030 D7): the domain resolver module validates the bootstrap
-    // append list (vocabulary, first-round pair, declare-both-or-neither,
-    // duplicates — each failure names the item), and the one domain
-    // resolver then judges the merged final combination.
+    // append list (vocabulary, append groups, duplicates — each failure
+    // names the item), and the one domain resolver then judges the merged
+    // final combination.
     const appendix = resolveBootstrapCapabilityAppendix(
       runtime.appendCapabilities,
     );

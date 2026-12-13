@@ -1135,7 +1135,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
       preHandler: [
         fastify.authenticateAccount,
         fastify.requireScopedCapability(
-          Permission.ExamAdmissionSessionRevoke,
+          Permission.ExamAdmissionSessionView,
           "exam",
           "examId",
         ),

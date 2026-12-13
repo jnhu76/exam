@@ -51,6 +51,52 @@ describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
     const resolved = getResolvedProductConfiguration();
     expect(resolved.allows("admission.roster")).toBe(false);
     expect(resolved.allows("attempt.single_device")).toBe(false);
+    // ADR-031 D11.1: the newly registered provisional capability is not
+    // in any preset default and does not appear in the public projection
+    // unless the deployment appends it.
+    expect(resolved.allows("admission.provisional")).toBe(false);
+    expect(getProductCapabilityProjection().enabled).not.toContain(
+      "admission.provisional",
+    );
+  });
+
+  it("appends provisional admission on its own (independent group)", () => {
+    useDeploymentEnv(undefined, "admission.provisional");
+
+    const resolved = getResolvedProductConfiguration();
+    expect(resolved.presentation).toBe("standard");
+    expect(resolved.allows("admission.provisional")).toBe(true);
+    // The roster pair stays off: provisional is its own append group.
+    expect(resolved.allows("admission.roster")).toBe(false);
+    expect(resolved.allows("attempt.single_device")).toBe(false);
+    expect(resolved.enabled).toEqual([
+      "question.single_choice",
+      "question.multiple_choice",
+      "question.true_false",
+      "question.fill_blank",
+      "question.text_response",
+      "content.prompt.rich",
+      "content.option.rich",
+      "answer.text.rich",
+      "grading.manual",
+      "admission.account",
+      "admission.queue",
+      "admission.provisional",
+      "result.publication",
+      "operator.monitoring",
+    ]);
+  });
+
+  it("still requires the roster pair when provisional is appended alongside one half", () => {
+    useDeploymentEnv(undefined, "admission.provisional,admission.roster");
+    expect(() => getResolvedProductConfiguration()).toThrow(
+      /missing: attempt\.single_device/,
+    );
+
+    useDeploymentEnv(undefined, "admission.provisional,attempt.single_device");
+    expect(() => getResolvedProductConfiguration()).toThrow(
+      /missing: admission\.roster/,
+    );
   });
 
   it("appends the declared pair on top of Standard (preset unset)", () => {
@@ -133,6 +179,13 @@ describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
       undefined,
       "admission.roster,attempt.single_device,admission.federated",
     );
+    expect(() => getResolvedProductConfiguration()).toThrow(
+      /Unknown or future product capability in the append list: "admission\.federated"/,
+    );
+  });
+
+  it("keeps federated launch unknown even when provisional is appended (D11.1)", () => {
+    useDeploymentEnv(undefined, "admission.provisional,admission.federated");
     expect(() => getResolvedProductConfiguration()).toThrow(
       /Unknown or future product capability in the append list: "admission\.federated"/,
     );

@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { LightMyRequestResponse } from "fastify";
+import { Permission } from "@exam/authz";
 import { schema } from "@exam/db/schema/pg";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
+import { ROUTE_PERMISSION_REGISTRY } from "../../authz/routeRegistry.js";
 import type { TestContext } from "../testHelpers.js";
 import { buildTestApp } from "../testHelpers.js";
 import authRoutes from "../auth.js";
@@ -31,6 +33,64 @@ const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
 const SESSION_COOKIE = "admission-session";
 const LEASE_COOKIE = "attempt-lease";
 const RECOVERY_COOKIE = "recovery-device";
+
+interface AuthzGate {
+  authz?: {
+    kind?: string;
+    permission?: string;
+  };
+}
+
+interface CapturedRoute {
+  method: string;
+  url: string;
+  preHandlers: unknown[];
+}
+
+const capturedRoutes: CapturedRoute[] = [];
+
+function captureRoute(routeOptions: {
+  method: unknown;
+  url: unknown;
+  preHandler?: unknown;
+}): void {
+  const method =
+    typeof routeOptions.method === "string" ? routeOptions.method : "UNKNOWN";
+  // Fastify auto-generates one HEAD alias per GET; skip it so the lookup keys
+  // are the primary application routes.
+  if (method === "HEAD") return;
+  const preHandlers = Array.isArray(routeOptions.preHandler)
+    ? routeOptions.preHandler
+    : routeOptions.preHandler
+      ? [routeOptions.preHandler]
+      : [];
+  capturedRoutes.push({
+    method,
+    url: routeOptions.url as string,
+    preHandlers,
+  });
+}
+
+/**
+ * The scoped capability gate actually attached to a registered route. Reading
+ * the real registration (not a second literal) proves the mounted preHandler
+ * carries the declared permission.
+ */
+function scopedGate(method: string, url: string): AuthzGate {
+  const route = capturedRoutes.find(
+    (candidate) => candidate.method === method && candidate.url === url,
+  );
+  expect(route, `${method} ${url} must be registered`).toBeDefined();
+  const gate = route!.preHandlers.find(
+    (preHandler) =>
+      (preHandler as AuthzGate | undefined)?.authz?.kind === "scoped",
+  );
+  expect(
+    gate,
+    `${method} ${url} must carry a scoped capability gate`,
+  ).toBeDefined();
+  return gate as AuthzGate;
+}
 
 let ctx: TestContext;
 let courseId: string;
@@ -171,6 +231,7 @@ async function getJson<T>(
 beforeAll(async () => {
   usePairAppended();
   ctx = await buildTestApp(async (fastify) => {
+    fastify.addHook("onRoute", (routeOptions) => captureRoute(routeOptions));
     await fastify.register(courseRoutes);
     await fastify.register(questionRoutes);
     await fastify.register(examRoutes, { prefix: "" });
@@ -222,6 +283,41 @@ describe("AdmissionConsole access control and redaction", () => {
       });
       expect(unknown.statusCode, path).toBe(404);
     }
+  });
+});
+
+describe("AdmissionConsole session-list read permission (ADR-031 D2.7)", () => {
+  it("gates the session list with the read-only view permission", () => {
+    expect(
+      scopedGate("GET", "/api/exams/:examId/admission-sessions").authz
+        ?.permission,
+    ).toBe(Permission.ExamAdmissionSessionView);
+  });
+
+  it("keeps session revoke and recovery approval on their command permissions", () => {
+    // Separating the read grant must not weaken the commands: the same list's
+    // operators still need their own grants to revoke a session or approve a
+    // recovery request.
+    expect(
+      scopedGate("DELETE", "/api/exams/:examId/admission-sessions/:sessionId")
+        .authz?.permission,
+    ).toBe(Permission.ExamAdmissionSessionRevoke);
+    expect(
+      scopedGate(
+        "POST",
+        "/api/exams/:examId/admission-sessions/recovery-requests/:requestId/approve",
+      ).authz?.permission,
+    ).toBe(Permission.ExamAdmissionSessionReissue);
+  });
+
+  it("declares the same read permission in the route registry", () => {
+    const entry = ROUTE_PERMISSION_REGISTRY.find(
+      (candidate) =>
+        candidate.method === "GET" &&
+        candidate.path === "/exams/:examId/admission-sessions",
+    );
+    expect(entry).toBeDefined();
+    expect(entry?.permission).toBe(Permission.ExamAdmissionSessionView);
   });
 });
 

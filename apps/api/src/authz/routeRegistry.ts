@@ -1801,11 +1801,13 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       migrationStage: 7,
     },
     {
-      // ADR-030 D6 (#645): admission-session state (never token/digest).
+      // ADR-030 D6 (#645) / ADR-031 D2.7: admission-session state (never
+      // token/digest). The read surface has its own read-only grant so the
+      // list does not require the revoke command permission.
       method: "GET",
       path: "/exams/:examId/admission-sessions",
       legacyGate: "Admin",
-      permission: Permission.ExamAdmissionSessionRevoke,
+      permission: Permission.ExamAdmissionSessionView,
       scope: Scope.Exam,
       resolver: "exam",
       sensitive: true,

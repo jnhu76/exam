@@ -12,16 +12,16 @@ import {
  * #645 / ADR-030 D7 deployment-preset ruling (2026-11-26, option (b)): the
  * bootstrap capability append channel — the deployment's ONLY explicit
  * configuration input beside the preset vocabulary. The domain module owns
- * the channel's validation (vocabulary, first-round pair,
- * declare-both-or-neither, duplicates); the final preset ⊕ appendix
- * combination is always judged by the ONE resolver, never by a second
- * authority. Expected values are pinned here as literals.
+ * the channel's validation (vocabulary, append groups, duplicates); the
+ * final preset ⊕ appendix combination is always judged by the ONE resolver,
+ * never by a second authority. Expected values are pinned here as literals.
  */
 describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
-  it("exposes exactly the first-round trial pair from the closed catalog", () => {
+  it("exposes the trial pair plus independently appendable provisional admission", () => {
     expect(BOOTSTRAP_CAPABILITY_APPENDIX).toEqual([
       "admission.roster",
       "attempt.single_device",
+      "admission.provisional",
     ]);
     for (const capability of BOOTSTRAP_CAPABILITY_APPENDIX) {
       expect(SUPPORTED_PRODUCT_CAPABILITIES).toContain(capability);
@@ -35,6 +35,46 @@ describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
         "admission.roster",
       ]),
     ).toEqual(["admission.roster", "attempt.single_device"]);
+  });
+
+  it("resolves provisional admission on its own (group-wise pairing, ADR-031 D11.1)", () => {
+    // #645 / ADR-031 D11.1: pairing is now per GROUP. Only the roster pair
+    // requires its counterpart; provisional admission is independently
+    // appendable.
+    expect(
+      resolveBootstrapCapabilityAppendix(["admission.provisional"]),
+    ).toEqual(["admission.provisional"]);
+  });
+
+  it("resolves provisional together with the full roster pair in catalog order", () => {
+    expect(
+      resolveBootstrapCapabilityAppendix([
+        "admission.provisional",
+        "attempt.single_device",
+        "admission.roster",
+      ]),
+    ).toEqual([
+      "admission.roster",
+      "admission.provisional",
+      "attempt.single_device",
+    ]);
+  });
+
+  it("still enforces the roster pair when provisional is present", () => {
+    // Provisional admission must not act as a substitute for the roster
+    // counterpart, and the failure names the actual missing group member.
+    expect(() =>
+      resolveBootstrapCapabilityAppendix([
+        "admission.provisional",
+        "admission.roster",
+      ]),
+    ).toThrow(/missing: attempt\.single_device/);
+    expect(() =>
+      resolveBootstrapCapabilityAppendix([
+        "admission.provisional",
+        "attempt.single_device",
+      ]),
+    ).toThrow(/missing: admission\.roster/);
   });
 
   it("treats an empty list as no append", () => {

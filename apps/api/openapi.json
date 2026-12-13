@@ -40073,6 +40073,7 @@
                               "admission.account",
                               "admission.queue",
                               "admission.roster",
+                              "admission.provisional",
                               "attempt.single_device",
                               "result.publication",
                               "operator.monitoring"

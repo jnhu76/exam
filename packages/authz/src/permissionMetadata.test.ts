@@ -28,6 +28,15 @@ describe("permission metadata — exhaustive projection", () => {
     );
   });
 
+  it("registers the admission-session view in the exam category (ADR-031 D2.7)", () => {
+    expect(PERMISSION_METADATA[Permission.ExamAdmissionSessionView]).toEqual({
+      category: PermissionCategory.Exam,
+    });
+    expect(
+      permissionMetadata(Permission.ExamAdmissionSessionView).category,
+    ).toBe("exam");
+  });
+
   it("groups by the ADR §4.1–4.13 domains (spot check)", () => {
     expect(PERMISSION_METADATA[Permission.AuditLogView].category).toBe("user");
     expect(PERMISSION_METADATA[Permission.ExamEnrollmentManage].category).toBe(

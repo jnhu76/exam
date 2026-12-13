@@ -157,6 +157,7 @@ grading.manual
 admission.account
 admission.queue
 admission.roster
+admission.provisional
 attempt.single_device
 result.publication
 operator.monitoring
@@ -178,8 +179,12 @@ operator.monitoring
   **只能**经启动期静态追加清单（`PRODUCT_CAPABILITIES_APPEND`）进入某个部署，
   不进入任何 preset 默认值；登记先于其运行时功能面（名册/凭证/准入会话）交付，
   登记本身不构成「名册能力已支持」的声明（EXSEM-19）；
-- provisional / federated launch、structured rubric、multi-grader、camera/AI
-  proctoring、durable offline client 仍是 FUTURE/DEFERRED，不能作为当前 enabled 值。
+- `admission.provisional` 已由 ADR-031 D11.1 / #645 登记并随临时准入切片交付：
+  临时准入复用既有准入实体与命令，经启动期静态追加清单**单独**启用，不进入任何
+  preset 默认值；追加校验按组进行，名册对只在其中一项出现时才要求另一项；
+- `admission.federated` / `integration.external_result`、structured rubric、
+  multi-grader、camera/AI proctoring、durable offline client 仍是
+  FUTURE/DEFERRED，不能作为当前 enabled 值。
 
 ## 6. Canonical composition root
 
@@ -542,7 +547,8 @@ draining）；引入应用内配置写入时按 §8 升级为 revision/CAS 竞�
 
 ### Phase 5 — independent future capabilities
 
-- #645：roster / provisional / federation / external result delivery；
+- #645：federation / external result delivery（roster 与 provisional 已随
+  #645 的切片登记并交付）；
 - #679：在 #669 Gate-1 后的 Math UX；
 - structured rubric / multi-grader；
 - new proctoring providers；

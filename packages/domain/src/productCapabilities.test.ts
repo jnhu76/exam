@@ -21,11 +21,18 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
       "admission.account",
       "admission.queue",
       "admission.roster",
+      "admission.provisional",
       "attempt.single_device",
       "result.publication",
       "operator.monitoring",
     ]);
+    // ADR-031 D11.1: PR-3 registers provisional admission only; the
+    // federated launch and external-result capabilities ship with their own
+    // runtime slices (PR-4/PR-5) and stay unknown/future here.
     expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain("admission.federated");
+    expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain(
+      "integration.external_result",
+    );
     expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain("proctor.camera");
     expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain("delivery.offline");
   });
@@ -45,6 +52,9 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
     // the bootstrap append channel, never by default (ADR-030 D7).
     expect(resolved.allows("admission.roster")).toBe(false);
     expect(resolved.allows("attempt.single_device")).toBe(false);
+    // Catalog registration of provisional admission does not widen either
+    // preset: it reaches a deployment only through the append channel.
+    expect(resolved.allows("admission.provisional")).toBe(false);
     // Unknown/future names never enter the typed allows() seam. Rejection is
     // proven through the resolver's `unknown` boundary below.
     expect(resolved.allows("question.text_response")).toBe(true);

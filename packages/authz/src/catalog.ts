@@ -83,13 +83,15 @@ export const Permission = {
   // Roster admission commands (ADR-030 D3, #645): first round is Admin-only
   // (Teacher's ExamEnrollmentManage still covers only account-profile
   // enrollment). Roster register/update/revoke share ExamRosterManage;
-  // credential issue/revoke and session revoke are separate grants. The
-  // session REISSUE command (recovery-request/claim) is the W3
-  // device-takeover surface and is NOT granted here yet.
+  // credential issue/revoke, session revoke and session reissue are separate
+  // grants. The exam-scoped admission-session list has its own read-only
+  // grant (ADR-031 D2.7) so approval/revoke operators are not forced to hold
+  // the list gate and vice versa.
   ExamRosterManage: "exam.roster.manage",
   ExamAdmissionCredentialIssue: "exam.admission.credential.issue",
   ExamAdmissionCredentialRevoke: "exam.admission.credential.revoke",
   ExamAdmissionSessionRevoke: "exam.admission.session.revoke",
+  ExamAdmissionSessionView: "exam.admission.session.view",
   // Session reissue (ADR-030 D3/D4, #645): the staff approval half of the
   // recovery-request/claim delivery. The new session token is delivered ONLY
   // to the new device's recovery cookie — never to the operator console.
