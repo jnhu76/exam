@@ -53627,25 +53627,50 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "rosterEntryId": {
-                    "type": "string",
-                    "format": "uuid"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "rosterEntryId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "minLength": 8,
+                        "maxLength": 128
+                      },
+                      "ttlSeconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 86400
+                      }
+                    },
+                    "required": ["rosterEntryId", "operationId", "ttlSeconds"],
+                    "additionalProperties": false
                   },
-                  "operationId": {
-                    "type": "string",
-                    "minLength": 8,
-                    "maxLength": 128
-                  },
-                  "ttlSeconds": {
-                    "type": "integer",
-                    "minimum": 60,
-                    "maximum": 86400
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["provisional"]
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "minLength": 8,
+                        "maxLength": 128
+                      },
+                      "ttlSeconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 86400
+                      }
+                    },
+                    "required": ["kind", "operationId", "ttlSeconds"],
+                    "additionalProperties": false
                   }
-                },
-                "required": ["rosterEntryId", "operationId", "ttlSeconds"],
-                "additionalProperties": false
+                ]
               }
             }
           }
@@ -53685,7 +53710,8 @@
                     },
                     "rosterEntryId": {
                       "type": "string",
-                      "format": "uuid"
+                      "format": "uuid",
+                      "nullable": true
                     },
                     "expiresAt": {
                       "type": "string",
@@ -53915,7 +53941,12 @@
                       },
                       "rosterEntryId": {
                         "type": "string",
-                        "format": "uuid"
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": ["roster", "provisional"]
                       },
                       "status": {
                         "type": "string",
@@ -53943,6 +53974,7 @@
                     "required": [
                       "credentialId",
                       "rosterEntryId",
+                      "source",
                       "status",
                       "issuedAt",
                       "expiresAt",

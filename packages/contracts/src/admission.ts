@@ -79,11 +79,33 @@ export const AdmissionCredentialTtlSecondsSchema = z
   .min(60)
   .max(86_400);
 
-export const IssueAdmissionCredentialRequestSchema = z.object({
-  rosterEntryId: z.string().uuid(),
-  operationId: AdmissionCredentialOperationIdSchema,
-  ttlSeconds: AdmissionCredentialTtlSecondsSchema,
-});
+/**
+ * Issue command has two provenance branches on the SAME exam-scoped endpoint
+ * (ADR-031 D2.3): the roster branch keeps its original three-field wire
+ * shape; the provisional branch is discriminated by `kind = 'provisional'`.
+ * `kind` selects the validation branch only and is never a database column
+ * (ADR-031 D2.2/SI6).
+ */
+export const RosterAdmissionCredentialIssueSchema = z
+  .object({
+    rosterEntryId: z.string().uuid(),
+    operationId: AdmissionCredentialOperationIdSchema,
+    ttlSeconds: AdmissionCredentialTtlSecondsSchema,
+  })
+  .strict();
+
+export const ProvisionalAdmissionCredentialIssueSchema = z
+  .object({
+    kind: z.literal("provisional"),
+    operationId: AdmissionCredentialOperationIdSchema,
+    ttlSeconds: AdmissionCredentialTtlSecondsSchema,
+  })
+  .strict();
+
+export const IssueAdmissionCredentialRequestSchema = z.union([
+  RosterAdmissionCredentialIssueSchema,
+  ProvisionalAdmissionCredentialIssueSchema,
+]);
 
 export type IssueAdmissionCredentialRequest = z.infer<
   typeof IssueAdmissionCredentialRequestSchema
@@ -92,7 +114,8 @@ export type IssueAdmissionCredentialRequest = z.infer<
 export const IssuedAdmissionCredentialSchema = z.object({
   credentialId: z.string().uuid(),
   examId: z.string().uuid(),
-  rosterEntryId: z.string().uuid(),
+  /** Null for a provisional (unrostered) ticket (ADR-031 D13). */
+  rosterEntryId: z.string().uuid().nullable(),
   expiresAt: z.string().datetime(),
   /**
    * The raw high-entropy token, returned EXACTLY ONCE by the operation that
@@ -245,9 +268,17 @@ export const AdmissionCredentialStatusEnum = z.enum([
   "expired",
 ]);
 
+export const AdmissionConsoleCredentialKindEnum = z.enum([
+  "roster",
+  "provisional",
+]);
+
 export const AdmissionConsoleCredentialSchema = z.object({
   credentialId: z.string().uuid(),
-  rosterEntryId: z.string().uuid(),
+  /** Null for a provisional (unrostered) ticket (ADR-031 D13). */
+  rosterEntryId: z.string().uuid().nullable(),
+  /** Derived from `roster_entry_id` at read time (ADR-031 SI6). */
+  source: AdmissionConsoleCredentialKindEnum,
   /** Derived at read time: revoked > consumed > expired > issued. */
   status: AdmissionCredentialStatusEnum,
   issuedAt: z.string().datetime(),

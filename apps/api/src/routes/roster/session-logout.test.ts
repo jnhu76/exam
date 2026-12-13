@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { LightMyRequestResponse } from "fastify";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { signJWT } from "@exam/auth/session";
+import { generateToken, hashToken } from "@exam/auth/tokens";
+import type { RequestContext } from "@exam/domain";
 import { schema } from "@exam/db/schema/pg";
+import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { getRuntimeConfig } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
@@ -292,6 +296,70 @@ describe("logout of a credential session", () => {
     expect(revocations[0]?.metadata).toMatchObject({
       sessionId: revocations[0]?.targetId,
       terminatedAdmissionId: null,
+      credentialKind: "roster",
+    });
+  });
+
+  it("audits a provisional session's derived credential kind on logout", async () => {
+    const examId = await seedRosterExam();
+    const now = new Date();
+    const tenant: RequestContext = {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "logout-provisional",
+      targetOrganizationId: ctx.org.id,
+    };
+    const profileId = randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: profileId,
+      organizationId: ctx.org.id,
+      userId: null,
+      fields: {},
+      source: "provisional",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const { row: credential } = await createAdmissionCredentialRepo(
+      ctx.db,
+    ).issue(tenant, {
+      examId,
+      rosterEntryId: null,
+      tokenDigest: hashToken(generateToken()),
+      issuedAt: now,
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      issuedBy: ctx.admin.id,
+      operationId: `op-${randomUUID()}`,
+    });
+    const rawSessionToken = generateToken();
+    const session = await createAdmissionSessionRepo(ctx.db).create(tenant, {
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: profileId,
+      tokenDigest: hashToken(rawSessionToken),
+      issuedAt: now,
+      expiresAt: new Date(now.getTime() + 86_400_000),
+      createdByCredentialId: credential.id,
+    });
+
+    const out = await logout({ [SESSION_COOKIE]: rawSessionToken });
+    expect(out.statusCode, out.body).toBe(204);
+
+    const revocations = await ctx.db
+      .select({ metadata: schema.auditLogs.metadata })
+      .from(schema.auditLogs)
+      .where(
+        and(
+          eq(schema.auditLogs.action, "admission.session.revoke"),
+          eq(schema.auditLogs.targetId, session.id),
+        ),
+      );
+    expect(revocations).toHaveLength(1);
+    expect(revocations[0]!.metadata).toMatchObject({
+      sessionId: session.id,
+      terminatedAdmissionId: null,
+      credentialKind: "provisional",
     });
   });
 

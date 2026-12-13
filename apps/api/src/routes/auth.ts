@@ -121,8 +121,8 @@ type PasswordResetRequestRejection =
   | "cooldown";
 
 /**
- * Durable revocation of the presented roster admission session (ADR-030 D3,
- * 2026-12-10 revision).
+ * Durable revocation of the presented admission session — roster or
+ * provisional (ADR-030 D3, 2026-12-10 revision).
  *
  * The session row is revoked with the same CAS/atomic-audit contract as the
  * account epoch: a concurrent revocation wins and owns the audit row. The
@@ -139,8 +139,8 @@ async function revokeAdmissionSession(
   session: AdmissionSessionRow,
 ): Promise<boolean> {
   if (session.revokedAt !== null) return true;
-  // Audit subject of a roster action is the candidate namespace; the
-  // signed-in principal (if any) is a different actor.
+  // Audit subject of an admission-session action is the candidate namespace;
+  // the signed-in principal (if any) is a different actor.
   const auditCtx = {
     organizationId: session.organizationId,
     auditActorId: createCandidateActorId(session.candidateProfileId),
@@ -162,6 +162,7 @@ async function revokeAdmissionSession(
           examId: session.examId,
           sessionId: session.id,
           terminatedAdmissionId: null,
+          credentialKind: session.kind,
         },
       });
     });

@@ -858,6 +858,43 @@
 
 ## 考生准入
 
+### POST /exams/:examId/admission-credentials
+
+**权限**: Admin（`exam.admission.credential.issue`，考试范围）
+
+签发一次性准考凭证。仅 SHA-256 摘要入库；明文 `token` 只在首次签发的响应中出现一次，相同 `operationId` 的重试返回同一凭据且 `token` 为 `null`。请求体是判别联合（ADR-031 D2.3）：
+
+- 名册形态（线格式不变）：`{ "rosterEntryId": "<uuid>", "operationId": "...", "ttlSeconds": 3600 }`
+- 临时形态：`{ "kind": "provisional", "operationId": "...", "ttlSeconds": 3600 }`。仅适用于状态为 `published`/`open` 且未开启 `requireRosterAdmission` 的考试；`expiresAt` 不得晚于该考试的入场窗口；部署能力上限必须允许 `admission.provisional`。
+
+**响应** (201): `{ "credentialId": "...", "examId": "...", "rosterEntryId": "<uuid>" | null, "expiresAt": "...", "token": "..." | null, "newlyIssued": true | false }`。临时凭据的 `rosterEntryId` 为 `null`。
+
+**响应** (400): 请求体不是上述两种形态之一（包括显式出现且不为 `provisional` 的 `kind`）；或临时形态通过请求体校验但部署能力上限未允许 `admission.provisional`（`VALIDATION_ERROR`，`details.capability` 指出该能力）。
+
+**响应** (404): 考试或名册行不存在、或不属于当前机构。
+
+**响应** (409): 名册行已撤销；临时形态的考试状态、`requireRosterAdmission` 或入场时效窗口不符；相同 `operationId` 已绑定到另一场考试或另一种形态（`roster_entry_id` 是否为空；同考试同形态的重复请求按幂等重试返回既有凭据），同形冲突，不泄露既有凭据。
+
+### DELETE /exams/:examId/admission-credentials/:credentialId
+
+**权限**: Admin（`exam.admission.credential.revoke`，考试范围）
+
+撤销尚未兑换的凭据，只阻止后续兑换，不影响已兑换的会话或作答。已消费或已撤销的凭据返回同形 `409 RESOURCE_CONFLICT`；已消费行不会被写入 `revoked_at`。
+
+**响应** (200): `{ "revoked": true, "id": "credential-uuid" }`。
+
+**响应** (404): 凭据不存在或不属于当前机构。
+
+### DELETE /exams/:examId/admission-sessions/:sessionId
+
+**权限**: Admin（`exam.admission.session.revoke`，考试范围）
+
+撤销当前应答授权（不是交卷）。已撤销的会话返回同形 `409 RESOURCE_CONFLICT`。
+
+**响应** (200): `{ "revoked": true, "id": "session-uuid" }`。
+
+**响应** (404): 会话不存在或不属于当前考试/机构。
+
 ### POST /admission-sessions/redeem
 
 **权限**: 可匿名调用（一次性准考凭证即证明；禁止把凭证放入 URL/query）

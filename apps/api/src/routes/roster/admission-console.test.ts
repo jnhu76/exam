@@ -2,7 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { LightMyRequestResponse } from "fastify";
 import { Permission } from "@exam/authz";
+import type { RequestContext } from "@exam/domain";
 import { schema } from "@exam/db/schema/pg";
+import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
+import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
 import { ROUTE_PERMISSION_REGISTRY } from "../../authz/routeRegistry.js";
@@ -523,4 +526,60 @@ describe("No-memory-ID console loop (Acceptance 17)", () => {
       credentials.filter((row) => row.rosterEntryId === entry.id),
     ).toHaveLength(2);
   }, 120_000);
+});
+
+describe("AdmissionConsole credential provenance (ADR-031 D13)", () => {
+  it("lists roster and provisional credentials with their derived source", async () => {
+    const examId = await seedRosterExam();
+    const now = new Date();
+    const tenantCtx: RequestContext = {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "console-source",
+      targetOrganizationId: ctx.org.id,
+    };
+    const rosterEntry = await createExamRosterRepo(ctx.db).registerEntry(
+      tenantCtx,
+      {
+        examId,
+        registrationKey: `console-source-${randomUUID()}`,
+        snapshot: { name: "来源考生" },
+        now,
+      },
+    );
+    const credentialRepo = createAdmissionCredentialRepo(ctx.db);
+    const issue = (rosterEntryId: string | null, suffix: string) =>
+      credentialRepo.issue(tenantCtx, {
+        examId,
+        rosterEntryId,
+        tokenDigest: randomUUID().replace(/-/g, "").repeat(2),
+        issuedAt: now,
+        expiresAt: new Date(now.getTime() + 3_600_000),
+        issuedBy: ctx.admin.id,
+        operationId: `op-source-${suffix}-${randomUUID()}`,
+      });
+    await issue(rosterEntry.id, "roster");
+    await issue(null, "provisional");
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/exams/${examId}/admission-credentials`,
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const rows = res.json() as Array<{
+      credentialId: string;
+      rosterEntryId: string | null;
+      source: string;
+    }>;
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.find((row) => row.rosterEntryId === rosterEntry.id),
+    ).toMatchObject({ source: "roster" });
+    expect(rows.find((row) => row.rosterEntryId === null)).toMatchObject({
+      source: "provisional",
+    });
+  });
 });

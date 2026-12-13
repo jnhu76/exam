@@ -42,6 +42,12 @@ export const AUDIT_METADATA_MAX_BYTES = 4_096;
 const shortText = z.string().max(100);
 const identifier = z.string().max(128);
 const freeText = z.string().max(1_000);
+/**
+ * Admission provenance of a credential/session row, derived from
+ * `roster_entry_id` at read time (ADR-031 D2.2/SI6) — never stored as a
+ * second discriminator column.
+ */
+const admissionCredentialKindSchema = z.enum(["roster", "provisional"]);
 const emptyPayload: AuditPayloadSchema = z.object({}).strict();
 
 // Canonical Incident domain values (ADR-014) — single source: @exam/domain
@@ -1159,10 +1165,12 @@ export const AUDIT_ACTION_DEFINITIONS = {
     z
       .object({
         examId: identifier,
-        rosterEntryId: identifier,
+        /** Null for a provisional (unrostered) ticket (ADR-031 D2.3). */
+        rosterEntryId: identifier.nullable(),
         credentialId: identifier,
         operationId: identifier,
         newlyIssued: z.boolean(),
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),
@@ -1174,8 +1182,10 @@ export const AUDIT_ACTION_DEFINITIONS = {
     z
       .object({
         examId: identifier,
-        rosterEntryId: identifier,
+        /** Null for a provisional (unrostered) ticket (ADR-031 D2.2). */
+        rosterEntryId: identifier.nullable(),
         credentialId: identifier,
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),
@@ -1212,6 +1222,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
         examId: identifier,
         sessionId: identifier,
         terminatedAdmissionId: identifier.nullable(),
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),

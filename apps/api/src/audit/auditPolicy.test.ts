@@ -366,6 +366,7 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
         credentialId: "cred-1",
         operationId: "op-1",
         newlyIssued: true,
+        credentialKind: "roster",
         token: "secret",
       }),
     ).toThrow(); // strict object: no token can ever enter the audit row
@@ -376,6 +377,7 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
         credentialId: "cred-1",
         operationId: "op-1",
         newlyIssued: true,
+        credentialKind: "roster",
         tokenDigest: "0".repeat(64),
       }),
     ).toThrow();
@@ -386,6 +388,7 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
         credentialId: "cred-1",
         operationId: "op-1",
         newlyIssued: false,
+        credentialKind: "roster",
       }),
     ).toMatchObject({ newlyIssued: false });
   });
@@ -465,6 +468,95 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
       validateAuditPayload(AuditAction.AdmissionSessionReissue, {
         ...approval,
         token: "secret",
+      }),
+    ).toThrow();
+  });
+});
+
+describe("admission provenance payloads (ADR-031 D2.2/D2.3/D12)", () => {
+  const EXAM_ID = "00000000-0000-4000-8000-000000000101";
+  const CREDENTIAL_ID = "00000000-0000-4000-8000-000000000102";
+  const ROSTER_ENTRY_ID = "00000000-0000-4000-8000-000000000103";
+  const SESSION_ID = "00000000-0000-4000-8000-000000000104";
+
+  it("credential.issue accepts an unrostered ticket with its provisional kind", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM_ID,
+        rosterEntryId: null,
+        credentialId: CREDENTIAL_ID,
+        operationId: "op-provisional-issue",
+        newlyIssued: true,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({
+      rosterEntryId: null,
+      credentialKind: "provisional",
+    });
+  });
+
+  it("credential.issue keeps the rostered shape and its roster kind", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM_ID,
+        rosterEntryId: ROSTER_ENTRY_ID,
+        credentialId: CREDENTIAL_ID,
+        operationId: "op-roster-issue",
+        newlyIssued: true,
+        credentialKind: "roster",
+      }),
+    ).toMatchObject({
+      rosterEntryId: ROSTER_ENTRY_ID,
+      credentialKind: "roster",
+    });
+  });
+
+  it("credential.issue requires the credential kind", () => {
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM_ID,
+        rosterEntryId: ROSTER_ENTRY_ID,
+        credentialId: CREDENTIAL_ID,
+        operationId: "op-missing-kind",
+        newlyIssued: true,
+      }),
+    ).toThrow();
+  });
+
+  it("credential.revoke accepts a null locator with the row kind and requires it", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRevoke, {
+        examId: EXAM_ID,
+        rosterEntryId: null,
+        credentialId: CREDENTIAL_ID,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({ rosterEntryId: null, credentialKind: "provisional" });
+
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialRevoke, {
+        examId: EXAM_ID,
+        rosterEntryId: ROSTER_ENTRY_ID,
+        credentialId: CREDENTIAL_ID,
+      }),
+    ).toThrow();
+  });
+
+  it("session.revoke requires the session's credential kind", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionRevoke, {
+        examId: EXAM_ID,
+        sessionId: SESSION_ID,
+        terminatedAdmissionId: null,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({ credentialKind: "provisional" });
+
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionSessionRevoke, {
+        examId: EXAM_ID,
+        sessionId: SESSION_ID,
+        terminatedAdmissionId: null,
       }),
     ).toThrow();
   });
