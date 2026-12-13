@@ -394,7 +394,12 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
   });
 
   it("binding events require the basis; rebind requires the reviewer; unbind pins the removed account", () => {
-    const base = { candidateProfileId: PROFILE, userId: USER_B };
+    // `source` is valid here so the rejection isolates the missing basis.
+    const base = {
+      candidateProfileId: PROFILE,
+      userId: USER_B,
+      source: "roster",
+    };
     expect(() =>
       validateAuditPayload(AuditAction.CandidateBindingBind, base),
     ).toThrow(); // basis is required (operator's 依据)
@@ -402,14 +407,16 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
       validateAuditPayload(AuditAction.CandidateBindingBind, {
         ...base,
         basis: "现场核验身份证明",
+        source: "roster",
       }),
-    ).toMatchObject({ basis: "现场核验身份证明" });
+    ).toMatchObject({ basis: "现场核验身份证明", source: "roster" });
     expect(
       validateAuditPayload(AuditAction.CandidateBindingClaim, {
         ...base,
         basis: "核验后认领名册档案",
+        source: "roster",
       }),
-    ).toMatchObject({ userId: USER_B });
+    ).toMatchObject({ userId: USER_B, source: "roster" });
 
     expect(
       validateAuditPayload(AuditAction.CandidateBindingUnbind, {
@@ -434,6 +441,75 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
         reviewerId: "reviewer-1",
       }),
     ).toMatchObject({ reviewerId: "reviewer-1", previousUserId: USER_A });
+  });
+
+  it("binding events record the profile source; provisional bind adds the ticket evidence", () => {
+    const base = {
+      candidateProfileId: PROFILE,
+      userId: USER_B,
+      basis: "身份核验记录",
+    };
+    // ADR-031 D2.5/D13: bind and claim share this payload, and every binding
+    // event carries the profile's provenance (all four source values).
+    for (const source of [
+      "account",
+      "roster",
+      "provisional",
+      "federated",
+    ] as const) {
+      expect(
+        validateAuditPayload(AuditAction.CandidateBindingBind, {
+          ...base,
+          source,
+        }),
+      ).toMatchObject({ source });
+      expect(
+        validateAuditPayload(AuditAction.CandidateBindingClaim, {
+          ...base,
+          source,
+        }),
+      ).toMatchObject({ source });
+    }
+
+    // `source` is required: a binding row without provenance is unreadable
+    // for the Mode C audit ledger.
+    expect(() =>
+      validateAuditPayload(AuditAction.CandidateBindingBind, base),
+    ).toThrow();
+    expect(() =>
+      validateAuditPayload(AuditAction.CandidateBindingClaim, base),
+    ).toThrow();
+
+    // The consumed ticket's credentialId is the D2.6 verification evidence;
+    // it is optional (roster bind/claim events have no ticket).
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingBind, {
+        ...base,
+        source: "provisional",
+        credentialId: "cred-1",
+      }),
+    ).toMatchObject({ credentialId: "cred-1" });
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingClaim, {
+        ...base,
+        source: "roster",
+      }),
+    ).not.toHaveProperty("credentialId");
+
+    // Strict payload (D12): no plaintext ticket or digest is representable.
+    for (const forbidden of [
+      { token: "secret" },
+      { tokenDigest: "0".repeat(64) },
+    ]) {
+      expect(() =>
+        validateAuditPayload(AuditAction.CandidateBindingBind, {
+          ...base,
+          source: "provisional",
+          credentialId: "cred-1",
+          ...forbidden,
+        }),
+      ).toThrow();
+    }
   });
 
   it("session.reissue is ACTIVE and records old/new pointers without a token", () => {

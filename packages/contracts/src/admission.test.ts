@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   AdmissionConsoleCredentialSchema,
+  CandidateBindingResponseSchema,
+  CandidateBindingTargetSchema,
   IssueAdmissionCredentialRequestSchema,
   IssuedAdmissionCredentialSchema,
 } from "./admission.js";
@@ -123,6 +125,55 @@ describe("AdmissionConsoleCredentialSchema (ADR-031 D13)", () => {
     delete withoutSource.source;
     expect(() =>
       AdmissionConsoleCredentialSchema.parse(withoutSource),
+    ).toThrow();
+  });
+});
+
+describe("candidate binding wire contracts (ADR-031 D2.6/D13)", () => {
+  const PROFILE_ID = "44444444-4444-4444-8444-444444444444";
+  const USER_ID = "55555555-5555-4555-8555-555555555555";
+  const TICKET = `ticket-${"a".repeat(32)}`;
+
+  it("carries the plaintext consumed ticket as an optional body field", () => {
+    // The ticket is the ONLY proof that this anonymous profile's holder is
+    // the person being bound (D2.6); it travels in the request body only.
+    const withTicket = CandidateBindingTargetSchema.parse({
+      userId: USER_ID,
+      basis: "持票核验后绑定账号",
+      token: TICKET,
+    });
+    expect(withTicket.token).toBe(TICKET);
+
+    // Roster profiles keep the original two-field command shape.
+    const withoutTicket = CandidateBindingTargetSchema.parse({
+      userId: USER_ID,
+      basis: "名册档案直接绑定",
+    });
+    expect(withoutTicket.userId).toBe(USER_ID);
+    expect(withoutTicket).not.toHaveProperty("token");
+  });
+
+  it("projects all four profile sources on the binding response", () => {
+    for (const source of [
+      "account",
+      "roster",
+      "provisional",
+      "federated",
+    ] as const) {
+      const parsed = CandidateBindingResponseSchema.parse({
+        candidateProfileId: PROFILE_ID,
+        userId: null,
+        source,
+      });
+      expect(parsed.source, `source=${source}`).toBe(source);
+    }
+    // The enum stays closed: no new source can leak through the wire.
+    expect(() =>
+      CandidateBindingResponseSchema.parse({
+        candidateProfileId: PROFILE_ID,
+        userId: null,
+        source: "external",
+      }),
     ).toThrow();
   });
 });

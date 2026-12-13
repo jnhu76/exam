@@ -55219,6 +55219,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1000
+                  },
+                  "token": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 512
                   }
                 },
                 "required": ["userId", "basis"],
@@ -55263,7 +55268,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],
@@ -55468,6 +55473,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1000
+                  },
+                  "token": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 512
                   }
                 },
                 "required": ["userId", "basis"],
@@ -55512,7 +55522,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],
@@ -55757,7 +55767,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],
@@ -56010,7 +56020,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],

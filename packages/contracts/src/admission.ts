@@ -149,6 +149,13 @@ export const CandidateBindingBasisSchema = z.string().min(1).max(1_000);
 export const CandidateBindingTargetSchema = z.object({
   userId: z.string().uuid(),
   basis: CandidateBindingBasisSchema,
+  /**
+   * ADR-031 D2.6: the holder's CONSUMED admission ticket (plaintext, body
+   * only) proves that an anonymous provisional profile belongs to the person
+   * being bound. Roster bind and claim do not use it; the command verifies
+   * the digest, the consumed timestamp, and the session→profile link.
+   */
+  token: z.string().min(16).max(512).optional(),
 });
 
 export const CandidateBindingUnbindSchema = z.object({
@@ -170,7 +177,8 @@ export const CandidateBindingResponseSchema = z.object({
   candidateProfileId: z.string().uuid(),
   /** The live binding after the command (null after unbind). */
   userId: z.string().uuid().nullable(),
-  source: z.enum(["account", "roster"]),
+  /** The profile's provenance (ADR-031 D13): the enum stays closed. */
+  source: z.enum(["account", "roster", "provisional", "federated"]),
 });
 
 // ── Admission session recovery (request / approve / claim, ADR-030 D3) ──

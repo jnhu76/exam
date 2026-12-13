@@ -2,23 +2,32 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
+import { hashToken } from "@exam/auth/tokens";
+import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import type { RequestContext } from "@exam/domain";
 import type { TestContext } from "../testHelpers.js";
 import { buildTestApp, createAssignedUserForTest } from "../testHelpers.js";
 import candidateBindingRoutes from "../candidateBinding.js";
 
 /**
- * S4-b candidate-binding API contract (ADR-030 D2, #645): the staff binding
- * commands over real PostgreSQL. The state machine's pure rules are pinned
- * in packages/domain/src/admission.test.ts and the CAS primitives in
- * packages/db/src/repository/candidateBindingRepo.test.ts; this file proves
+ * S4-b candidate-binding API contract (ADR-030 D2 / ADR-031 D2.6, #645): the
+ * staff binding commands over real PostgreSQL. The state machine's pure rules
+ * are pinned in packages/domain/src/admission.test.ts and the CAS primitives
+ * in packages/db/src/repository/candidateBindingRepo.test.ts; this file proves
  * the ROUTE contract: authorization boundary (Admin-only), org isolation via
  * the candidate resolver, the D2 identity-conflict rejection, the Q5.1 unbind
  * semantics (response projects the null binding the own-scope chain reads),
  * the C1-NO rebind semantics (no re-review gate — the corrected binding
- * simply becomes the live one), and the binding-ledger audit rows.
+ * simply becomes the live one), the binding-ledger audit rows, and the
+ * Mode C rule that a provisional profile's first account binding requires the
+ * holder's consumed ticket.
  */
 
 let ctx: TestContext;
+const FIXED_NOW = new Date("2026-06-01T09:00:00.000Z");
+const HOUR_MS = 60 * 60 * 1_000;
+let examId: string;
 
 interface Fixture {
   profileId: string;
@@ -45,7 +54,10 @@ async function seedUser(
   return id;
 }
 
-async function seedProfile(userId: string | null): Promise<Fixture> {
+async function seedProfile(
+  userId: string | null,
+  source?: "roster" | "provisional",
+): Promise<Fixture> {
   const id = randomUUID();
   const now = new Date();
   await ctx.db.insert(schema.candidateProfiles).values({
@@ -53,11 +65,124 @@ async function seedProfile(userId: string | null): Promise<Fixture> {
     organizationId: ctx.org.id,
     userId,
     fields: {},
-    source: userId === null ? "roster" : "account",
+    source: source ?? (userId === null ? "roster" : "account"),
     createdAt: now,
     updatedAt: now,
   });
   return { profileId: id };
+}
+
+/** Tenant context for seeding admission rows through the repositories. */
+function tenantContext(): RequestContext {
+  return {
+    actorId: ctx.admin.id,
+    organizationId: ctx.org.id,
+    role: "Admin",
+    permissions: [],
+    sessionId: "seed",
+    targetOrganizationId: ctx.org.id,
+  };
+}
+
+async function seedCourseAndExam(): Promise<string> {
+  const courseId = randomUUID();
+  await ctx.db.insert(schema.courses).values({
+    id: courseId,
+    organizationId: ctx.org.id,
+    name: "Binding Ticket Course",
+    code: `BT-${courseId.slice(0, 4)}`,
+    description: "",
+    createdAt: FIXED_NOW,
+    updatedAt: FIXED_NOW,
+  });
+  const id = randomUUID();
+  await ctx.db.insert(schema.exams).values({
+    id,
+    organizationId: ctx.org.id,
+    title: `Binding Ticket Exam ${id.slice(0, 4)}`,
+    description: "",
+    courseId,
+    status: "published",
+    timingMode: "timed_window",
+    durationMinutes: 60,
+    openAt: FIXED_NOW,
+    closeAt: new Date(FIXED_NOW.getTime() + 24 * HOUR_MS),
+    passingScore: 60,
+    totalScore: 100,
+    questionSelectionMode: "manual",
+    questionIds: [],
+    questionSnapshot: [],
+    controlFlags: {
+      shuffleQuestions: false,
+      shuffleOptions: false,
+      detectTabSwitch: false,
+      disableCopyPaste: false,
+      requireQueue: false,
+      batchSize: 10,
+      batchInterval: 3,
+      restrictIp: false,
+      requireLockdown: false,
+      showResultImmediately: true,
+      requireRosterAdmission: false,
+    },
+    retakePolicy: "unlimited",
+    scoreStrategy: "highest",
+    maxAttempts: 1,
+    latestStartOffsetMinutes: null,
+    minSubmitAfterStartMinutes: null,
+    resultPublicationMode: "immediate",
+    resultsPublishedAt: null,
+    interruptionTimePolicy: "strict",
+    interruptionGracePerIncidentSeconds: null,
+    interruptionGracePerAttemptSeconds: null,
+    syncStartedAt: null,
+    createdAt: FIXED_NOW,
+    updatedAt: FIXED_NOW,
+  } as never);
+  return id;
+}
+
+/**
+ * Seeds one provisional admission ticket with an optional session. A
+ * provisional ticket's session is the ONLY link between the ticket and the
+ * anonymous profile being bound (ADR-031 D2.6).
+ */
+async function seedTicket(options: {
+  consumed: boolean;
+  /** Undefined = no session was ever created from this ticket. */
+  sessionProfileId?: string;
+}): Promise<{ credentialId: string; token: string }> {
+  const token = `ticket-${randomUUID()}`;
+  const tokenDigest = hashToken(token);
+  const credentialRepo = createAdmissionCredentialRepo(ctx.db);
+  const issued = await credentialRepo.issue(tenantContext(), {
+    examId,
+    rosterEntryId: null,
+    tokenDigest,
+    issuedAt: FIXED_NOW,
+    expiresAt: new Date(FIXED_NOW.getTime() + HOUR_MS),
+    issuedBy: ctx.admin.id,
+    operationId: `op-${randomUUID()}`,
+  });
+  if (options.consumed) {
+    const consumed = await credentialRepo.consumeByTokenDigest(
+      tenantContext(),
+      { tokenDigest, now: FIXED_NOW },
+    );
+    expect(consumed, "seed ticket must be consumable").not.toBeNull();
+  }
+  if (options.sessionProfileId !== undefined) {
+    await createAdmissionSessionRepo(ctx.db).create(tenantContext(), {
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: options.sessionProfileId,
+      tokenDigest: hashToken(`session-${randomUUID()}`),
+      issuedAt: FIXED_NOW,
+      expiresAt: new Date(FIXED_NOW.getTime() + HOUR_MS),
+      createdByCredentialId: issued.row.id,
+    });
+  }
+  return { credentialId: issued.row.id, token };
 }
 
 function adminCookies() {
@@ -87,9 +212,12 @@ beforeAll(async () => {
   ctx = await buildTestApp(async (fastify) => {
     await fastify.register(candidateBindingRoutes);
   });
+  ctx.setNow(FIXED_NOW);
+  examId = await seedCourseAndExam();
 }, 120_000);
 
 afterAll(async () => {
+  ctx.setNow(null);
   await ctx.cleanup();
 }, 60_000);
 
@@ -143,9 +271,14 @@ describe("candidate binding commands (candidate-scoped, Admin-only)", () => {
       ...adminCookies(),
     });
     expect(claim.statusCode, claim.body).toBe(200);
-    expect(
-      (await auditRows("candidate.binding.claim", rosterProfileId)).length,
-    ).toBe(1);
+    const claimRows = await auditRows(
+      "candidate.binding.claim",
+      rosterProfileId,
+    );
+    expect(claimRows).toHaveLength(1);
+    // ADR-031 D2.5/D13: the shared bind/claim payload carries the profile's
+    // provenance, so the default (roster) claim path stays readable and legal.
+    expect(claimRows[0]!.metadata).toMatchObject({ source: "roster" });
 
     // An account-source profile is created WITH its account: no claim path.
     const boundUserId = await seedUser("已绑定账号");
@@ -533,5 +666,226 @@ describe("candidate binding commands (candidate-scoped, Admin-only)", () => {
       .from(schema.candidateProfiles)
       .where(eq(schema.candidateProfiles.id, rebindProfileId));
     expect(stored[0]!.userId).toBe(userA);
+  });
+});
+
+describe("provisional profile binding requires the holder's consumed ticket (ADR-031 D2.6)", () => {
+  async function storedProfile(profileId: string) {
+    const rows = await ctx.db
+      .select()
+      .from(schema.candidateProfiles)
+      .where(eq(schema.candidateProfiles.id, profileId));
+    return rows[0]!;
+  }
+
+  it("rejects a provisional bind with no ticket (400) and writes nothing", async () => {
+    const { profileId } = await seedProfile(null, "provisional");
+    const userId = await seedUser("无票绑定目标账号");
+
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileId, "bind"),
+      payload: { userId, basis: "无持票证明" },
+      ...adminCookies(),
+    });
+
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.code).toBe("VALIDATION_ERROR");
+    expect((await storedProfile(profileId)).userId).toBeNull();
+    expect(await auditRows("candidate.binding.bind", profileId)).toHaveLength(
+      0,
+    );
+  });
+
+  it("returns the SAME 409 for unknown, unconsumed, session-less and foreign-profile tickets", async () => {
+    const userId = await seedUser("持票核验目标账号");
+    const otherProfile = await seedProfile(null, "provisional");
+
+    const cases: Array<{
+      label: string;
+      profileId: string;
+      token: string;
+    }> = [];
+
+    {
+      const { profileId } = await seedProfile(null, "provisional");
+      cases.push({
+        label: "unknown ticket",
+        profileId,
+        token: `ticket-${randomUUID()}`,
+      });
+    }
+    {
+      const { profileId } = await seedProfile(null, "provisional");
+      const ticket = await seedTicket({ consumed: false });
+      cases.push({
+        label: "unconsumed ticket",
+        profileId,
+        token: ticket.token,
+      });
+    }
+    {
+      const { profileId } = await seedProfile(null, "provisional");
+      const ticket = await seedTicket({ consumed: true });
+      cases.push({
+        label: "consumed ticket without a session",
+        profileId,
+        token: ticket.token,
+      });
+    }
+    {
+      const { profileId } = await seedProfile(null, "provisional");
+      const ticket = await seedTicket({
+        consumed: true,
+        sessionProfileId: otherProfile.profileId,
+      });
+      cases.push({
+        label: "consumed ticket of another profile",
+        profileId,
+        token: ticket.token,
+      });
+    }
+
+    const bodies: string[] = [];
+    for (const testCase of cases) {
+      const res = await ctx.app.inject({
+        method: "POST",
+        url: bindingUrl(testCase.profileId, "bind"),
+        payload: {
+          userId,
+          basis: testCase.label,
+          token: testCase.token,
+        },
+        ...adminCookies(),
+      });
+      expect(res.statusCode, `${testCase.label}: ${res.body}`).toBe(409);
+      expect(res.json().error.code, testCase.label).toBe("RESOURCE_CONFLICT");
+      bodies.push(res.json().error.message);
+      // Fail-closed: no binding and no ledger row on any mismatch.
+      expect((await storedProfile(testCase.profileId)).userId).toBeNull();
+      expect(
+        await auditRows("candidate.binding.bind", testCase.profileId),
+      ).toHaveLength(0);
+    }
+    // "同形" (D2.6): every mismatch is indistinguishable.
+    expect(new Set(bodies).size).toBe(1);
+  });
+
+  it("binds a provisional profile with its consumed ticket and audits the credential evidence", async () => {
+    const { profileId } = await seedProfile(null, "provisional");
+    const userId = await seedUser("持票绑定目标账号");
+    const ticket = await seedTicket({
+      consumed: true,
+      sessionProfileId: profileId,
+    });
+
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileId, "bind"),
+      payload: { userId, basis: "持已消费票据核验", token: ticket.token },
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({
+      candidateProfileId: profileId,
+      userId,
+      source: "provisional",
+    });
+    expect((await storedProfile(profileId)).userId).toBe(userId);
+
+    const rows = await auditRows("candidate.binding.bind", profileId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.metadata).toMatchObject({
+      candidateProfileId: profileId,
+      userId,
+      basis: "持已消费票据核验",
+      source: "provisional",
+      credentialId: ticket.credentialId,
+    });
+    // D12: the ticket plaintext and digest never enter the audit ledger.
+    expect(rows[0]!.metadata).not.toHaveProperty("token");
+    expect(rows[0]!.metadata).not.toHaveProperty("tokenDigest");
+
+    // D2.6 monotonicity: BOUND(A) → BOUND(B) stays refused on the ordinary
+    // path, even when the same consumed ticket is presented again.
+    const userB = await seedUser("第二次绑定目标账号");
+    const again = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileId, "bind"),
+      payload: {
+        userId: userB,
+        basis: "重复绑定",
+        token: ticket.token,
+      },
+      ...adminCookies(),
+    });
+    expect(again.statusCode, again.body).toBe(409);
+    expect((await storedProfile(profileId)).userId).toBe(userId);
+    expect(await auditRows("candidate.binding.bind", profileId)).toHaveLength(
+      1,
+    );
+  });
+
+  it("rejects two provisional profiles binding to the same account (CANDIDATE_IDENTITY_CONFLICT)", async () => {
+    const userId = await seedUser("被两个临时档案争用的账号");
+    const { profileId: profileA } = await seedProfile(null, "provisional");
+    const { profileId: profileB } = await seedProfile(null, "provisional");
+    const ticketA = await seedTicket({
+      consumed: true,
+      sessionProfileId: profileA,
+    });
+    const ticketB = await seedTicket({
+      consumed: true,
+      sessionProfileId: profileB,
+    });
+
+    const first = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileA, "bind"),
+      payload: {
+        userId,
+        basis: "第一个临时档案持票绑定",
+        token: ticketA.token,
+      },
+      ...adminCookies(),
+    });
+    expect(first.statusCode, first.body).toBe(200);
+
+    const second = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileB, "bind"),
+      payload: {
+        userId,
+        basis: "第二个临时档案持票绑定",
+        token: ticketB.token,
+      },
+      ...adminCookies(),
+    });
+    expect(second.statusCode, second.body).toBe(409);
+    expect(second.json().error.code).toBe("CANDIDATE_IDENTITY_CONFLICT");
+    // Never merge profiles: the rejected profile stays anonymous.
+    expect((await storedProfile(profileB)).userId).toBeNull();
+    expect(await auditRows("candidate.binding.bind", profileB)).toHaveLength(0);
+  });
+
+  it("claim remains roster-only: a provisional profile is never claimed", async () => {
+    const { profileId } = await seedProfile(null, "provisional");
+    const userId = await seedUser("认领临时档案的账号");
+    const ticket = await seedTicket({
+      consumed: true,
+      sessionProfileId: profileId,
+    });
+
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: bindingUrl(profileId, "claim"),
+      payload: { userId, basis: "尝试认领临时档案", token: ticket.token },
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(409);
+    expect((await storedProfile(profileId)).userId).toBeNull();
+    expect(await auditRows("candidate.binding.claim", profileId)).toHaveLength(
+      0,
+    );
   });
 });

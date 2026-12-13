@@ -78,13 +78,29 @@ const usernamePayload: AuditPayloadSchema = z
 // Operator-provided basis (依据) for a binding event (ADR-030 D2/D5 ledger):
 // why the operator authorized the association. Required, non-empty.
 const bindingBasis = z.string().min(1).max(1_000);
-// Bind/claim event payload: the target account and the basis. Claim is a
-// bind event after ownership verification (audited under its own action).
+// Profile provenance of a bind/claim event (ADR-031 D2.5/D13): those rows
+// name which identity axis the profile came from, so a Mode C event is
+// readable without joining candidate_profiles. Unbind/rebind carry no
+// provenance because they only move an existing profile between accounts.
+const bindingProfileSource = z.enum([
+  "account",
+  "roster",
+  "provisional",
+  "federated",
+]);
+// Bind/claim event payload: the target account, the basis and the profile's
+// provenance. Claim is a bind event after ownership verification (audited
+// under its own action). `credentialId` is the consumed-ticket evidence for
+// a provisional profile's first account binding (ADR-031 D2.6); it is
+// optional because roster bind/claim events have no ticket. The payload is
+// strict (D12): no ticket plaintext or digest is representable.
 const bindingEventPayload: AuditPayloadSchema = z
   .object({
     candidateProfileId: identifier,
     userId: identifier,
     basis: bindingBasis,
+    source: bindingProfileSource,
+    credentialId: identifier.optional(),
   })
   .strict();
 const changedFieldsPayload: AuditPayloadSchema = z
