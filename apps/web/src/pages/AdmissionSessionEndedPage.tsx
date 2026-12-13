@@ -4,12 +4,14 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { PageContainer } from "@/components/shared/PageContainer";
 
 /**
- * Public end state of a roster candidate's credential session (ADR-030 D3).
+ * Public end state of a candidate credential session — roster or provisional
+ * (ADR-030 D3 / ADR-031 D3).
  *
  * Reached whenever such a session ends — by the candidate's own logout, or
  * by the 401 that follows a staff revocation or expiry. A credential session
  * has no account: nothing here could sign it in again, so the page offers no
- * form on purpose. Re-entry is the staff-verified recovery (ADR-030 D3).
+ * form on purpose. Re-entry is the staff-verified recovery (ADR-030 D3 /
+ * ADR-031 D2.7).
  *
  * The page reads no session state (the session is already gone when it
  * renders), which keeps it truthful for both triggers that lead here.

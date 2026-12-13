@@ -46,17 +46,17 @@
 #                       静态能力追加清单（ADR-022 D4 / ADR-030 D7）：逗号分隔的
 #                       ProductCapabilityId，随 PRODUCT_PRESET 一起透传给 API
 #                       server（组合根唯一取值点；领域 resolver 校验最终组合）。
-#                       默认空 = 不追加（既有 spec 的部署行为不变）；名册试点
-#                       部署传 admission.roster,attempt.single_device。
+#                       默认空 = 不追加（既有 spec 的部署行为不变）；准入试点
+#                       部署传 admission.roster,attempt.single_device,admission.provisional。
 #   KEEP_SERVER=1     等价于 --keep-server
 #   E2E_WORKERS       并行 shard 数；默认 2，E2E_PILOT_LANE=1 且未显式设置时
 #                     默认 1；--keep-server / --no-reseed 仅支持 =1
-#   E2E_PILOT_LANE    1 = roster 试点 lane（W5-b）：点名串行 lane（E2E_WORKERS
-#                     未显式设置时默认 1，显式 >1 被拒绝）、
+#   E2E_PILOT_LANE    1 = 准入试点 lane（W5-b + ADR-031 C3.3）：点名串行 lane
+#                     （E2E_WORKERS 未显式设置时默认 1，显式 >1 被拒绝）、
 #                     PRODUCT_CAPABILITIES_APPEND 显式含
-#                     admission.roster,attempt.single_device、点名运行试点
-#                     spec；启动后核验服务端 public-config 已启用两项能力，
-#                     任何试点用例被 skip 都使 lane 失败（guard reporter）。
+#                     admission.roster,attempt.single_device,admission.provisional、
+#                     点名运行试点 spec；启动后核验服务端 public-config 已启用
+#                     三项能力，任何试点用例被 skip 都使 lane 失败（guard reporter）。
 #
 # 数据库生命周期（issue #256-A review；#330 取证/执行分离）：
 #   - 并行 worker 库 exam_e2e_w<N> 为 ephemeral：每次运行结束（stop server 后）
@@ -748,39 +748,42 @@ validate_run_flags() {
   return 0
 }
 
-# pilot_append_configured → 0 iff PRODUCT_CAPABILITIES_APPEND declares BOTH
-# pilot capabilities (comma-separated; whitespace tolerated). The domain
+# pilot_append_configured → 0 iff PRODUCT_CAPABILITIES_APPEND declares ALL
+# THREE pilot capabilities (comma-separated; whitespace tolerated). The domain
 # resolver would reject a half-pair at server boot, but the lane must fail
 # BEFORE any DB/server side effect with a lane-specific message.
 pilot_append_configured() {
   local raw="${PRODUCT_CAPABILITIES_APPEND:-}" item has_roster=0 has_single=0
+  local has_provisional=0
   local IFS=','
   for item in $raw; do
     item="${item// /}"
     [[ "$item" == "admission.roster" ]] && has_roster=1
     [[ "$item" == "attempt.single_device" ]] && has_single=1
+    [[ "$item" == "admission.provisional" ]] && has_provisional=1
   done
-  [[ "$has_roster" == "1" && "$has_single" == "1" ]]
+  [[ "$has_roster" == "1" && "$has_single" == "1" && "$has_provisional" == "1" ]]
 }
 
 # ── 参数组合校验（fail fast，任何副作用之前）────────────────────────────
 # --keep-server / --no-reseed 的保留/复用语义只在单 server 串行路径有定义。
 validate_run_flags "$RESEED" "$E2E_WORKERS" "$KEEP_SERVER" || exit 2
 
-# Roster pilot lane (W5-b): serial only, explicit append pair, named specs.
-# Skipping is forbidden there (guard reporter); the default lane is the only
-# lane allowed to skip, and only after the fail-closed public-config probe.
+# Admission pilot lane (W5-b + ADR-031 C3.3): serial only, explicit append
+# list of all three capabilities, named specs. Skipping is forbidden there
+# (guard reporter); the default lane is the only lane allowed to skip, and
+# only after the fail-closed public-config probe.
 if [[ "$E2E_PILOT_LANE" == "1" ]]; then
   if [[ "$E2E_WORKERS" -gt 1 ]]; then
     err "E2E_PILOT_LANE=1 仅支持 E2E_WORKERS=1（试点 lane 为点名串行 lane）"
     exit 2
   fi
   if [[ ${#SPEC_KEYS[@]} -eq 0 ]]; then
-    err "E2E_PILOT_LANE=1 必须点名运行试点 spec（例如 roster-account-dual-journey roster-device-takeover）"
+    err "E2E_PILOT_LANE=1 必须点名运行试点 spec（例如 roster-account-dual-journey roster-device-takeover provisional-admission）"
     exit 2
   fi
   if ! pilot_append_configured; then
-    err "E2E_PILOT_LANE=1 需要 PRODUCT_CAPABILITIES_APPEND 显式包含 admission.roster 与 attempt.single_device"
+    err "E2E_PILOT_LANE=1 需要 PRODUCT_CAPABILITIES_APPEND 显式包含 admission.roster、attempt.single_device 与 admission.provisional"
     exit 2
   fi
 fi
@@ -849,7 +852,7 @@ wait_health() {
 }
 
 # verify_pilot_capabilities <port>：pilot lane 启动核验（沿用 Minimal lane 的
-# public-config 投影核验范式）：服务端必须已由启动期追加清单启用两项能力。
+# public-config 投影核验范式）：服务端必须已由启动期追加清单启用三项能力。
 # 任一缺失 → 失败，绝不进入 Playwright。
 verify_pilot_capabilities() {
   local port="$1" cfg
@@ -865,7 +868,11 @@ verify_pilot_capabilities() {
     err "pilot lane: 服务端 public-config 未启用 attempt.single_device"
     return 1
   fi
-  log "pilot lane: 服务端已确认启用 admission.roster + attempt.single_device"
+  if ! grep -q '"admission.provisional"' <<<"$cfg"; then
+    err "pilot lane: 服务端 public-config 未启用 admission.provisional"
+    return 1
+  fi
+  log "pilot lane: 服务端已确认启用 admission.roster + attempt.single_device + admission.provisional"
 }
 
 build_assets() {

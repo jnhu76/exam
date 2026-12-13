@@ -2,9 +2,12 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { Permission } from "@exam/authz";
 import type { MeResponse } from "@exam/contracts";
 import { AuthProvider } from "@/contexts/AuthContext";
+import { ProductProjectionProvider } from "@/contexts/ProductProjectionContext";
+import type { ProductProjection } from "@/lib/productProjection";
 import { AdmissionConsolePage } from "./AdmissionConsolePage";
 
 const { apiGet, apiPost, apiDelete } = vi.hoisted(() => ({
@@ -88,6 +91,7 @@ const rosterEntry = {
 const credential = {
   credentialId: CREDENTIAL_ID,
   rosterEntryId: ROSTER_ID,
+  source: "roster",
   status: "issued",
   issuedAt: now,
   expiresAt: later,
@@ -99,6 +103,9 @@ const session = {
   sessionId: SESSION_ID,
   rosterEntryId: ROSTER_ID,
   candidateProfileId: SESSION_ID,
+  source: "roster",
+  credentialId: CREDENTIAL_ID,
+  candidateShortCode: "roster-abcdef12",
   boundAttemptId: ATTEMPT_ID,
   status: "active",
   issuedAt: now,
@@ -130,17 +137,45 @@ function baseUser(capabilities: string[]): MeResponse {
   };
 }
 
-function renderPage(capabilities: string[]) {
+function projection(enabled: ProductProjection["enabled"]): ProductProjection {
+  return { revision: 1, presentation: "standard", enabled };
+}
+
+/** Standard deployment without the provisional admission commitment. */
+const PRODUCT_WITHOUT_PROVISIONAL = projection([
+  "question.true_false",
+  "admission.roster",
+  "attempt.single_device",
+]);
+
+/** A deployment that appended `admission.provisional` (ADR-031 D11.1). */
+const PRODUCT_WITH_PROVISIONAL = projection([
+  "question.true_false",
+  "admission.roster",
+  "attempt.single_device",
+  "admission.provisional",
+]);
+
+function renderPage(capabilities: string[], product?: ProductProjection) {
+  const page = (
+    <AuthProvider initialUser={baseUser(capabilities)}>
+      <Routes>
+        <Route
+          path="/admin/exams/:id/admission"
+          element={<AdmissionConsolePage />}
+        />
+      </Routes>
+    </AuthProvider>
+  );
   return render(
     <MemoryRouter initialEntries={[`/admin/exams/${EXAM_ID}/admission`]}>
-      <AuthProvider initialUser={baseUser(capabilities)}>
-        <Routes>
-          <Route
-            path="/admin/exams/:id/admission"
-            element={<AdmissionConsolePage />}
-          />
-        </Routes>
-      </AuthProvider>
+      {product === undefined ? (
+        page
+      ) : (
+        <ProductProjectionProvider initialProjection={product}>
+          {page}
+        </ProductProjectionProvider>
+      )}
     </MemoryRouter>,
   );
 }
@@ -225,6 +260,7 @@ describe("AdmissionConsolePage (#645 C1.3)", () => {
     renderPage([
       Permission.ExamRosterManage,
       Permission.ExamAdmissionCredentialRevoke,
+      Permission.ExamAdmissionSessionView,
       Permission.ExamAdmissionSessionRevoke,
       Permission.AttemptDeviceTakeover,
     ]);
@@ -377,6 +413,7 @@ describe("AdmissionConsolePage (#645 C1.3)", () => {
     apiDelete.mockResolvedValueOnce({ revoked: true, id: SESSION_ID });
     renderPage([
       Permission.ExamRosterManage,
+      Permission.ExamAdmissionSessionView,
       Permission.ExamAdmissionSessionRevoke,
     ]);
     const user = userEvent.setup();
@@ -454,5 +491,266 @@ describe("AdmissionConsolePage (#645 C1.3)", () => {
       const body = apiPost.mock.calls[0]![1] as { operationId: string };
       expect(body.operationId).toMatch(UUID_V4);
     });
+  });
+});
+
+const PROVISIONAL_CREDENTIAL_ID = "99999999-9999-4999-8999-999999999999";
+const PROVISIONAL_SESSION_ID = "88888888-8888-4888-8888-888888888888";
+const PROVISIONAL_PROFILE_ID = "77777777-7777-4777-8777-777777777777";
+const PROVISIONAL_SHORT_CODE = "provisional-abc12345";
+
+const rosterCredential = { ...credential, source: "roster" as const };
+const provisionalCredential = {
+  credentialId: PROVISIONAL_CREDENTIAL_ID,
+  rosterEntryId: null,
+  source: "provisional" as const,
+  status: "issued" as const,
+  issuedAt: now,
+  expiresAt: later,
+  consumedAt: null,
+  revokedAt: null,
+};
+
+const rosterSession = {
+  ...session,
+  source: "roster" as const,
+  credentialId: CREDENTIAL_ID,
+  candidateShortCode: "roster-abc12345",
+};
+const provisionalSession = {
+  sessionId: PROVISIONAL_SESSION_ID,
+  rosterEntryId: null,
+  candidateProfileId: PROVISIONAL_PROFILE_ID,
+  source: "provisional" as const,
+  credentialId: PROVISIONAL_CREDENTIAL_ID,
+  candidateShortCode: PROVISIONAL_SHORT_CODE,
+  boundAttemptId: null,
+  status: "active" as const,
+  issuedAt: now,
+  expiresAt: later,
+  revokedAt: null,
+};
+
+/**
+ * ADR-031 D2.3/D2.5/D2.7 (C3.3): the operator console grows a PROVISIONAL
+ * issuance panel (permission AND deployment ceiling), provenance/short-code
+ * columns, and the session read/revoke/recovery-approval action split.
+ * These are the web-visible halves of server behavior proven in the API
+ * suites; the page is UX gating only and never the authorization authority.
+ */
+describe("AdmissionConsolePage provisional admission (#645 C3.3)", () => {
+  beforeEach(() => {
+    apiGet.mockReset();
+    apiPost.mockReset();
+    apiDelete.mockReset();
+    mockReads();
+  });
+
+  it("offers provisional issuance only with both exam.admission.credential.issue and admission.provisional", async () => {
+    const withoutCeiling = renderPage(
+      [Permission.ExamRosterManage, Permission.ExamAdmissionCredentialIssue],
+      PRODUCT_WITHOUT_PROVISIONAL,
+    );
+    await screen.findByTestId("admission-roster-section");
+    expect(screen.queryByTestId("admission-provisional-section")).toBeNull();
+    withoutCeiling.unmount();
+
+    const withoutPermission = renderPage(
+      [Permission.ExamRosterManage],
+      PRODUCT_WITH_PROVISIONAL,
+    );
+    await screen.findByTestId("admission-roster-section");
+    expect(screen.queryByTestId("admission-provisional-section")).toBeNull();
+    withoutPermission.unmount();
+
+    renderPage(
+      [Permission.ExamRosterManage, Permission.ExamAdmissionCredentialIssue],
+      PRODUCT_WITH_PROVISIONAL,
+    );
+    const section = await screen.findByTestId("admission-provisional-section");
+    expect(
+      within(section).getByRole("button", { name: "签发临时票据" }),
+    ).toBeInTheDocument();
+  });
+
+  it("issues a provisional ticket through the discriminated command, copies it and reports idempotent replays", async () => {
+    apiPost.mockResolvedValueOnce({
+      credentialId: PROVISIONAL_CREDENTIAL_ID,
+      examId: EXAM_ID,
+      rosterEntryId: null,
+      expiresAt: later,
+      token: "RAW-PROVISIONAL-TOKEN",
+      newlyIssued: true,
+    });
+    renderPage(
+      [Permission.ExamRosterManage, Permission.ExamAdmissionCredentialIssue],
+      PRODUCT_WITH_PROVISIONAL,
+    );
+    const user = userEvent.setup();
+    // userEvent.setup() installs its own navigator.clipboard stub; the spy
+    // must be attached AFTER it so the console's copy handler is observable.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const section = await screen.findByTestId("admission-provisional-section");
+    await user.click(
+      within(section).getByRole("button", { name: "签发临时票据" }),
+    );
+
+    await waitFor(() =>
+      expect(apiPost).toHaveBeenCalledWith(
+        CREDENTIALS_URL,
+        expect.objectContaining({
+          kind: "provisional",
+          ttlSeconds: expect.any(Number),
+        }),
+      ),
+    );
+    const body = apiPost.mock.calls[0]![1] as {
+      operationId: string;
+      ttlSeconds: number;
+      rosterEntryId?: string;
+    };
+    expect(body.operationId).toMatch(UUID_V4);
+    expect(body.ttlSeconds).toBeGreaterThanOrEqual(60);
+    expect(body.ttlSeconds).toBeLessThanOrEqual(86_400);
+    expect(body.rosterEntryId).toBeUndefined();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("admission-issued-token")).toHaveTextContent(
+        "RAW-PROVISIONAL-TOKEN",
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "复制凭证码" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("RAW-PROVISIONAL-TOKEN"),
+    );
+    // Plain-HTTP LAN deployments have no navigator.clipboard; a rejected
+    // write must surface an actionable error instead of swallowing it.
+    writeText.mockRejectedValueOnce(new Error("clipboard unavailable"));
+    await user.click(screen.getByRole("button", { name: "复制凭证码" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "无法自动复制，请手动选择并复制凭证码。",
+      ),
+    );
+
+    // Idempotent replay: the server returns the SAME credential with
+    // token=null/newlyIssued=false, so the console must never re-reveal a
+    // token and must say so instead.
+    apiPost.mockResolvedValueOnce({
+      credentialId: PROVISIONAL_CREDENTIAL_ID,
+      examId: EXAM_ID,
+      rosterEntryId: null,
+      expiresAt: later,
+      token: null,
+      newlyIssued: false,
+    });
+    await user.click(screen.getByRole("button", { name: "完成" }));
+    // Radix unmounts the dialog asynchronously and holds the body
+    // pointer-events lock until then; wait for the close before re-issuing.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The successful issue reloads the read models, so the section that held
+    // the button is replaced once the reload settles; re-query it.
+    const refreshedSection = await screen.findByTestId(
+      "admission-provisional-section",
+    );
+    await user.click(
+      within(refreshedSection).getByRole("button", { name: "签发临时票据" }),
+    );
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByText("该操作未产生新的凭证码。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("admission-issued-token")).toBeNull();
+  });
+
+  it("shows provenance, the candidate short code and the granting credential in the read models", async () => {
+    apiGet.mockImplementation((path: string) => {
+      switch (path) {
+        case ROSTER_URL:
+          return Promise.resolve([rosterEntry]);
+        case CREDENTIALS_URL:
+          return Promise.resolve([rosterCredential, provisionalCredential]);
+        case SESSIONS_URL:
+          return Promise.resolve([rosterSession, provisionalSession]);
+        case LEASES_URL:
+          return Promise.resolve([lease]);
+        default:
+          return Promise.resolve({});
+      }
+    });
+    renderPage(
+      [
+        Permission.ExamRosterManage,
+        Permission.ExamAdmissionCredentialRevoke,
+        Permission.ExamAdmissionSessionView,
+      ],
+      PRODUCT_WITH_PROVISIONAL,
+    );
+
+    const credentials = await screen.findByTestId(
+      "admission-credentials-section",
+    );
+    expect(within(credentials).getByText("名册")).toBeInTheDocument();
+    expect(within(credentials).getByText("临时")).toBeInTheDocument();
+
+    const sessions = await screen.findByTestId("admission-sessions-section");
+    expect(within(sessions).getByText("临时")).toBeInTheDocument();
+    // The short code renders through the shared short-id presenter (visual
+    // middle truncation, aria-label carries the full value).
+    expect(
+      within(sessions).getByLabelText(PROVISIONAL_SHORT_CODE),
+    ).toBeInTheDocument();
+    // The console session row exposes the granting credential (D13), so the
+    // ticket → session → candidate chain is visible for single-person
+    // disposal. A missing credential renders the placeholder, never blank.
+    expect(
+      within(sessions).getByLabelText(PROVISIONAL_CREDENTIAL_ID),
+    ).toBeInTheDocument();
+  });
+
+  it("reads sessions under ExamAdmissionSessionView and keeps revocation under ExamAdmissionSessionRevoke", async () => {
+    const revokeOnly = renderPage(
+      [Permission.ExamRosterManage, Permission.ExamAdmissionSessionRevoke],
+      PRODUCT_WITH_PROVISIONAL,
+    );
+    await screen.findByTestId("admission-roster-section");
+    expect(neverCalled(SESSIONS_URL)).toBe(true);
+    revokeOnly.unmount();
+
+    renderPage(
+      [Permission.ExamRosterManage, Permission.ExamAdmissionSessionView],
+      PRODUCT_WITH_PROVISIONAL,
+    );
+    const sessions = await screen.findByTestId("admission-sessions-section");
+    expect(apiGet).toHaveBeenCalledWith(SESSIONS_URL);
+    expect(
+      within(sessions).queryByRole("button", { name: "撤销会话" }),
+    ).toBeNull();
+  });
+
+  it("revokes a session when the actor holds ExamAdmissionSessionRevoke", async () => {
+    apiDelete.mockResolvedValueOnce({ revoked: true, id: SESSION_ID });
+    renderPage(
+      [
+        Permission.ExamRosterManage,
+        Permission.ExamAdmissionSessionView,
+        Permission.ExamAdmissionSessionRevoke,
+      ],
+      PRODUCT_WITH_PROVISIONAL,
+    );
+    const user = userEvent.setup();
+
+    const sessions = await screen.findByTestId("admission-sessions-section");
+    await user.click(
+      within(sessions).getByRole("button", { name: "撤销会话" }),
+    );
+    await waitFor(() =>
+      expect(apiDelete).toHaveBeenCalledWith(`${SESSIONS_URL}/${SESSION_ID}`),
+    );
   });
 });

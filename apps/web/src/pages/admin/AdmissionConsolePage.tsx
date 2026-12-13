@@ -18,6 +18,13 @@ import { getApiErrorMessage } from "@/lib/apiErrors";
 import { can } from "@/lib/capabilities";
 import { createContextSafeUuid } from "@/lib/uuid";
 import { useProductDateTime } from "@/contexts/DateTimeContext";
+import { useProductProjection } from "@/contexts/ProductProjectionContext";
+import {
+  admissionCredentialIdText,
+  admissionShortCodeText,
+  admissionSourceLabelKey,
+  resolveAdmissionConsoleActions,
+} from "@/lib/admissionConsoleProvisional";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PageContainer } from "@/components/shared/PageContainer";
 import { PageSection } from "@/components/shared/PageSection";
@@ -44,16 +51,20 @@ import {
 } from "@/components/ui/dialog";
 
 /**
- * Exam-scoped admission console (ADR-030 D6, #645).
+ * Exam-scoped admission console (ADR-030 D6, ADR-031 D2, #645).
  *
  * READ model: the four existing AdmissionConsole endpoints, each fetched only
  * when the actor holds that endpoint's backend read capability — an actor
- * without the capability never issues a request the server would 403.
+ * without the capability never issues a request the server would 403. The
+ * session read follows `ExamAdmissionSessionView`, separately from the
+ * `ExamAdmissionSessionRevoke` action (ADR-031 D2.7).
  *
  * WRITE surface: every command is rendered only under its own capability
  * (issue/reissue credential, revoke credential, revoke session, approve a
- * recovery request, authorize a device handoff). The backend remains the
- * authorization authority; this page is UX gating only.
+ * recovery request, authorize a device handoff). Provisional ticket issuance
+ * additionally requires the deployment's `admission.provisional` product
+ * ceiling (ADR-031 D2.3/D11.1). The backend remains the authorization
+ * authority; this page is UX gating only.
  *
  * Recovery approval and device handoff take a request id the candidate relays
  * from their own device: the four AdmissionConsole reads expose roster,
@@ -98,12 +109,15 @@ export function AdmissionConsolePage() {
   const { id: examId } = useParams<{ id: string }>();
   const { user } = useAuth();
   const dateTime = useProductDateTime();
+  const { allows } = useProductProjection();
 
   const canManageRoster =
     user !== null && can(user, Permission.ExamRosterManage);
   const canManageCredentials =
     user !== null && can(user, Permission.ExamAdmissionCredentialRevoke);
-  const canManageSessions =
+  const canViewSessions =
+    user !== null && can(user, Permission.ExamAdmissionSessionView);
+  const canRevokeSessions =
     user !== null && can(user, Permission.ExamAdmissionSessionRevoke);
   const canReadLeases =
     user !== null && can(user, Permission.AttemptDeviceTakeover);
@@ -113,6 +127,19 @@ export function AdmissionConsolePage() {
     user !== null && can(user, Permission.ExamAdmissionSessionReissue);
   const canAuthorizeTakeover =
     user !== null && can(user, Permission.AttemptDeviceTakeover);
+
+  const {
+    issueProvisionalTicket,
+    viewSessions,
+    revokeSessions,
+    approveRecovery: approveRecoveryByAction,
+  } = resolveAdmissionConsoleActions({
+    canIssueCredential,
+    canViewSessions,
+    canRevokeSessions,
+    canApproveRecovery,
+    allowsProvisionalAdmission: allows("admission.provisional"),
+  });
 
   const [roster, setRoster] = useState<AdmissionConsoleRosterEntry[]>([]);
   const [credentials, setCredentials] = useState<AdmissionConsoleCredential[]>(
@@ -125,6 +152,7 @@ export function AdmissionConsolePage() {
   const [reloadToken, setReloadToken] = useState(0);
 
   const [issuingEntryId, setIssuingEntryId] = useState<string | null>(null);
+  const [issuingProvisional, setIssuingProvisional] = useState(false);
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [issueReplay, setIssueReplay] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -168,7 +196,7 @@ export function AdmissionConsolePage() {
           }),
       );
     }
-    if (canManageSessions) {
+    if (viewSessions) {
       jobs.push(
         api
           .get<AdmissionConsoleSession[]>(`${base}/admission-sessions`)
@@ -208,11 +236,23 @@ export function AdmissionConsolePage() {
     examId,
     canManageRoster,
     canManageCredentials,
-    canManageSessions,
+    viewSessions,
     canReadLeases,
     reloadToken,
     t,
   ]);
+
+  function presentIssuedCredential(result: IssuedAdmissionCredential) {
+    if (result.newlyIssued && result.token !== null) {
+      setIssuedToken(result.token);
+      setIssueReplay(false);
+    } else {
+      setIssuedToken(null);
+      setIssueReplay(true);
+    }
+    toast.success(t("admin.admissionConsole.toast.credentialIssued"));
+    reload();
+  }
 
   async function issueCredential(rosterEntryId: string) {
     if (!examId) return;
@@ -226,15 +266,7 @@ export function AdmissionConsolePage() {
         operationId: createContextSafeUuid(),
         ttlSeconds: 3600,
       });
-      if (result.newlyIssued && result.token !== null) {
-        setIssuedToken(result.token);
-        setIssueReplay(false);
-      } else {
-        setIssuedToken(null);
-        setIssueReplay(true);
-      }
-      toast.success(t("admin.admissionConsole.toast.credentialIssued"));
-      reload();
+      presentIssuedCredential(result);
     } catch (error) {
       toast.error(
         getApiErrorMessage(
@@ -245,6 +277,51 @@ export function AdmissionConsolePage() {
       );
     } finally {
       setIssuingEntryId(null);
+    }
+  }
+
+  /**
+   * Provisional (unrostered) ticket issuance (ADR-031 D2.3). The command is
+   * the SAME endpoint with the discriminated `kind` branch; the ticket's raw
+   * token is re-revealed only on the issuing request, exactly like the
+   * roster form.
+   */
+  async function issueProvisionalCredential() {
+    if (!examId) return;
+    setIssuingProvisional(true);
+    try {
+      const result = await api.post<
+        IssuedAdmissionCredential,
+        IssueAdmissionCredentialRequest
+      >(`/api/exams/${examId}/admission-credentials`, {
+        kind: "provisional",
+        operationId: createContextSafeUuid(),
+        ttlSeconds: 3600,
+      });
+      presentIssuedCredential(result);
+    } catch (error) {
+      toast.error(
+        getApiErrorMessage(
+          error,
+          t,
+          t("admin.admissionConsole.toast.operationFailed"),
+        ),
+      );
+    } finally {
+      setIssuingProvisional(false);
+    }
+  }
+
+  async function copyIssuedToken() {
+    if (issuedToken === null) return;
+    try {
+      await navigator.clipboard.writeText(issuedToken);
+      toast.success(t("admin.admissionConsole.issueDialog.copied"));
+    } catch {
+      // Clipboard is unavailable in plain-HTTP LAN deployments (an explicitly
+      // supported shape). Tell the operator to copy the still-selectable
+      // token manually instead of failing silently.
+      toast.error(t("admin.admissionConsole.issueDialog.copyFailed"));
     }
   }
 
@@ -412,6 +489,12 @@ export function AdmissionConsolePage() {
 
   const credentialColumns: DataViewColumnDef<AdmissionConsoleCredential>[] = [
     {
+      id: "source",
+      meta: { role: "type" },
+      header: t("admin.admissionConsole.credentials.source"),
+      cell: ({ row }) => t(admissionSourceLabelKey(row.original.source)),
+    },
+    {
       id: "status",
       meta: { role: "status" },
       header: t("admin.admissionConsole.credentials.status"),
@@ -453,6 +536,34 @@ export function AdmissionConsolePage() {
 
   const sessionColumns: DataViewColumnDef<AdmissionConsoleSession>[] = [
     {
+      id: "source",
+      meta: { role: "type" },
+      header: t("admin.admissionConsole.sessions.source"),
+      cell: ({ row }) => t(admissionSourceLabelKey(row.original.source)),
+    },
+    {
+      id: "candidateShortCode",
+      meta: { role: "short-id" },
+      header: t("admin.admissionConsole.sessions.candidateShortCode"),
+      cell: ({ row }) => (
+        <DataTableOverflowText
+          value={admissionShortCodeText(row.original.candidateShortCode)}
+          mode="truncate-middle"
+        />
+      ),
+    },
+    {
+      id: "credentialId",
+      meta: { role: "short-id" },
+      header: t("admin.admissionConsole.sessions.credentialId"),
+      cell: ({ row }) => (
+        <DataTableOverflowText
+          value={admissionCredentialIdText(row.original.credentialId)}
+          mode="truncate-middle"
+        />
+      ),
+    },
+    {
       id: "status",
       meta: { role: "status" },
       header: t("admin.admissionConsole.sessions.status"),
@@ -477,7 +588,7 @@ export function AdmissionConsolePage() {
       header: t("admin.admissionConsole.sessions.issuedAt"),
       cell: ({ row }) => dateTime.formatDateTime(row.original.issuedAt),
     },
-    ...(canManageSessions
+    ...(revokeSessions
       ? [
           {
             id: "actions",
@@ -584,6 +695,26 @@ export function AdmissionConsolePage() {
         <ErrorState message={loadError} onRetry={reload} />
       ) : (
         <>
+          {issueProvisionalTicket && (
+            <div data-testid="admission-provisional-section">
+              <PageSection
+                title={t("admin.admissionConsole.provisional.title")}
+                description={t(
+                  "admin.admissionConsole.provisional.description",
+                )}
+              >
+                <Button
+                  type="button"
+                  disabled={issuingProvisional}
+                  onClick={() => void issueProvisionalCredential()}
+                >
+                  {issuingProvisional
+                    ? t("admin.admissionConsole.provisional.issuing")
+                    : t("admin.admissionConsole.provisional.issue")}
+                </Button>
+              </PageSection>
+            </div>
+          )}
           {canManageRoster && (
             <div data-testid="admission-roster-section">
               <DataTableShell title={t("admin.admissionConsole.roster.title")}>
@@ -620,7 +751,7 @@ export function AdmissionConsolePage() {
               </DataTableShell>
             </div>
           )}
-          {canManageSessions && (
+          {viewSessions && (
             <div data-testid="admission-sessions-section">
               <DataTableShell
                 title={t("admin.admissionConsole.sessions.title")}
@@ -638,7 +769,7 @@ export function AdmissionConsolePage() {
               </DataTableShell>
             </div>
           )}
-          {canApproveRecovery && (
+          {approveRecoveryByAction && (
             <PageSection
               title={t("admin.admissionConsole.recovery.title")}
               description={t("admin.admissionConsole.recovery.description")}
@@ -735,6 +866,15 @@ export function AdmissionConsolePage() {
             </p>
           )}
           <DialogFooter>
+            {issuedToken !== null && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void copyIssuedToken()}
+              >
+                {t("admin.admissionConsole.issueDialog.copy")}
+              </Button>
+            )}
             <Button
               type="button"
               onClick={() => {

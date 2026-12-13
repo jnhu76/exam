@@ -61,7 +61,7 @@ React Router v7 nested layout routes (`apps/web/src/App.tsx`):
   `/forgot-password`, `/reset-password`, `/admission/redeem` (public
   one-time-credential redemption; a QR lands with the code in the URL
   fragment, ADR-030 D3), `/admission/ended` (the anonymous end state of a
-  roster candidate's credential session, ADR-030 D3) (no layout).
+  credential session, ADR-030 D3) (no layout).
 - `/admin` → `<AdminLayout>` layout route; index (`AdminIndexRoute`, redirects by
   capability) plus child routes: `dashboard`, `system`, `operations`,
   `diagnostics`, `settings`, `candidate-fields`, `users`, `candidates`,
@@ -290,3 +290,34 @@ route-level components that compose **shared business components** from
 interaction state machines or focus traps — those come from Radix/shadcn
 primitives. See [`docs/standards/ui-system.md`](../standards/ui-system.md)
 §Component authority for the per-component role ownership.
+
+### Admission console (Mode B / Mode C)
+
+`apps/web/src/pages/admin/AdmissionConsolePage.tsx` is the exam-scoped staff
+console (`/admin/exams/:id/admission`). The provisional-panel and
+session/recovery action resolution lives in the pure module
+`apps/web/src/lib/admissionConsoleProvisional.ts` so it is testable without
+rendering; the per-table gates that only hide a read surface
+(`canManageRoster`, `canManageCredentials`, `canReadLeases`) remain inline on
+the page:
+
+- Each read model is fetched only under its own backend read gate. The
+  session list follows `exam.admission.session.view`; revoking a session
+  follows `exam.admission.session.revoke`; recovery approval follows
+  `exam.admission.session.reissue` (ADR-031 D2.7). Holding one action never
+  implies another.
+- The provisional-ticket panel renders only when the actor holds
+  `exam.admission.credential.issue` **and** the deployment product projection
+  allows `admission.provisional` (ADR-031 D2.3/D11.1). Issuing uses the same
+  `POST /exams/:examId/admission-credentials` command with the discriminated
+  `kind: "provisional"` body; the raw token is revealed exactly once and on an
+  idempotent replay the dialog says no new token was minted. There is no
+  per-exam provisional toggle.
+- Credential and session rows show their provenance (`roster` / `provisional`,
+  derived from `roster_entry_id` at read time). Session rows also show the
+  display-only candidate short code and the nullable granting credential id,
+  so the ticket → session → candidate chain is visible for single-person
+  disposal (ADR-031 D2.5/D13); credential rows show source, status and expiry.
+- The public `/admission/redeem` page is provenance-blind: it submits the
+  ticket body and performs the same full-page jump after redemption. The URL
+  fragment is read once and wiped before candidate interaction (ADR-031 D14).

@@ -548,13 +548,13 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Roster pilot lane (W5-b). The deployment boots with the static append pair
-  # and runs the NAMED pilot specs under E2E_PILOT_LANE=1. The server's
-  # public-config projection is verified BEFORE Playwright (same pattern as
-  # the Minimal lane), and the skip-guard reporter fails the job if any named
-  # pilot test is skipped: skipped != covered.
+  # Admission pilot lane (W5-b + ADR-031 C3.3). The deployment boots with the
+  # static append list and runs the NAMED pilot specs under E2E_PILOT_LANE=1.
+  # The server's public-config projection is verified BEFORE Playwright (same
+  # pattern as the Minimal lane), and the skip-guard reporter fails the job if
+  # any named pilot test is skipped: skipped != covered.
   e2e-pilot:
-    name: E2E (roster pilot lane)
+    name: E2E (admission pilot lane)
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.verify-build.outputs.playwright_image }}
@@ -591,9 +591,9 @@ jobs:
       HEARTBEAT_TIMEOUT_MS: "15000"
       HEARTBEAT_SCAN_INTERVAL_MS: "5000"
       DEADLINE_SCAN_INTERVAL_MS: "5000"
-      # The pilot lane's ONE topology difference: the startup append pair.
+      # The pilot lane's ONE topology difference: the startup append list.
       PRODUCT_PRESET: standard
-      PRODUCT_CAPABILITIES_APPEND: admission.roster,attempt.single_device
+      PRODUCT_CAPABILITIES_APPEND: admission.roster,attempt.single_device,admission.provisional
       # Activates the Playwright skip-guard reporter (any skip fails the lane).
       E2E_PILOT_LANE: "1"
 
@@ -639,17 +639,17 @@ jobs:
           curl -sf http://localhost:3000/api/health || (echo "API failed to start" && cat server.log && exit 1)
 
       # Node unit tests for the pilot lane's own infrastructure: the roster
-      # pilot capability probe (fail-closed classifier + HTTP probe over a
-      # local node:http server) moved down from a Playwright spec to Vitest
-      # (audit W3). Runs in the pilot job because it is pilot-lane machinery;
-      # the server-side resolver tests do not substitute for this caller-side
-      # error handling.
-      - name: Roster pilot config probe unit tests
+      # and provisional capability probes (fail-closed classifiers + HTTP
+      # probes over a local node:http server) moved down from Playwright specs
+      # to Vitest (audit W3). Runs in the pilot job because it is pilot-lane
+      # machinery; the server-side resolver tests do not substitute for this
+      # caller-side error handling.
+      - name: Pilot config probe unit tests
         run: pnpm --filter @exam/e2e test
 
       # Startup verification, same public-config projection the browser layer
-      # consumes: both appended capabilities must be LIVE before a single spec
-      # runs, so a silent fallback fails here instead of skipping green.
+      # consumes: all three appended capabilities must be LIVE before a single
+      # spec runs, so a silent fallback fails here instead of skipping green.
       # Container jobs run under `sh -e` — keep this snippet POSIX (no herestrings).
       - name: Verify pilot capabilities are enabled on the server
         run: |
@@ -662,16 +662,19 @@ jobs:
           if ! printf '%s' "$cfg" | grep -q '"attempt.single_device"'; then
             echo "server did not enable attempt.single_device" && cat server.log && exit 1
           fi
-          echo "pilot capabilities verified: admission.roster + attempt.single_device"
+          if ! printf '%s' "$cfg" | grep -q '"admission.provisional"'; then
+            echo "server did not enable admission.provisional" && cat server.log && exit 1
+          fi
+          echo "pilot capabilities verified: admission.roster + attempt.single_device + admission.provisional"
 
-      # Named list matches the host roster pilot lane for this PR
+      # Named list matches the host admission pilot lane for this PR
       # (scripts/e2e/run.sh with E2E_PILOT_LANE=1 and these specs): dropping
       # any one makes the remote lane narrower than local despite both being
-      # "the pilot lane". The pilot-config probe spec moved to the Vitest step
+      # "the pilot lane". The pilot-config probe specs moved to the Vitest step
       # above; the queue journey's browser behaviors live in the dual-journey
-      # spec (audit W3).
-      - name: Run roster pilot E2E (named specs; any skip fails)
-        run: pnpm --filter @exam/e2e exec playwright test roster-account-dual-journey roster-device-takeover roster-redemption
+      # spec (audit W3); the provisional main-path journey is C3.3.
+      - name: Run admission pilot E2E (named specs; any skip fails)
+        run: pnpm --filter @exam/e2e exec playwright test roster-account-dual-journey roster-device-takeover roster-redemption provisional-admission
 
       - name: Stop server
         if: always()
@@ -683,7 +686,7 @@ jobs:
         if: failure()
         run: |
           {
-            echo "## E2E (roster pilot lane) Failure Summary"
+            echo "## E2E (admission pilot lane) Failure Summary"
             echo ""
             echo "### Server log tail"
             echo '```text'

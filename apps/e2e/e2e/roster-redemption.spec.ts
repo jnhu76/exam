@@ -25,7 +25,7 @@ import { registerRosterEntry } from "../lib/roster";
  * page.
  *
  * Deployment shape: `scripts/e2e/run.sh` is the E2E env authority. The PILOT
- * lane passes PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device
+ * lane passes PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device,admission.provisional
  * and runs with E2E_PILOT_LANE=1, whose guard reporter fails the run on ANY
  * skipped test. The default/CI Standard lane (no append) SKIPS only after the
  * fail-closed public-config probe proves both capabilities are off.
@@ -43,7 +43,7 @@ test.describe("roster credential redemption page (#645 C1.3)", () => {
     if (!(await rosterPilotEnabled(request))) {
       test.skip(
         true,
-        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane runs with the append pair and skips nothing",
+        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane appends admission.roster, attempt.single_device and admission.provisional and skips nothing",
       );
       return;
     }
