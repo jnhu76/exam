@@ -33,7 +33,7 @@ import {
 import { generateToken, hashToken } from "@exam/auth/tokens";
 import { signJWT, verifyJWT } from "@exam/auth/session";
 import { createUserRepo } from "@exam/db/repository/userRepo";
-import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import {
   createAdmissionSessionRepo,
   type AdmissionSessionRow,
@@ -45,7 +45,9 @@ import { createPasswordResetTokenRepo } from "@exam/db/repository/passwordResetT
 import { createEmailOutboxRepo } from "@exam/db/repository/emailOutboxRepo";
 import { executeInTransaction } from "@exam/db/types";
 import {
+  candidateShortCode,
   NotFoundError,
+  projectCandidateDisplay,
   type PublicBrandingContext,
   type RequestContext,
   type Role,
@@ -715,25 +717,41 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
       const admission = principals.admission;
       if (admission) {
         const session = admission.session;
-        const rosterEntry = await createExamRosterRepo(
+        const sessionCtx = {
+          organizationId: session.organizationId,
+          auditActorId: createCandidateActorId(session.candidateProfileId),
+        };
+        const identity = await createCandidateRepo(
           fastify.db,
-        ).findByCandidateProfileId(
-          {
-            organizationId: session.organizationId,
-            auditActorId: createCandidateActorId(session.candidateProfileId),
-          },
-          session.examId,
+        ).findDisplayIdentityById(
+          sessionCtx,
           session.candidateProfileId,
+          session.examId,
         );
-        const snapshotName = rosterEntry?.snapshot?.name;
-        const displayName =
-          typeof snapshotName === "string" && snapshotName.trim() !== ""
-            ? snapshotName
-            : "名册考生";
+        const account =
+          identity && identity.userId !== null
+            ? await createUserRepo(fastify.db).findById(
+                sessionCtx,
+                identity.userId,
+              )
+            : null;
+        const profileSource = identity?.source ?? "roster";
+        // `findDisplayIdentityById` already applied the D2.5 exam-scoped
+        // ambiguity rule. Projecting from that result avoids a second read of
+        // the whole exam roster (the projector's per-exam cache would still
+        // issue `listByExam` on the first call of this request).
+        const displayName = projectCandidateDisplay({
+          profileSource,
+          accountName: account?.name ?? null,
+          rosterSnapshotName: identity?.rosterSnapshotName ?? null,
+        }).name;
         return reply.code(200).send(
           MeResponseSchema.parse({
             id: session.candidateProfileId,
-            username: `roster-${session.candidateProfileId.slice(0, 8)}`,
+            username: candidateShortCode(
+              profileSource,
+              session.candidateProfileId,
+            ),
             name: displayName,
             role: "Candidate",
             organizationId: session.organizationId,

@@ -382,6 +382,7 @@ export async function buildProctorAttemptStatuses(
           examId,
           row.attempt.candidateId,
           row.candidateUser?.name,
+          row.candidateProfile.source,
         ),
         status: parseAttemptStatus(row.attempt.status),
         onlineState,

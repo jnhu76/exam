@@ -308,8 +308,15 @@ export const AdmissionSessionStatusEnum = z.enum([
 
 export const AdmissionConsoleSessionSchema = z.object({
   sessionId: z.string().uuid(),
-  rosterEntryId: z.string().uuid(),
+  /** Null for a provisional (unrostered) session (ADR-031 D13). */
+  rosterEntryId: z.string().uuid().nullable(),
   candidateProfileId: z.string().uuid(),
+  /** Derived from `roster_entry_id` at read time (ADR-031 SI6). */
+  source: AdmissionConsoleCredentialKindEnum,
+  /** The granting credential: roster/provisional sessions point at theirs. */
+  credentialId: z.string().uuid().nullable(),
+  /** Display-only short code (ADR-031 D2.5); never an admission selector. */
+  candidateShortCode: z.string(),
   boundAttemptId: z.string().uuid().nullable(),
   /** Derived with ExamSessionPolicy: in-flight continuity beats expiresAt. */
   status: AdmissionSessionStatusEnum,

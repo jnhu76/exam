@@ -23,6 +23,7 @@ import {
 } from "@exam/db/repository/admissionSessionRepo";
 import { createAdmissionRecoveryRepo } from "@exam/db/repository/admissionRecoveryRepo";
 import {
+  candidateShortCode,
   ConflictError,
   ExamUpdateNotAllowedError,
   ValidationError,
@@ -1249,16 +1250,24 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         attemptRows.map((row) => [row.attempt.id, row.attempt as ExamAttempt]),
       );
       return AdmissionConsoleSessionListSchema.parse(
-        rows.map((row) => ({
-          sessionId: row.id,
-          rosterEntryId: row.rosterEntryId,
-          candidateProfileId: row.candidateProfileId,
-          boundAttemptId: row.boundAttemptId,
-          status: sessionStatus(row, attemptById, now),
-          issuedAt: row.issuedAt.toISOString(),
-          expiresAt: row.expiresAt.toISOString(),
-          revokedAt: row.revokedAt?.toISOString() ?? null,
-        })),
+        rows.map((row) => {
+          return {
+            sessionId: row.id,
+            rosterEntryId: row.rosterEntryId,
+            candidateProfileId: row.candidateProfileId,
+            source: row.kind,
+            credentialId: row.createdByCredentialId,
+            candidateShortCode: candidateShortCode(
+              row.kind,
+              row.candidateProfileId,
+            ),
+            boundAttemptId: row.boundAttemptId,
+            status: sessionStatus(row, attemptById, now),
+            issuedAt: row.issuedAt.toISOString(),
+            expiresAt: row.expiresAt.toISOString(),
+            revokedAt: row.revokedAt?.toISOString() ?? null,
+          };
+        }),
       );
     },
   );

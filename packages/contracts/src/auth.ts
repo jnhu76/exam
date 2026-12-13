@@ -46,10 +46,11 @@ export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
 /**
  * The kind of authenticated principal behind a session: an account (`user`,
- * ADR-010) or a roster candidate's credential session
- * (`candidate_session`, ADR-030 D3). Mirrors `RequestPrincipalKind` in
- * `@exam/domain` (single source of truth = the domain union); the two kinds
- * have different lifecycles — only an account can sign in again by itself.
+ * ADR-010) or a candidate credential session (`candidate_session`, ADR-030
+ * D3; roster or provisional admission, ADR-031). Mirrors
+ * `RequestPrincipalKind` in `@exam/domain` (single source of truth = the
+ * domain union); the two kinds have different lifecycles — only an account
+ * can sign in again by itself.
  */
 export const PrincipalSchema = z.enum(["user", "candidate_session"]);
 
@@ -88,7 +89,8 @@ export type LoginResponse = z.infer<typeof LoginResponseSchema>;
  * `principal` tells the client which lifecycle the session has. It is the
  * ONLY discriminator a client may use for that: `role` and `name` look the
  * same for both kinds (a credential session projects the Candidate role and
- * the roster snapshot's name), and capabilities are an authorization input,
+ * the candidate display projection's name — account, frozen snapshot or the
+ * source-specific placeholder), and capabilities are an authorization input,
  * not an identity.
  */
 export const MeResponseSchema = z.object({

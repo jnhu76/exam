@@ -54882,11 +54882,24 @@
                       },
                       "rosterEntryId": {
                         "type": "string",
-                        "format": "uuid"
+                        "format": "uuid",
+                        "nullable": true
                       },
                       "candidateProfileId": {
                         "type": "string",
                         "format": "uuid"
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": ["roster", "provisional"]
+                      },
+                      "credentialId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "candidateShortCode": {
+                        "type": "string"
                       },
                       "boundAttemptId": {
                         "type": "string",
@@ -54915,6 +54928,9 @@
                       "sessionId",
                       "rosterEntryId",
                       "candidateProfileId",
+                      "source",
+                      "credentialId",
+                      "candidateShortCode",
                       "boundAttemptId",
                       "status",
                       "issuedAt",

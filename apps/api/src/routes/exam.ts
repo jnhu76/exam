@@ -192,21 +192,29 @@ async function getExamParticipants(
       NonNullable<Awaited<ReturnType<typeof userRepo.findById>>>,
     ][],
   );
-  return enrollments.map((enrollment) => {
-    const candidate = candidateMap.get(enrollment.candidateId);
-    const user =
-      candidate && candidate.userId !== null
-        ? userMap.get(candidate.userId)
-        : null;
-    return {
-      candidateId: enrollment.candidateId,
-      name: user?.name ?? "-",
-      fields: candidate?.fields ?? {},
-      status: enrollment.status,
-      score: enrollment.finalScore ?? null,
-      passed: enrollment.finalPassed ?? null,
-    };
-  });
+  const candidateDisplay = createCandidateDisplayProjector(db, ctx);
+  return Promise.all(
+    enrollments.map(async (enrollment) => {
+      const candidate = candidateMap.get(enrollment.candidateId);
+      const user =
+        candidate && candidate.userId !== null
+          ? userMap.get(candidate.userId)
+          : null;
+      return {
+        candidateId: enrollment.candidateId,
+        name: await candidateDisplay.nameFor(
+          examId,
+          enrollment.candidateId,
+          user?.name,
+          candidate?.source ?? "roster",
+        ),
+        fields: candidate?.fields ?? {},
+        status: enrollment.status,
+        score: enrollment.finalScore ?? null,
+        passed: enrollment.finalPassed ?? null,
+      };
+    }),
+  );
 }
 
 /**
@@ -2186,6 +2194,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
               examId,
               enrollment.candidateId,
               user?.name,
+              candidate?.source ?? "roster",
             ),
             candidateIdentity:
               Object.values(candidate?.fields ?? {})
@@ -2347,6 +2356,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
             examId,
             candidateId,
             recipientUser?.name,
+            candidate.source,
           ),
           status: enrollment.status,
           attemptCount: enrollment.attemptCount,

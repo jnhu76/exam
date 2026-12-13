@@ -427,6 +427,171 @@ describe("candidate routes", () => {
     });
   });
 
+  it("PATCH /api/candidates/:id projects a roster snapshot and source short code for an unbound profile", async () => {
+    const now = new Date();
+    const courseId = crypto.randomUUID();
+    await ctx.db.insert(schema.courses).values({
+      id: courseId,
+      organizationId,
+      name: "Candidate Display Course",
+      code: `CDC-${courseId.slice(0, 8)}`,
+      description: "",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const examId = crypto.randomUUID();
+    await ctx.db.insert(schema.exams).values({
+      id: examId,
+      organizationId,
+      title: "Candidate Display Exam",
+      description: "",
+      courseId,
+      status: "published",
+      timingMode: "timed_window",
+      durationMinutes: 60,
+      openAt: now,
+      closeAt: new Date(now.getTime() + 86_400_000),
+      passingScore: 0,
+      totalScore: 50,
+      questionSelectionMode: "manual",
+      questionIds: [],
+      questionSnapshot: [],
+      controlFlags: {
+        shuffleQuestions: false,
+        shuffleOptions: false,
+        detectTabSwitch: false,
+        disableCopyPaste: false,
+        requireQueue: false,
+        requireRosterAdmission: false,
+        requireSingleActiveDevice: false,
+        restrictIp: false,
+        requireLockdown: false,
+        showResultImmediately: true,
+      },
+      retakePolicy: "unlimited",
+      scoreStrategy: "highest",
+      maxAttempts: 1,
+      createdAt: now,
+      updatedAt: now,
+    } as never);
+    const rosterProfileId = crypto.randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: rosterProfileId,
+      organizationId,
+      userId: null,
+      fields: {},
+      source: "roster",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert(schema.examRosterEntries).values({
+      id: crypto.randomUUID(),
+      organizationId,
+      examId,
+      registrationKey: `candidate-patch-${rosterProfileId}`,
+      snapshot: { name: "档案冻结姓名" },
+      candidateProfileId: rosterProfileId,
+      status: "claimed",
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const rosterRes = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/candidates/${rosterProfileId}`,
+      payload: {},
+      cookies: { "auth-token": adminToken },
+    });
+    expect(rosterRes.statusCode, rosterRes.body).toBe(200);
+    expect(rosterRes.json()).toMatchObject({
+      id: rosterProfileId,
+      userId: null,
+      name: "档案冻结姓名",
+      username: `roster-${rosterProfileId.slice(0, 8)}`,
+    });
+    expect(rosterRes.json().name).not.toBe("-");
+    expect(rosterRes.json().username).not.toBe("-");
+
+    const provisionalProfileId = crypto.randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: provisionalProfileId,
+      organizationId,
+      userId: null,
+      fields: {},
+      source: "provisional",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const provisionalRes = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/candidates/${provisionalProfileId}`,
+      payload: {},
+      cookies: { "auth-token": adminToken },
+    });
+    expect(provisionalRes.statusCode, provisionalRes.body).toBe(200);
+    expect(provisionalRes.json()).toMatchObject({
+      id: provisionalProfileId,
+      userId: null,
+      name: "临时考生",
+      username: `provisional-${provisionalProfileId.slice(0, 8)}`,
+    });
+
+    // Two DIFFERENT frozen snapshots for the same profile resolve to the
+    // explicit placeholder (ADR-031 D2.5 ambiguity rule) — never one
+    // arbitrary row.
+    const ambiguousProfileId = crypto.randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: ambiguousProfileId,
+      organizationId,
+      userId: null,
+      fields: {},
+      source: "roster",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert(schema.examRosterEntries).values([
+      {
+        id: crypto.randomUUID(),
+        organizationId,
+        examId,
+        registrationKey: `ambiguous-a-${ambiguousProfileId}`,
+        snapshot: { name: "歧义快照甲" },
+        candidateProfileId: ambiguousProfileId,
+        status: "claimed",
+        revokedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: crypto.randomUUID(),
+        organizationId,
+        examId,
+        registrationKey: `ambiguous-b-${ambiguousProfileId}`,
+        snapshot: { name: "歧义快照乙" },
+        candidateProfileId: ambiguousProfileId,
+        status: "claimed",
+        revokedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    const ambiguousRes = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/candidates/${ambiguousProfileId}`,
+      payload: {},
+      cookies: { "auth-token": adminToken },
+    });
+    expect(ambiguousRes.statusCode, ambiguousRes.body).toBe(200);
+    expect(ambiguousRes.json()).toMatchObject({
+      id: ambiguousProfileId,
+      name: "名册考生",
+      username: `roster-${ambiguousProfileId.slice(0, 8)}`,
+    });
+    expect(ambiguousRes.json().name).not.toBe("歧义快照甲");
+    expect(ambiguousRes.json().name).not.toBe("歧义快照乙");
+  });
+
   it("creates a candidate and updates its name through the HTTP routes", async () => {
     const identity = `E-${Date.now()}`;
     const res = await ctx.app.inject({

@@ -291,6 +291,7 @@ const scoreRoutes: FastifyPluginAsync = async (fastify) => {
             examId,
             attempt.candidateId,
             candidateUser?.name,
+            candidateProfile.source,
           ),
           candidateFields: candidateProfile.fields,
           examId: attempt.examId,

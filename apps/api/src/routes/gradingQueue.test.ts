@@ -85,6 +85,11 @@ async function seedAttempt(
     candidateName?: string;
     answers?: AnswerRecord[];
     passingScore?: number;
+    /** Seeds an account-less profile (Mode C) instead of a bound account. */
+    unbound?: {
+      source: "provisional" | "roster";
+      rosterSnapshotName?: string;
+    };
   },
 ): Promise<{ attemptId: string; examId: string }> {
   const now = new Date();
@@ -140,25 +145,42 @@ async function seedAttempt(
     createdAt: now,
     updatedAt: now,
   });
-  await ctx.db.insert(schema.users).values({
-    id: userId,
-    organizationId: orgId,
-    username: `cand-${uniquePrefix()}`,
-    passwordHash: "hash",
-    name: opts.candidateName ?? "Candidate One",
-    role: "Candidate",
-    isActive: true,
-    createdAt: now,
-    updatedAt: now,
-  });
+  if (!opts.unbound) {
+    await ctx.db.insert(schema.users).values({
+      id: userId,
+      organizationId: orgId,
+      username: `cand-${uniquePrefix()}`,
+      passwordHash: "hash",
+      name: opts.candidateName ?? "Candidate One",
+      role: "Candidate",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
   await ctx.db.insert(schema.candidateProfiles).values({
     id: candidateProfileId,
     organizationId: orgId,
-    userId,
+    userId: opts.unbound ? null : userId,
+    source: opts.unbound?.source,
     fields: {},
     createdAt: now,
     updatedAt: now,
   });
+  if (opts.unbound?.rosterSnapshotName) {
+    await ctx.db.insert(schema.examRosterEntries).values({
+      id: crypto.randomUUID(),
+      organizationId: orgId,
+      examId,
+      registrationKey: `gq-${candidateProfileId.slice(0, 8)}`,
+      snapshot: { name: opts.unbound.rosterSnapshotName },
+      candidateProfileId,
+      status: "claimed",
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
 
   const requestContext = {
     actorId: ctx.admin.id,
@@ -720,6 +742,34 @@ describe("grading queue routes", () => {
         },
       ],
     });
+  });
+
+  it("projects the unbound profile's exam snapshot or source placeholder in details", async () => {
+    const withSnapshot = await seedAttempt(ctx, {
+      questions: [subjectiveQuestion("q-essay-1")],
+      unbound: { source: "provisional", rosterSnapshotName: "临时冻结姓名" },
+    });
+    const snapshotRes = await ctx.app.inject({
+      method: "GET",
+      url: `/api/admin/attempts/${withSnapshot.attemptId}/grading-details`,
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(snapshotRes.statusCode, snapshotRes.body).toBe(200);
+    expect(snapshotRes.json().candidateName).toBe("临时冻结姓名");
+
+    // The source must be passed through: a fixed "roster" default would
+    // render 名册考生 here instead of the provisional placeholder.
+    const placeholder = await seedAttempt(ctx, {
+      questions: [subjectiveQuestion("q-essay-2")],
+      unbound: { source: "provisional" },
+    });
+    const placeholderRes = await ctx.app.inject({
+      method: "GET",
+      url: `/api/admin/attempts/${placeholder.attemptId}/grading-details`,
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(placeholderRes.statusCode, placeholderRes.body).toBe(200);
+    expect(placeholderRes.json().candidateName).toBe("临时考生");
   });
 
   // ── POST grade-question saves score + comment ───────────

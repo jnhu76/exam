@@ -143,7 +143,7 @@ async function insertProfile(
     organizationId: string;
     userId: string | null;
     fields?: Record<string, unknown>;
-    source?: "account" | "roster";
+    source?: "account" | "roster" | "provisional" | "federated";
     id?: string;
   },
 ): Promise<string> {
@@ -984,6 +984,100 @@ describe("S2 read surfaces accept unbound candidates", () => {
     expect(boundAttemptContext.candidateSummary).toMatchObject({
       id: boundProfile,
       displayName: "S2 Recovery Bound",
+    });
+  });
+
+  // ADR-031 D2.5: the recovery read surfaces must map the placeholder from the
+  // profile's source. A provisional profile has no roster snapshot and must
+  // render "临时考生" — not the roster placeholder and never "-".
+  it("recovery surfaces render the provisional source placeholder", async () => {
+    const db = ctx.db;
+    const orgId = ctx.org.id;
+    const examId = await insertExam(db, {
+      organizationId: orgId,
+      courseId,
+      title: "S2 recovery provisional",
+    });
+    const provisionalProfile = await insertProfile(db, {
+      organizationId: orgId,
+      userId: null,
+      source: "provisional",
+      fields: { studentNo: "S2-RECOVERY-PROVISIONAL" },
+    });
+    const enrollmentId = await insertEnrollment(db, {
+      organizationId: orgId,
+      examId,
+      candidateId: provisionalProfile,
+    });
+    const attemptId = await insertAttempt(db, {
+      organizationId: orgId,
+      examId,
+      enrollmentId,
+      candidateId: provisionalProfile,
+    });
+    const incidentId = randomUUID();
+    await db.insert(schema.examIncidents).values({
+      id: incidentId,
+      organizationId: orgId,
+      examId,
+      attemptId,
+      candidateId: provisionalProfile,
+      type: "network_interruption",
+      severity: "major",
+      status: "open",
+      occurredAt: null,
+      description: "S2 recovery provisional incident",
+      resolutionSummary: null,
+      resolvedAt: null,
+      resolvedBy: null,
+      reportedBy: ctx.admin.id,
+      version: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+
+    const queue = await ctx.app.inject({
+      method: "GET",
+      url: "/api/admin/recovery/incidents?limit=100",
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(queue.statusCode).toBe(200);
+    const queueItem = (
+      queue.json().items as Array<{
+        incident: { id: string };
+        primaryCandidate: { id: string; displayName: string };
+      }>
+    ).find((item) => item.incident.id === incidentId);
+    expect(queueItem?.primaryCandidate).toMatchObject({
+      id: provisionalProfile,
+      displayName: "临时考生",
+    });
+    expect(queueItem?.primaryCandidate.displayName).not.toBe("-");
+    expect(queueItem?.primaryCandidate.displayName).not.toBe("名册考生");
+
+    const aggregate = await ctx.app.inject({
+      method: "GET",
+      url: `/api/admin/recovery/incidents/${incidentId}`,
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(aggregate.statusCode).toBe(200);
+    const summary = (
+      aggregate.json().candidateSummaries as Array<{
+        id: string;
+        displayName: string;
+      }>
+    ).find((row) => row.id === provisionalProfile);
+    expect(summary).toMatchObject({ displayName: "临时考生" });
+
+    const attemptContext = await ctx.app.inject({
+      method: "GET",
+      url: `/api/admin/recovery/attempts/${attemptId}`,
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(attemptContext.statusCode).toBe(200);
+    expect(attemptContext.json().candidateSummary).toMatchObject({
+      id: provisionalProfile,
+      displayName: "临时考生",
     });
   });
 });

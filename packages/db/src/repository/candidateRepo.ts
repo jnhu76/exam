@@ -74,8 +74,6 @@ export interface CandidateDisplayIdentity {
   userId: string | null;
   source: (typeof candidateProfiles.$inferSelect)["source"];
   accountName: string | null;
-  /** The scope used: the requested exam, or null for the whole profile. */
-  examId: string | null;
   rosterSnapshotName: string | null;
 }
 
@@ -110,9 +108,10 @@ export function createCandidateRepo(db: Database) {
    * Batch-loads the display identity of candidate profiles: the same-org
    * account name plus every frozen roster snapshot row. One row per
    * (profile, roster entry); a profile without a roster row appears once
-   * with null exam/snapshot fields. The audit actor projection applies the
-   * D2.5 ambiguity rule ({@link selectUnambiguousSnapshotName}) over the whole
-   * profile.
+   * with null exam/snapshot fields. Callers apply the D2.5 ambiguity rule
+   * ({@link selectUnambiguousSnapshotName}) with their own scope: the audit
+   * surface over the whole profile, {@link findDisplayIdentityById} over the
+   * exam it filters for.
    */
   async function listDisplayIdentities(
     ctx: TenantContext | RequestContext,
@@ -187,7 +186,6 @@ export function createCandidateRepo(db: Database) {
       userId: first.userId,
       source: first.source,
       accountName: first.accountName,
-      examId: examId ?? null,
       rosterSnapshotName: selectUnambiguousSnapshotName(snapshotNames),
     };
   }

@@ -142,7 +142,7 @@
 
 ### GET /auth/me
 
-**权限**: 需要认证（账号 Cookie，或名册凭证会话的 `admission-session` Cookie）
+**权限**: 需要认证（账号 Cookie，或准入会话的 `admission-session` Cookie；准入会话可以是名册或临时凭证会话）
 
 **响应** (200):
 
@@ -158,7 +158,8 @@
 }
 ```
 
-`principal` 是客户端区分会话生命周期的**唯一**判别字段（`role` 与 `name` 对两类会话看起来相同，`capabilities` 只是授权输入）：`user` 为账号会话；`candidate_session` 为名册凭证会话（ADR-030 D3）——`id` 为考生档案 id、`name` 为名册快照姓名、`role` 恒为 `Candidate`，且无法自行重新登录。
+`principal` 是客户端区分会话生命周期的**唯一**判别字段（`role` 与 `name` 对两类会话看起来相同，`capabilities` 只是授权输入）：`user` 为账号会话；`candidate_session` 为准入会话（ADR-030 D3 / ADR-031 D2.5）——`id` 为考生档案 id、`role` 恒为 `Candidate`，且无法自行重新登录。`candidate_session` 的展示名走统一投影：已绑定账号时为同机构 `users.name`；未绑定时为名册冻结快照姓名，没有快照则按档案来源显示 `名册考生` / `临时考生` / `外部考生`。`username` 是按来源合成的展示短码（`roster-<candidateProfileId 前 8 位>`、`provisional-…`、`federated-…`），只用于展示与考务控制台区分，不是入场或恢复的 selector。
+
 ---
 
 ### PATCH /auth/me/password
@@ -884,6 +885,22 @@
 **响应** (200): `{ "revoked": true, "id": "credential-uuid" }`。
 
 **响应** (404): 凭据不存在或不属于当前机构。
+
+### GET /exams/:examId/admission-credentials
+
+**权限**: Admin（`exam.admission.credential.revoke`，考试范围）
+
+考务控制台的凭据读面。返回该考试的全部凭据行，不按来源过滤；`source` 由 `roster_entry_id` 在读取时派生（ADR-031 SI6），临时凭据的 `rosterEntryId` 为 `null`。任何 token 或摘要都不会出现在响应中。
+
+**响应** (200): `[{ "credentialId": "...", "rosterEntryId": "<uuid>" | null, "source": "roster" | "provisional", "status": "issued" | "consumed" | "revoked" | "expired", "issuedAt": "...", "expiresAt": "...", "consumedAt": "..." | null, "revokedAt": "..." | null }]`。
+
+### GET /exams/:examId/admission-sessions
+
+**权限**: Admin（`exam.admission.session.view`，考试范围）
+
+考务控制台的会话读面。返回该考试的全部会话行，不按来源过滤；`source` 由 `roster_entry_id` 派生，`credentialId` 是授予该会话的凭据（临时会话指向其临时凭据），`candidateShortCode` 是按来源合成的展示短码（如 `provisional-<profileId 前 8 位>`），只用于控制台单人处置区分，不是入场或恢复的 selector。任何会话 token 或摘要都不会出现在响应中。
+
+**响应** (200): `[{ "sessionId": "...", "rosterEntryId": "<uuid>" | null, "candidateProfileId": "...", "source": "roster" | "provisional", "credentialId": "<uuid>" | null, "candidateShortCode": "...", "boundAttemptId": "<uuid>" | null, "status": "active" | "revoked" | "expired" | "ended", "issuedAt": "...", "expiresAt": "...", "revokedAt": "..." | null }]`。
 
 ### DELETE /exams/:examId/admission-sessions/:sessionId
 

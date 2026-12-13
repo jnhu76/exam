@@ -942,6 +942,7 @@ export function createRecoveryRepo(db: Database) {
             .select({
               id: candidateProfiles.id,
               userId: candidateProfiles.userId,
+              source: candidateProfiles.source,
               displayName: users.name,
             })
             .from(candidateProfiles)
@@ -982,6 +983,7 @@ export function createRecoveryRepo(db: Database) {
             return {
               id: c.id,
               displayName: projectCandidateDisplay({
+                profileSource: c.source,
                 accountName: c.displayName,
                 rosterSnapshotName:
                   rosterSnapshotNames.get(
@@ -1481,6 +1483,7 @@ export function createRecoveryRepo(db: Database) {
           .select({
             id: candidateProfiles.id,
             userId: candidateProfiles.userId,
+            source: candidateProfiles.source,
             displayName: users.name,
           })
           .from(candidateProfiles)
@@ -1516,6 +1519,7 @@ export function createRecoveryRepo(db: Database) {
           [attempt.examId],
         );
         const candidateDisplayName = projectCandidateDisplay({
+          profileSource: candRow.source,
           accountName: candRow.displayName,
           rosterSnapshotName:
             rosterSnapshotNames.get(
@@ -2534,6 +2538,7 @@ async function enrichPage(
           .select({
             id: candidateProfiles.id,
             userId: candidateProfiles.userId,
+            source: candidateProfiles.source,
             displayName: users.name,
           })
           .from(candidateProfiles)
@@ -2574,7 +2579,7 @@ async function enrichPage(
           `RECOVERY_QUEUE_CANDIDATE_BROKEN: candidate ${c.id} user link unresolved`,
         );
       }
-      return [c.id, { accountName: c.displayName }];
+      return [c.id, { accountName: c.displayName, source: c.source }];
     }),
   );
 
@@ -2686,6 +2691,7 @@ async function enrichPage(
         ? {
             id: incident.candidateId,
             displayName: projectCandidateDisplay({
+              profileSource: candidateById.get(incident.candidateId)!.source,
               accountName: candidateById.get(incident.candidateId)!.accountName,
               rosterSnapshotName:
                 rosterSnapshotNames.get(

@@ -5,6 +5,8 @@ import { Permission } from "@exam/authz";
 import type { RequestContext } from "@exam/domain";
 import { schema } from "@exam/db/schema/pg";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
@@ -580,6 +582,120 @@ describe("AdmissionConsole credential provenance (ADR-031 D13)", () => {
     ).toMatchObject({ source: "roster" });
     expect(rows.find((row) => row.rosterEntryId === null)).toMatchObject({
       source: "provisional",
+    });
+  });
+});
+
+describe("AdmissionConsole session provenance (ADR-031 D2.5/D13)", () => {
+  it("lists roster and provisional sessions with source, credential id and short code", async () => {
+    const examId = await seedRosterExam();
+    const now = new Date();
+    const future = new Date(now.getTime() + 86_400_000);
+    const tenantCtx: RequestContext = {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "console-session-source",
+      targetOrganizationId: ctx.org.id,
+    };
+    const digest = () => randomUUID().replace(/-/g, "").repeat(2);
+
+    const rosterProfileId = randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: rosterProfileId,
+      organizationId: ctx.org.id,
+      userId: null,
+      fields: {},
+      source: "roster",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const rosterEntryId = randomUUID();
+    await ctx.db.insert(schema.examRosterEntries).values({
+      id: rosterEntryId,
+      organizationId: ctx.org.id,
+      examId,
+      registrationKey: `console-session-${randomUUID()}`,
+      snapshot: { name: "控制台名册考生" },
+      candidateProfileId: rosterProfileId,
+      status: "claimed",
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const credentialRepo = createAdmissionCredentialRepo(ctx.db);
+    const sessionRepo = createAdmissionSessionRepo(ctx.db);
+    const issue = (rosterEntry: string | null) =>
+      credentialRepo.issue(tenantCtx, {
+        examId,
+        rosterEntryId: rosterEntry,
+        tokenDigest: digest(),
+        issuedAt: now,
+        expiresAt: future,
+        issuedBy: ctx.admin.id,
+        operationId: `op-console-session-${randomUUID()}`,
+      });
+
+    const rosterCredential = await issue(rosterEntryId);
+    const rosterSession = await sessionRepo.create(tenantCtx, {
+      examId,
+      rosterEntryId,
+      candidateProfileId: rosterProfileId,
+      tokenDigest: digest(),
+      issuedAt: now,
+      expiresAt: future,
+      createdByCredentialId: rosterCredential.row.id,
+    });
+
+    const provisionalProfile = await createCandidateRepo(
+      ctx.db,
+    ).createUnboundProfile(tenantCtx, { source: "provisional", now });
+    const provisionalCredential = await issue(null);
+    const provisionalSession = await sessionRepo.create(tenantCtx, {
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: provisionalProfile.id,
+      tokenDigest: digest(),
+      issuedAt: now,
+      expiresAt: future,
+      createdByCredentialId: provisionalCredential.row.id,
+    });
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/exams/${examId}/admission-sessions`,
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const rows = res.json() as Array<{
+      sessionId: string;
+      rosterEntryId: string | null;
+      candidateProfileId: string;
+      source: string;
+      credentialId: string | null;
+      candidateShortCode: string;
+    }>;
+    expect(rows).toHaveLength(2);
+
+    expect(
+      rows.find((row) => row.sessionId === rosterSession.id),
+    ).toMatchObject({
+      rosterEntryId,
+      candidateProfileId: rosterProfileId,
+      source: "roster",
+      credentialId: rosterCredential.row.id,
+      candidateShortCode: `roster-${rosterProfileId.slice(0, 8)}`,
+    });
+    expect(
+      rows.find((row) => row.sessionId === provisionalSession.id),
+    ).toMatchObject({
+      rosterEntryId: null,
+      candidateProfileId: provisionalProfile.id,
+      source: "provisional",
+      credentialId: provisionalCredential.row.id,
+      candidateShortCode: `provisional-${provisionalProfile.id.slice(0, 8)}`,
     });
   });
 });

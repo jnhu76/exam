@@ -42,6 +42,7 @@ import {
   buildErrorResponse,
   buildValidationErrorResponse,
 } from "../lib/errorResponse.js";
+import { projectCandidateProfileDisplay } from "../lib/candidateDisplay.js";
 
 /**
  * Validate candidate field values against configured candidate fields.
@@ -588,20 +589,38 @@ const candidateRoutes: FastifyPluginAsync = async (fastify) => {
           metadata: { changedFields },
         });
       }
+      // An UNBOUND profile is expected (ADR-030 D2 / ADR-031 D2.5) and
+      // projects its frozen roster snapshot or the source-specific
+      // placeholder, never the legacy "-".
+      if (updated.userId === null) {
+        const display = await projectCandidateProfileDisplay(
+          fastify.db,
+          ctx,
+          updated,
+        );
+        return {
+          ...updated,
+          name: display.name,
+          username: display.username,
+          isActive: false,
+          email: null,
+          createdAt: updated.createdAt.toISOString(),
+          updatedAt: updated.updatedAt.toISOString(),
+        };
+      }
       // A BOUND profile whose user link no longer resolves is tenant-graph
-      // corruption (fail closed). An UNBOUND profile is expected (ADR-030
-      // D2) and projects the established placeholder.
-      if (updated.userId !== null && !user) {
+      // corruption (fail closed).
+      if (!user) {
         throw new AuthzUnavailableError(
           `CANDIDATE_USER_BROKEN: profile ${updated.id} user ${updated.userId}`,
         );
       }
       return {
         ...updated,
-        name: user?.name ?? "-",
-        username: user?.username ?? "-",
-        isActive: user?.isActive ?? false,
-        email: user?.email ?? null,
+        name: user.name,
+        username: user.username,
+        isActive: user.isActive,
+        email: user.email,
         createdAt: updated.createdAt.toISOString(),
         updatedAt: updated.updatedAt.toISOString(),
       };

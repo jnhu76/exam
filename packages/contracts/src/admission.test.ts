@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AdmissionConsoleCredentialSchema,
+  AdmissionConsoleSessionSchema,
   CandidateBindingResponseSchema,
   CandidateBindingTargetSchema,
   IssueAdmissionCredentialRequestSchema,
@@ -126,6 +127,67 @@ describe("AdmissionConsoleCredentialSchema (ADR-031 D13)", () => {
     expect(() =>
       AdmissionConsoleCredentialSchema.parse(withoutSource),
     ).toThrow();
+  });
+});
+
+describe("AdmissionConsoleSessionSchema (ADR-031 D2.5/D13)", () => {
+  const SESSION_ID = "66666666-6666-4666-8666-666666666666";
+  const PROFILE_ID = "77777777-7777-4777-8777-777777777777";
+
+  function session(
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      sessionId: SESSION_ID,
+      rosterEntryId: ROSTER_ENTRY_ID,
+      candidateProfileId: PROFILE_ID,
+      source: "roster",
+      credentialId: CREDENTIAL_ID,
+      candidateShortCode: "roster-77777777",
+      boundAttemptId: null,
+      status: "active",
+      issuedAt: ISSUED_AT,
+      expiresAt: EXPIRES_AT,
+      revokedAt: null,
+      ...overrides,
+    };
+  }
+
+  it("projects a provisional session with a nullable roster locator", () => {
+    const parsed = AdmissionConsoleSessionSchema.parse(
+      session({
+        rosterEntryId: null,
+        source: "provisional",
+        credentialId: CREDENTIAL_ID,
+        candidateShortCode: "provisional-77777777",
+      }),
+    );
+    expect(parsed).toMatchObject({
+      sessionId: SESSION_ID,
+      rosterEntryId: null,
+      candidateProfileId: PROFILE_ID,
+      source: "provisional",
+      credentialId: CREDENTIAL_ID,
+      candidateShortCode: "provisional-77777777",
+    });
+  });
+
+  it("keeps the roster session shape and the credential id", () => {
+    const parsed = AdmissionConsoleSessionSchema.parse(session());
+    expect(parsed).toMatchObject({
+      rosterEntryId: ROSTER_ENTRY_ID,
+      source: "roster",
+      credentialId: CREDENTIAL_ID,
+    });
+  });
+
+  it("accepts a session without a granting credential row", () => {
+    // The credential id is nullable for session shapes that have no
+    // credential origin (e.g. the future federated launch grant).
+    const parsed = AdmissionConsoleSessionSchema.parse(
+      session({ credentialId: null }),
+    );
+    expect(parsed.credentialId).toBeNull();
   });
 });
 

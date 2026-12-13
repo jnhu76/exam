@@ -142,7 +142,7 @@ describe("S2 candidate directory source scope", () => {
     expect(searchedUnbound.json().total).toBe(0);
   });
 
-  it("PATCH unbound profile projects null userId with placeholders; account-level writes are rejected", async () => {
+  it("PATCH unbound profile projects null userId with source placeholders; account-level writes are rejected", async () => {
     const db = ctx.db;
     const orgId = ctx.org.id;
     const unboundProfile = await insertProfile(db, {
@@ -161,8 +161,8 @@ describe("S2 candidate directory source scope", () => {
     expect(fieldsOnly.json()).toMatchObject({
       id: unboundProfile,
       userId: null,
-      name: "-",
-      username: "-",
+      name: "名册考生",
+      username: `roster-${unboundProfile.slice(0, 8)}`,
       isActive: false,
       email: null,
       fields: { studentNo: "S2-PATCH-AFTER" },

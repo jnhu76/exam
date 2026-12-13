@@ -138,6 +138,7 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
             r.exam.id,
             r.candidateProfile.id,
             r.candidateUser?.name,
+            r.candidateProfile.source,
           ),
           submittedAt: r.attempt.submittedAt
             ? r.attempt.submittedAt.toISOString()
@@ -294,6 +295,7 @@ export async function registerGradingQueueRoutes(fastify: FastifyInstance) {
           attempt.examId,
           candidate.profile.id,
           candidate.user?.name,
+          candidate.profile.source,
         ),
         gradingStatus: attempt.gradingStatus ?? "auto_graded",
         questions,

@@ -4,7 +4,10 @@ import { CANDIDATE_DISPLAY_PLACEHOLDER } from "@exam/domain";
 import type { Database, TenantContext } from "@exam/db/types";
 import { getIsolatedTestDb } from "@exam/db/testDb";
 import { schema } from "@exam/db/schema/pg";
-import { resolveCandidateActorNames } from "./candidateDisplay.js";
+import {
+  createCandidateDisplayProjector,
+  resolveCandidateActorNames,
+} from "./candidateDisplay.js";
 
 /**
  * Audit actor-name resolution for `candidate:<profileId>` actors
@@ -33,6 +36,8 @@ let boundWithSnapshotProfileId: string;
 let singleSnapshotProfileId: string;
 let ambiguousSnapshotProfileId: string;
 let noSnapshotProfileId: string;
+let provisionalProfileId: string;
+let federatedProfileId: string;
 
 async function insertExam(id: string, title: string): Promise<void> {
   await db.insert(schema.exams).values({
@@ -156,6 +161,8 @@ beforeAll(async () => {
   singleSnapshotProfileId = randomUUID();
   ambiguousSnapshotProfileId = randomUUID();
   noSnapshotProfileId = randomUUID();
+  provisionalProfileId = randomUUID();
+  federatedProfileId = randomUUID();
   await db.insert(schema.candidateProfiles).values([
     {
       id: boundProfileId,
@@ -202,6 +209,24 @@ beforeAll(async () => {
       createdAt: NOW,
       updatedAt: NOW,
     },
+    {
+      id: provisionalProfileId,
+      organizationId: orgId,
+      userId: null,
+      fields: {},
+      source: "provisional",
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: federatedProfileId,
+      organizationId: orgId,
+      userId: null,
+      fields: {},
+      source: "federated",
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
   ]);
 
   await insertRosterEntry(
@@ -236,12 +261,48 @@ afterAll(async () => {
   await cleanup?.();
 }, 30_000);
 
+describe("createCandidateDisplayProjector", () => {
+  it("does not read roster snapshots when the account name already wins", async () => {
+    // Any DB access would throw: the first priority must short-circuit before
+    // `createExamRosterRepo(db).listByExam`.
+    const explosiveDb = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error(
+            "account-only projection must not read exam roster rows",
+          );
+        },
+      },
+    ) as Database;
+    const projector = createCandidateDisplayProjector(explosiveDb, ctx);
+    await expect(
+      projector.nameFor(examA, boundProfileId, "绑定账号姓名", "account"),
+    ).resolves.toBe("绑定账号姓名");
+  });
+
+  it("maps the placeholder from the caller-supplied profile source", async () => {
+    const projector = createCandidateDisplayProjector(db, ctx);
+    await expect(
+      projector.nameFor(examA, noSnapshotProfileId, null, "roster"),
+    ).resolves.toBe(CANDIDATE_DISPLAY_PLACEHOLDER);
+    await expect(
+      projector.nameFor(examA, provisionalProfileId, null, "provisional"),
+    ).resolves.toBe("临时考生");
+    await expect(
+      projector.nameFor(examA, federatedProfileId, null, "federated"),
+    ).resolves.toBe("外部考生");
+  });
+});
+
 describe("resolveCandidateActorNames", () => {
   it("resolves account names for bound profiles and the frozen snapshot for unbound profiles", async () => {
     const actorIds = [
       `candidate:${boundProfileId}`,
       `candidate:${singleSnapshotProfileId}`,
       `candidate:${noSnapshotProfileId}`,
+      `candidate:${provisionalProfileId}`,
+      `candidate:${federatedProfileId}`,
       `user:${randomUUID()}`,
     ];
     const resolved = await resolveCandidateActorNames(db, ctx, actorIds);
@@ -253,10 +314,12 @@ describe("resolveCandidateActorNames", () => {
     expect(resolved.get(`candidate:${noSnapshotProfileId}`)).toBe(
       CANDIDATE_DISPLAY_PLACEHOLDER,
     );
+    expect(resolved.get(`candidate:${provisionalProfileId}`)).toBe("临时考生");
+    expect(resolved.get(`candidate:${federatedProfileId}`)).toBe("外部考生");
     // Every requested candidate actor keeps an entry (no dropped rows);
     // non-candidate actors are not projected by this resolver.
-    expect(resolved.size).toBe(3);
-    for (const actorId of actorIds.slice(0, 3)) {
+    expect(resolved.size).toBe(5);
+    for (const actorId of actorIds.slice(0, 5)) {
       expect(resolved.has(actorId)).toBe(true);
     }
   });

@@ -59,6 +59,7 @@ export async function buildCandidateStatusItems(
           examId,
           enrollment.candidateId,
           user?.name,
+          candidate?.source ?? "roster",
         ),
         attemptId: attempt?.id ?? null,
         status: (attempt?.status ??
