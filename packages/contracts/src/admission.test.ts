@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   AdmissionConsoleCredentialSchema,
   AdmissionConsoleSessionSchema,
+  AdmissionRecoveryApproveRequestSchema,
+  AdmissionRecoveryRequestSchema,
   CandidateBindingResponseSchema,
   CandidateBindingTargetSchema,
   IssueAdmissionCredentialRequestSchema,
@@ -237,5 +239,115 @@ describe("candidate binding wire contracts (ADR-031 D2.6/D13)", () => {
         source: "external",
       }),
     ).toThrow();
+  });
+});
+
+describe("AdmissionRecoveryRequestSchema two-branch selector (ADR-031 D2.7)", () => {
+  const TOKEN = `recovery-ticket-${"a".repeat(32)}`;
+
+  it("keeps the roster branch as the unchanged {examId, registrationKey} command", () => {
+    const parsed = AdmissionRecoveryRequestSchema.parse({
+      examId: EXAM_ID,
+      registrationKey: "ROSTER-KEY-1",
+    });
+    expect(parsed).toEqual({
+      examId: EXAM_ID,
+      registrationKey: "ROSTER-KEY-1",
+    });
+  });
+
+  it("accepts the provisional branch {examId, token} (body only)", () => {
+    const parsed = AdmissionRecoveryRequestSchema.parse({
+      examId: EXAM_ID,
+      token: TOKEN,
+    });
+    expect(parsed).toEqual({ examId: EXAM_ID, token: TOKEN });
+  });
+
+  it("rejects a selector carrying both locators or an unknown key", () => {
+    expect(
+      AdmissionRecoveryRequestSchema.safeParse({
+        examId: EXAM_ID,
+        registrationKey: "ROSTER-KEY-1",
+        token: TOKEN,
+      }).success,
+    ).toBe(false);
+    expect(
+      AdmissionRecoveryRequestSchema.safeParse({
+        examId: EXAM_ID,
+        token: TOKEN,
+        sessionId: "99999999-9999-4999-8999-999999999999",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("bounds the token branch like the redemption proof", () => {
+    expect(
+      AdmissionRecoveryRequestSchema.safeParse({
+        examId: EXAM_ID,
+        token: "short",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("AdmissionRecoveryApproveRequestSchema (ADR-031 D2.7)", () => {
+  it("requires exactly a verification basis", () => {
+    const parsed = AdmissionRecoveryApproveRequestSchema.parse({
+      verificationBasis: "考务现场核验持票人与新设备",
+    });
+    expect(parsed).toEqual({
+      verificationBasis: "考务现场核验持票人与新设备",
+    });
+  });
+
+  it("rejects a missing, blank-only or empty verification basis", () => {
+    expect(AdmissionRecoveryApproveRequestSchema.safeParse({}).success).toBe(
+      false,
+    );
+    expect(
+      AdmissionRecoveryApproveRequestSchema.safeParse({
+        verificationBasis: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      AdmissionRecoveryApproveRequestSchema.safeParse({
+        verificationBasis: "   ",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("bounds the basis inside the audit metadata envelope and trims it", () => {
+    // The 1_000-UNIT cap bounds UTF-8 bytes at 3_000 (three bytes per BMP
+    // unit), which stays inside the audit writer's 4_096-byte envelope.
+    expect(
+      AdmissionRecoveryApproveRequestSchema.safeParse({
+        verificationBasis: "a".repeat(1_000),
+      }).success,
+    ).toBe(true);
+    expect(
+      AdmissionRecoveryApproveRequestSchema.safeParse({
+        verificationBasis: "中".repeat(1_000),
+      }).success,
+    ).toBe(true);
+    expect(
+      AdmissionRecoveryApproveRequestSchema.parse({
+        verificationBasis: "  考务现场核验  ",
+      }),
+    ).toEqual({ verificationBasis: "考务现场核验" });
+    expect(
+      AdmissionRecoveryApproveRequestSchema.safeParse({
+        verificationBasis: "a".repeat(1_001),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects sessionId: the operator cannot redirect the approval", () => {
+    expect(
+      AdmissionRecoveryApproveRequestSchema.safeParse({
+        verificationBasis: "考务现场核验",
+        sessionId: "99999999-9999-4999-8999-999999999999",
+      }).success,
+    ).toBe(false);
   });
 });

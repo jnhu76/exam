@@ -943,9 +943,56 @@
 
 **响应** (503): `AUTHZ_UNAVAILABLE`（账号或准入会话状态无法判定时 fail-closed）。
 
+### POST /admission-sessions/recovery-request
+
+**权限**: 可匿名调用（selector 不是 bearer；响应同形，不构成存在性 oracle）
+
+恢复选择器是判别联合（ADR-031 D2.7）：
+
+- 名册形态：`{ "examId": "<uuid>", "registrationKey": "<名册注册键>" }`，仅在考试开启 `requireRosterAdmission` 时可用。
+- 临时形态：`{ "examId": "<uuid>", "token": "<已消费的临时票据>" }`。票据只作为 selector，**不再作为入场 proof**；票据自身的 `expires_at` 不参与（过期只阻止兑换）。服务器按摘要找到**已消费**且属于该考试的临时票据，取该票据创建的最近会话（含重签后的会话），把请求行绑定到 `candidateProfileId` + `previousSessionId` 且 `rosterEntryId` 为 `null`。临时形态**不要求**考试开启 `requireRosterAdmission`（该标志由审批/领取拒绝继续，而不是拒绝建立请求）。
+
+**响应** (200): `{ "requestId": "<uuid>", "expiresAt": "..." }`，证明由 HttpOnly `recovery-device` Cookie 交付。未知、未消费（含已撤销）、名册票据误用于临时形态、别的考试、或没有历史会话的 selector 返回**同一形状**且不落行。
+
+**响应** (400): 请求体不是上述两种形态之一。
+
+### POST /exams/:examId/admission-sessions/recovery-requests/:requestId/approve
+
+**权限**: Admin（`exam.admission.session.reissue`，考试范围）
+
+审批恢复请求。请求体**只**接受 `{ "verificationBasis": "..." }`（strict；不接受 `sessionId`，操作员不能改指会话，带 `sessionId` 返回 400 `VALIDATION_ERROR`）。审批对象是请求行已绑定的考生与会话；服务器始终复核请求未审批/未领取/未过期，随后先吊销该考生该场考试的全部未吊销会话，再写 `approvedAt`/`approvedBy`/`verificationBasis`；审计 `admission.session.reissue` 记录 `credentialKind` 与 `verificationBasis`，不含任何 token 或摘要。
+
+按请求形态分支（ADR-031 D7 只把**临时** D2.7 复核纳入统一锁序；名册路径不在该表内）：
+
+- **临时请求**（请求行 `rosterEntryId` 为空）：按考试行 → 档案 → 会话取锁后重判，考试不得为 `canceled`/`archived`、不得开启 `requireRosterAdmission`，且授予凭据的 `roster_entry_id` 必须为空（来源是临时票据）。事务以 READ COMMITTED 运行，使锁后重判看到并发提交。任一不满足即 409。
+- **名册请求**：保持 ADR-030 D3 的 as-built 形状，不**显式**取考试行/档案/会话锁，也不做上述考试状态、flag 与来源判断；请求行重锁/CAS 与吊销（`admission_sessions` 的 UPDATE）仍在同一事务内。
+
+**响应** (200): `{ "approved": true, "requestId": "<uuid>" }`（不返回令牌，也不 Set-Cookie 会话）。
+
+**响应** (400): 缺少/为空的 `verificationBasis`，或出现 `sessionId` 等其他字段。
+
+**响应** (404): 请求不存在或不属于该考试/机构。
+
+**响应** (409): 已审批、已领取、已过期，请求行没有绑定 candidate/previous（无会话可吊销/审计），或临时请求在审批时考试已 `canceled`/`archived`、已开启 `requireRosterAdmission`、或授予凭据不是临时票据。
+
 ### POST /admission-sessions/recovery-claim
 
+**权限**: 可匿名调用（`recovery-device` Cookie 是领取证明；令牌只经 HttpOnly Cookie 交付）
+
+一次性消费已审批的恢复请求，签发新的准入会话。审批与领取是两个事务，因此领取**重新执行**授权判定：请求仍为已批准、未消费、未过期，`recovery-device` 摘要相符。按请求形态分支（D7 只把临时 D2.7 领取纳入统一锁序）：
+
+- **临时请求**：在考试行 → 档案 → 会话的锁序下重判，考试不是 `canceled`/`archived`、未开启 `requireRosterAdmission`，且该考生该场考试没有其它未吊销会话（自然结束但未撤销的会话也算）；事务以 READ COMMITTED 运行，使锁后重判看到并发领取已提交的新会话。持有考试行锁时插入 `bound_attempt_id` 非空的会话，会与引擎的“attempt 行 → 考试行”反向边成环；PostgreSQL 以 `40P01` 中止其中一侧，领取事务由 `executeInTransaction` 幂等重试。
+- **名册请求**：保持 ADR-030 D3 的 as-built 形状（不在 D7 表内），不显式取考试行/档案/会话锁，也不做上述临时的考试状态/flag/其它会话判断；请求的一次性消费仍由请求行 CAS 仲裁。
+
+两种形态都复制原凭据的 `createdByCredentialId`，并绑定该考生在该场考试处于 `in_progress`/`disrupted` 的 attempt。
+
 同一单槽约束：请求已呈现有效 `admission-session` 时返回 `409 ADMISSION_SESSION_ACTIVE`，不覆盖旧会话。
+
+**响应** (200): `{ "reissued": true, "examId": "<uuid>" }`；新会话令牌只经 HttpOnly `admission-session` Cookie 交付，`recovery-device` 被清除。
+
+**响应** (409): 未知、未审批、已消费、已过期、device Cookie 不符、请求行没有绑定 candidate/previous（无会话可交付），或临时请求的考试/标志/会话条件不满足；统一同形 `RESOURCE_CONFLICT`。
+
+**响应** (503): `AUTHZ_UNAVAILABLE`（账号或准入会话状态无法判定时 fail-closed）。
 
 ---
 

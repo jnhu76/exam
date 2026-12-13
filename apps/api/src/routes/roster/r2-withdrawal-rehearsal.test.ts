@@ -699,6 +699,7 @@ describe("W4-b R2 — withdraw the append list and restart", () => {
     const approve = await app.app.inject({
       method: "POST",
       url: `/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+      payload: { verificationBasis: "考务现场核验持票人" },
       ...adminCookies(app),
     });
     expect(approve.statusCode, approve.body).toBe(200);

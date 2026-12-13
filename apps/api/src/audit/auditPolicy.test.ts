@@ -525,20 +525,42 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
       recoveryRequestId: "00000000-0000-4000-8000-000000000002",
       candidateProfileId: "00000000-0000-4000-8000-000000000003",
       previousSessionId: "00000000-0000-4000-8000-000000000004",
+      credentialKind: "roster",
+      verificationBasis: "考务现场核验持票人与新设备",
     };
     expect(
       validateAuditPayload(AuditAction.AdmissionSessionReissue, approval),
     ).toMatchObject(approval);
-    // The claim adds the delivered session pointer.
+    // The claim adds the delivered session pointer and carries no basis.
     expect(
       validateAuditPayload(AuditAction.AdmissionSessionReissue, {
         ...approval,
+        verificationBasis: undefined,
         newSessionId: "00000000-0000-4000-8000-000000000005",
       }),
     ).toMatchObject({
       previousSessionId: approval.previousSessionId,
       newSessionId: "00000000-0000-4000-8000-000000000005",
     });
+    // D2.7: a provisional approval records its kind and basis too.
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, {
+        ...approval,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({
+      credentialKind: "provisional",
+      verificationBasis: approval.verificationBasis,
+    });
+    // The kind is mandatory on BOTH halves of the shared action.
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, {
+        examId: approval.examId,
+        recoveryRequestId: approval.recoveryRequestId,
+        candidateProfileId: approval.candidateProfileId,
+        previousSessionId: approval.previousSessionId,
+      }),
+    ).toThrow();
     // Strict payload: no token/digest field can be recorded.
     expect(() =>
       validateAuditPayload(AuditAction.AdmissionSessionReissue, {

@@ -5,6 +5,7 @@ import {
   AdmissionConsoleLeaseListSchema,
   AdmissionConsoleRosterListSchema,
   AdmissionConsoleSessionListSchema,
+  AdmissionRecoveryApproveRequestSchema,
   ErrorResponseSchema,
   IssueAdmissionCredentialRequestSchema,
   IssuedAdmissionCredentialSchema,
@@ -40,6 +41,7 @@ import {
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
 import { reconcileExamForMutation } from "./reconciliation.js";
 import { createExamRepoAdapter } from "../adapters/repoAdapters.js";
@@ -823,6 +825,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
       ],
       schema: {
         params: recoveryRequestParamsSchema,
+        body: AdmissionRecoveryApproveRequestSchema,
         security: cookieAuth,
         "x-role": ["Admin"],
         response: {
@@ -830,6 +833,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
             approved: z.literal(true),
             requestId: z.string().uuid(),
           }),
+          400: ErrorResponseSchema,
           404: ErrorResponseSchema,
           409: ErrorResponseSchema,
         },
@@ -849,70 +853,169 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         examId: string;
         requestId: string;
       };
+      const parsed = AdmissionRecoveryApproveRequestSchema.safeParse(
+        request.body,
+      );
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send(buildValidationErrorResponse(request.id, parsed.error));
+      }
+      const { verificationBasis } = parsed.data;
       const now = fastify.now();
 
       let result: "approved" | "missing" | "conflict";
       try {
-        result = await executeInTransaction(fastify.db, async (tx) => {
-          const recoveryRepo = createAdmissionRecoveryRepo(tx);
-          const pending = await recoveryRepo.findByIdForUpdate(
-            ctx,
-            examId,
-            requestId,
-          );
-          if (!pending) return "missing" as const;
-          if (
-            pending.approvedAt !== null ||
-            pending.consumedAt !== null ||
-            pending.expiresAt.getTime() <= now.getTime()
-          ) {
-            throw new ConflictError("recovery request is no longer approvable");
-          }
-          // A request row without a bound candidate/session has no session
-          // to revoke or audit; it is not approvable on this path — same-shape
-          // 409, never a 500.
-          if (
-            pending.candidateProfileId === null ||
-            pending.previousSessionId === null
-          ) {
-            throw new ConflictError(
-              "recovery request has no bound candidate/session",
-            );
-          }
-          const candidateProfileId = pending.candidateProfileId;
-          const previousSessionId = pending.previousSessionId;
-          // C2: revoke the old device's admission authorization(s) in the
-          // same transaction that approves the replacement delivery. The
-          // attempt (if any) is untouched — session revocation is not a
-          // submission.
-          await createAdmissionSessionRepo(tx).revokeActiveForCandidateExam(
-            ctx,
-            examId,
-            candidateProfileId,
-            now,
-          );
-          const approved = await recoveryRepo.approve(ctx, {
-            examId,
-            requestId,
-            approvedBy: ctx.actorId,
-            now,
-          });
-          if (!approved) {
-            throw new ConflictError("recovery request is no longer approvable");
-          }
-          await recordAtomicHttpAudit(tx, request, ctx, {
-            action: AuditAction.AdmissionSessionReissue,
-            targetType: "admission_session",
-            targetId: previousSessionId,
-            metadata: {
+        result = await executeInTransaction(
+          fastify.db,
+          async (tx) => {
+            const recoveryRepo = createAdmissionRecoveryRepo(tx);
+            // Unanchored preview to learn the binding; the resource locks and
+            // the request CAS below re-check every fact (D2.7 step 2).
+            const preview = await recoveryRepo.findByIdUnanchored(requestId);
+            if (
+              !preview ||
+              preview.organizationId !== ctx.organizationId ||
+              preview.examId !== examId
+            ) {
+              return "missing" as const;
+            }
+            // A request row without a bound candidate/session has no session
+            // to revoke or audit, so it is rejected in the SAME conflict
+            // condition (same-shape 409, never a 500) and the nullable
+            // columns narrow to strings below.
+            if (
+              preview.approvedAt !== null ||
+              preview.consumedAt !== null ||
+              preview.expiresAt.getTime() <= now.getTime() ||
+              preview.candidateProfileId === null ||
+              preview.previousSessionId === null
+            ) {
+              throw new ConflictError(
+                "recovery request is no longer approvable",
+              );
+            }
+            const candidateProfileId = preview.candidateProfileId;
+            const previousSessionId = preview.previousSessionId;
+            const isProvisional = preview.rosterEntryId === null;
+
+            const sessionRepo = createAdmissionSessionRepo(tx);
+            if (isProvisional) {
+              // ADR-031 D7 unified order (D2.7 provisional approval):
+              //   exam row -> candidate profile -> session -> request CAS.
+              // The roster reissue is NOT in this table and keeps its as-built
+              // shape (no exam-row lock), avoiding the roster-row reverse edge.
+              const examRow = await createExamRepo(tx).findByIdForUpdate(
+                ctx,
+                examId,
+              );
+              if (!examRow) {
+                throw new ConflictError("exam is no longer available");
+              }
+              const exam = examRow as unknown as Exam;
+              if (exam.status === "canceled" || exam.status === "archived") {
+                throw new ConflictError(
+                  "exam no longer admits provisional entry",
+                );
+              }
+              const profile = await createCandidateRepo(tx).findByIdForUpdate(
+                ctx,
+                candidateProfileId,
+              );
+              if (!profile) {
+                throw new ConflictError(
+                  "candidate profile is no longer available",
+                );
+              }
+              const previous = await sessionRepo.findByIdForUpdate(
+                ctx,
+                previousSessionId,
+              );
+              if (!previous || previous.examId !== examId) {
+                throw new ConflictError(
+                  "previous session does not belong to exam",
+                );
+              }
+              const credential = await createAdmissionCredentialRepo(
+                tx,
+              ).findById(ctx, previous.createdByCredentialId);
+              if (!credential) {
+                throw new ConflictError("granting credential is unavailable");
+              }
+              // D2.7: the request's session must have been granted by a
+              // PROVISIONAL ticket, and enabling roster admission after the
+              // request is a lock-under refusal (never a stale approval).
+              if (credential.rosterEntryId !== null) {
+                throw new ConflictError(
+                  "previous session was not granted by a provisional ticket",
+                );
+              }
+              if (exam.controlFlags.requireRosterAdmission) {
+                throw new ConflictError(
+                  "exam no longer admits provisional reissue",
+                );
+              }
+            }
+
+            // Re-lock the request after the resource locks and re-check it: the
+            // row is the authority for what is being approved.
+            const pending = await recoveryRepo.findByIdForUpdate(
+              ctx,
               examId,
-              recoveryRequestId: requestId,
+              requestId,
+            );
+            if (!pending) return "missing" as const;
+            if (
+              pending.approvedAt !== null ||
+              pending.consumedAt !== null ||
+              pending.expiresAt.getTime() <= now.getTime() ||
+              pending.candidateProfileId !== candidateProfileId ||
+              pending.previousSessionId !== previousSessionId
+            ) {
+              throw new ConflictError(
+                "recovery request is no longer approvable",
+              );
+            }
+
+            // C2: revoke the old device's admission authorization(s) in the
+            // same transaction that approves the replacement delivery. The
+            // attempt (if any) is untouched — session revocation is not a
+            // submission. "Revoke first, approve second" (D2.7).
+            await sessionRepo.revokeActiveForCandidateExam(
+              ctx,
+              examId,
               candidateProfileId,
-              previousSessionId,
-            },
-          });
-          return "approved" as const;
-        });
+              now,
+            );
+            const approved = await recoveryRepo.approve(ctx, {
+              examId,
+              requestId,
+              approvedBy: ctx.actorId,
+              now,
+              verificationBasis,
+            });
+            if (!approved) {
+              throw new ConflictError(
+                "recovery request is no longer approvable",
+              );
+            }
+            await recordAtomicHttpAudit(tx, request, ctx, {
+              action: AuditAction.AdmissionSessionReissue,
+              targetType: "admission_session",
+              targetId: previousSessionId,
+              metadata: {
+                examId,
+                recoveryRequestId: requestId,
+                candidateProfileId,
+                previousSessionId,
+                credentialKind: isProvisional ? "provisional" : "roster",
+                verificationBasis,
+              },
+            });
+            return "approved" as const;
+          },
+          { isolationLevel: "read committed" },
+        );
       } catch (err) {
         if (err instanceof ConflictError) {
           result = "conflict";

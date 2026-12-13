@@ -130,6 +130,7 @@ export function AdmissionConsolePage() {
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const [recoveryRequestId, setRecoveryRequestId] = useState("");
+  const [recoveryBasis, setRecoveryBasis] = useState("");
   const [approvingRecovery, setApprovingRecovery] = useState(false);
 
   const [takeoverTarget, setTakeoverTarget] =
@@ -290,15 +291,24 @@ export function AdmissionConsolePage() {
   }
 
   async function approveRecovery() {
-    if (!examId || recoveryRequestId.trim().length === 0) return;
+    if (
+      !examId ||
+      recoveryRequestId.trim().length === 0 ||
+      recoveryBasis.trim().length === 0
+    ) {
+      return;
+    }
     setApprovingRecovery(true);
     try {
+      // ADR-031 D2.7: the operator states the verification basis; the
+      // session comes from the request row and is never chosen here.
       await api.post(
         `/api/exams/${examId}/admission-sessions/recovery-requests/${recoveryRequestId.trim()}/approve`,
-        {},
+        { verificationBasis: recoveryBasis.trim() },
       );
       toast.success(t("admin.admissionConsole.recovery.approved"));
       setRecoveryRequestId("");
+      setRecoveryBasis("");
       reload();
     } catch (error) {
       toast.error(
@@ -646,10 +656,25 @@ export function AdmissionConsolePage() {
                     }
                   />
                 </Field>
+                <Field>
+                  <Label htmlFor="admission-recovery-basis">
+                    {t("admin.admissionConsole.recovery.basisLabel")}
+                  </Label>
+                  <Input
+                    id="admission-recovery-basis"
+                    value={recoveryBasis}
+                    onChange={(event) => setRecoveryBasis(event.target.value)}
+                    placeholder={t(
+                      "admin.admissionConsole.recovery.basisPlaceholder",
+                    )}
+                  />
+                </Field>
                 <Button
                   type="button"
                   disabled={
-                    approvingRecovery || recoveryRequestId.trim().length === 0
+                    approvingRecovery ||
+                    recoveryRequestId.trim().length === 0 ||
+                    recoveryBasis.trim().length === 0
                   }
                   onClick={() => void approveRecovery()}
                 >

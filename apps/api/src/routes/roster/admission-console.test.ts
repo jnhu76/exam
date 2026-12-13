@@ -457,6 +457,7 @@ describe("No-memory-ID console loop (Acceptance 17)", () => {
     const approved = await ctx.app.inject({
       method: "POST",
       url: `/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+      payload: { verificationBasis: "考务现场核验持票人" },
       ...adminCookies(),
     });
     expect(approved.statusCode, approved.body).toBe(200);

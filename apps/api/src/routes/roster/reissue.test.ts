@@ -243,10 +243,17 @@ async function recoveryRequest(
   });
 }
 
-async function approve(requestId: string, examId: string) {
+const APPROVAL_BASIS = "考务当面核验持票人与新设备";
+
+async function approve(
+  requestId: string,
+  examId: string,
+  basis = APPROVAL_BASIS,
+) {
   return ctx.app.inject({
     method: "POST",
     url: `/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+    payload: { verificationBasis: basis },
     ...adminCookies(),
   });
 }
@@ -387,6 +394,8 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     expect(reissueAudits[0]!.metadata).toMatchObject({
       examId: fixture.examId,
       recoveryRequestId: requestId,
+      credentialKind: "roster",
+      verificationBasis: APPROVAL_BASIS,
     });
     expect(JSON.stringify(reissueAudits[0]!.metadata)).not.toMatch(
       /token|digest/i,
@@ -655,6 +664,63 @@ describe("N-04 / W-04 S3 — recovery-request / approve / claim", () => {
     const terminal = await attemptRow(fixture.attemptId);
     expect(["submitted", "graded"]).toContain(terminal.status);
     expect(terminal.submissionReason).not.toBeNull();
+  });
+});
+
+/**
+ * ADR-031 D2.7 (#645) — approval evidence is mandatory and the operator can
+ * never choose the session: the command accepts exactly `verificationBasis`.
+ */
+describe("approval evidence (ADR-031 D2.7 step 2)", () => {
+  it("rejects a missing basis or a sessionId body with 400", async () => {
+    const fixture = await setupRosterCandidate();
+    const request = await recoveryRequest(fixture);
+    expect(request.statusCode, request.body).toBe(200);
+    const requestId = request.json().requestId as string;
+
+    const missing = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${fixture.examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+      ...adminCookies(),
+    });
+    expect(missing.statusCode, missing.body).toBe(400);
+    expect(missing.json().error.code).toBe("VALIDATION_ERROR");
+
+    const sessionId = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${fixture.examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+      payload: {
+        verificationBasis: "考务现场核验",
+        sessionId: fixture.sessionId,
+      },
+      ...adminCookies(),
+    });
+    expect(sessionId.statusCode, sessionId.body).toBe(400);
+    expect(sessionId.json().error.code).toBe("VALIDATION_ERROR");
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.admissionSessionRecoveryRequests)
+      .where(eq(schema.admissionSessionRecoveryRequests.id, requestId));
+    expect(rows[0]?.approvedAt).toBeNull();
+  });
+
+  it("persists the basis on a roster approval", async () => {
+    const fixture = await setupRosterCandidate();
+    const request = await recoveryRequest(fixture);
+    expect(request.statusCode, request.body).toBe(200);
+    const requestId = request.json().requestId as string;
+
+    const approved = await approve(requestId, fixture.examId, "名册审批依据");
+    expect(approved.statusCode, approved.body).toBe(200);
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.admissionSessionRecoveryRequests)
+      .where(eq(schema.admissionSessionRecoveryRequests.id, requestId));
+    expect(rows[0]!.approvedAt).not.toBeNull();
+    expect(rows[0]!.approvedBy).toBe(ctx.admin.id);
+    expect(rows[0]!.verificationBasis).toBe("名册审批依据");
   });
 });
 

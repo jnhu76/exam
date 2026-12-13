@@ -1263,6 +1263,10 @@ export const AUDIT_ACTION_DEFINITIONS = {
         recoveryRequestId: identifier,
         candidateProfileId: identifier,
         previousSessionId: identifier,
+        // The shared approval/claim action always names the row kind; the
+        // approval half additionally records the operator's stated basis.
+        credentialKind: admissionCredentialKindSchema,
+        verificationBasis: z.string().min(1).optional(),
         newSessionId: identifier.optional(),
       })
       .strict(),

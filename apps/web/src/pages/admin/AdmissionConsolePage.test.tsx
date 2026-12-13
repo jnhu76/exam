@@ -390,7 +390,7 @@ describe("AdmissionConsolePage (#645 C1.3)", () => {
     );
   });
 
-  it("approves a recovery request only with exam.admission.session.reissue", async () => {
+  it("approves a recovery request only with exam.admission.session.reissue and sends the verification basis", async () => {
     apiPost.mockResolvedValueOnce({ approved: true, requestId: REQUEST_ID });
     renderPage([
       Permission.ExamRosterManage,
@@ -399,9 +399,17 @@ describe("AdmissionConsolePage (#645 C1.3)", () => {
     const user = userEvent.setup();
 
     await user.type(await screen.findByLabelText("恢复请求 ID"), REQUEST_ID);
+    await user.type(
+      await screen.findByLabelText("审批依据"),
+      "考务现场核验持票人与新设备",
+    );
     await user.click(screen.getByRole("button", { name: "批准恢复请求" }));
 
-    await waitFor(() => expect(apiPost.mock.calls[0]?.[0]).toBe(APPROVE_URL));
+    await waitFor(() =>
+      expect(apiPost).toHaveBeenCalledWith(APPROVE_URL, {
+        verificationBasis: "考务现场核验持票人与新设备",
+      }),
+    );
   });
 
   it("authorizes a device switch on a plain-HTTP origin (no crypto.randomUUID) only with attempt.device.takeover and pins the lease generation", async () => {

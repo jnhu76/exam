@@ -16,6 +16,8 @@ import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createAdmissionRecoveryRepo } from "@exam/db/repository/admissionRecoveryRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
+import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 import {
@@ -113,64 +115,159 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
         auditActorId: "anonymous:admission-recovery-request",
       } as const;
       const exam = examRow as unknown as Exam;
-      if (!exam.controlFlags.requireRosterAdmission) return freshDeviceShape();
 
-      let registrationKey: string;
-      try {
-        registrationKey = normalizeRosterRegistrationKey(
-          parsed.data.registrationKey,
+      /**
+       * Resolve the selector into the identity/session binding the request
+       * row will carry. The pre-transaction read is only a fast refusal; the
+       * binding and its lifecycle facts are re-checked under the transaction
+       * below (D2.7 step 1).
+       */
+      let selector:
+        | {
+            kind: "roster";
+            rosterEntryId: string;
+            candidateProfileId: string;
+            previousSessionId: string;
+          }
+        | {
+            kind: "provisional";
+            rosterEntryId: null;
+            credentialId: string;
+            candidateProfileId: string;
+            previousSessionId: string;
+          };
+
+      if ("token" in parsed.data) {
+        // ADR-031 D2.7: a CONSUMED provisional ticket is the recovery
+        // selector. Its own expires_at only gates redemption (SI3), so it is
+        // deliberately ignored here; a revoked-but-unconsumed or roster ticket
+        // stays in the same-shape no-row failure set.
+        const credential = await createAdmissionCredentialRepo(
+          fastify.db,
+        ).findByTokenDigest(hashToken(parsed.data.token));
+        if (
+          !credential ||
+          credential.consumedAt === null ||
+          credential.revokedAt !== null ||
+          credential.examId !== examId ||
+          credential.organizationId !== exam.organizationId ||
+          credential.rosterEntryId !== null
+        ) {
+          return freshDeviceShape();
+        }
+        const session = await createAdmissionSessionRepo(
+          fastify.db,
+        ).findLatestByCredentialId(anchorCtx, credential.id);
+        if (!session) return freshDeviceShape();
+        selector = {
+          kind: "provisional",
+          rosterEntryId: null,
+          credentialId: credential.id,
+          candidateProfileId: session.candidateProfileId,
+          previousSessionId: session.id,
+        };
+      } else {
+        // Roster branch (ADR-030 D3): unchanged, including the
+        // requireRosterAdmission gate. The provisional branch above
+        // deliberately does not use that flag (ADR-031 D2.7).
+        if (!exam.controlFlags.requireRosterAdmission)
+          return freshDeviceShape();
+        let registrationKey: string;
+        try {
+          registrationKey = normalizeRosterRegistrationKey(
+            parsed.data.registrationKey,
+          );
+        } catch {
+          // Structurally unusable selector: same shape, no row.
+          return freshDeviceShape();
+        }
+        const rosterEntry = await createExamRosterRepo(
+          fastify.db,
+        ).findByRegistrationKey(anchorCtx, examId, registrationKey);
+        if (
+          !rosterEntry ||
+          rosterEntry.status !== "claimed" ||
+          rosterEntry.candidateProfileId === null
+        ) {
+          return freshDeviceShape();
+        }
+        const previous = await createAdmissionSessionRepo(
+          fastify.db,
+        ).findLatestByCandidateExam(
+          anchorCtx,
+          examId,
+          rosterEntry.candidateProfileId,
         );
-      } catch {
-        // Structurally unusable selector: same shape, no row.
-        return freshDeviceShape();
-      }
-      const rosterEntry = await createExamRosterRepo(
-        fastify.db,
-      ).findByRegistrationKey(anchorCtx, examId, registrationKey);
-      if (
-        !rosterEntry ||
-        rosterEntry.status !== "claimed" ||
-        rosterEntry.candidateProfileId === null
-      ) {
-        return freshDeviceShape();
-      }
-      const sessionRepo = createAdmissionSessionRepo(fastify.db);
-      const previous = await sessionRepo.findLatestByCandidateExam(
-        anchorCtx,
-        examId,
-        rosterEntry.candidateProfileId,
-      );
-      if (!previous) {
-        // Never redeemed: the correct action is credential redemption, not a
-        // session reissue. Same shape, no row.
-        return freshDeviceShape();
+        if (!previous) {
+          // Never redeemed: the correct action is credential redemption, not a
+          // session reissue. Same shape, no row.
+          return freshDeviceShape();
+        }
+        selector = {
+          kind: "roster",
+          rosterEntryId: rosterEntry.id,
+          candidateProfileId: rosterEntry.candidateProfileId,
+          previousSessionId: previous.id,
+        };
       }
 
-      // Serialize duplicate requests for the same roster entry so a concurrent
+      // Serialize duplicate requests for the same binding so a concurrent
       // retry observes the winner's committed row (READ COMMITTED; the lock
       // alone under REPEATABLE READ would keep the pre-insert snapshot).
       const created = await executeInTransaction(
         fastify.db,
         async (tx) => {
-          const lockedEntry = await createExamRosterRepo(tx).findByIdForUpdate(
-            anchorCtx,
-            rosterEntry.id,
-          );
-          if (
-            !lockedEntry ||
-            lockedEntry.status !== "claimed" ||
-            lockedEntry.candidateProfileId === null
-          ) {
-            return { kind: "unavailable" as const };
-          }
           const recoveryRepo = createAdmissionRecoveryRepo(tx);
+          let rosterEntryId: string | null;
+          let candidateProfileId: string;
+          let previousSessionId: string;
+          if (selector.kind === "roster") {
+            const lockedEntry = await createExamRosterRepo(
+              tx,
+            ).findByIdForUpdate(anchorCtx, selector.rosterEntryId);
+            if (
+              !lockedEntry ||
+              lockedEntry.status !== "claimed" ||
+              lockedEntry.candidateProfileId === null
+            ) {
+              return { kind: "unavailable" as const };
+            }
+            rosterEntryId = lockedEntry.id;
+            candidateProfileId = lockedEntry.candidateProfileId;
+            previousSessionId = selector.previousSessionId;
+          } else {
+            // D7: lock the EXAM row FIRST. The request insert takes an exam
+            // FK KEY SHARE, while approval/claim take exam -> profile;
+            // profile-first would create the forbidden profile -> exam edge
+            // under concurrency.
+            const examLocked = await createExamRepo(tx).findByIdForUpdate(
+              anchorCtx,
+              examId,
+            );
+            if (!examLocked) return { kind: "unavailable" as const };
+            // The candidate profile is the provisional request's identity
+            // anchor; its row lock also serializes duplicate requests for the
+            // same candidate.
+            const profile = await createCandidateRepo(tx).findByIdForUpdate(
+              anchorCtx,
+              selector.candidateProfileId,
+            );
+            if (!profile) return { kind: "unavailable" as const };
+            const latest = await createAdmissionSessionRepo(
+              tx,
+            ).findLatestByCredentialId(anchorCtx, selector.credentialId);
+            if (!latest) return { kind: "unavailable" as const };
+            rosterEntryId = null;
+            candidateProfileId = profile.id;
+            previousSessionId = latest.id;
+          }
           if (presentation) {
             const pending = await recoveryRepo.findPendingByDeviceDigest(
               anchorCtx,
               {
                 examId,
-                candidateProfileId: lockedEntry.candidateProfileId,
-                previousSessionId: previous.id,
+                candidateProfileId,
+                previousSessionId,
                 deviceTokenDigest: presentation.digest,
                 now,
               },
@@ -187,9 +284,9 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
           const row = await recoveryRepo.create(anchorCtx, {
             id: requestId,
             examId,
-            rosterEntryId: lockedEntry.id,
-            candidateProfileId: lockedEntry.candidateProfileId,
-            previousSessionId: previous.id,
+            rosterEntryId,
+            candidateProfileId,
+            previousSessionId,
             deviceTokenDigest: hashToken(token),
             now,
             expiresAt,
@@ -282,114 +379,165 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
 
       let claimed: { examId: string } | null;
       try {
-        claimed = await executeInTransaction(fastify.db, async (tx) => {
-          const recoveryRepo = createAdmissionRecoveryRepo(tx);
-          // Preview (unanchored) to obtain the org/exam/candidate anchors.
-          // The CAS below remains the one-time arbiter; two concurrent claims
-          // may both insert a session, but only one CAS wins and the loser's
-          // transaction rolls back.
-          const preview = await recoveryRepo.findByIdUnanchored(
-            parsed.data.requestId,
-          );
-          if (!preview) return null;
-          if (
-            preview.approvedAt === null ||
-            preview.consumedAt !== null ||
-            preview.expiresAt.getTime() <= now.getTime() ||
-            preview.deviceTokenDigest !== deviceDigest
-          ) {
-            return null;
-          }
-          // A request without a bound candidate/session has no previous
-          // session to replace; it receives the SAME-shape rejection, never a
-          // 500.
-          if (
-            preview.candidateProfileId === null ||
-            preview.previousSessionId === null
-          ) {
-            return null;
-          }
-          const candidateProfileId = preview.candidateProfileId;
-          const previousSessionId = preview.previousSessionId;
-          const anchorCtx = {
-            organizationId: preview.organizationId,
-            auditActorId: "anonymous:admission-recovery-claim",
-          } as const;
-          const examRow = await createExamRepo(tx).findById(
-            anchorCtx,
-            preview.examId,
-          );
-          if (!examRow) return null;
-          const exam = examRow as unknown as Exam;
-          const sessionRepo = createAdmissionSessionRepo(tx);
-          const previous = await sessionRepo.findById(
-            anchorCtx,
-            previousSessionId,
-          );
-          if (!previous) return null;
+        claimed = await executeInTransaction(
+          fastify.db,
+          async (tx) => {
+            const recoveryRepo = createAdmissionRecoveryRepo(tx);
+            // Preview (unanchored) to obtain the org/exam/candidate anchors.
+            // The CAS below remains the one-time arbiter; two concurrent claims
+            // may both insert a session, but only one CAS wins and the loser's
+            // transaction rolls back.
+            const preview = await recoveryRepo.findByIdUnanchored(
+              parsed.data.requestId,
+            );
+            if (!preview) return null;
+            // A request without a bound candidate/session has no previous
+            // session to replace; it receives the SAME-shape rejection in the
+            // same condition (never a 500), and the nullable columns narrow.
+            if (
+              preview.approvedAt === null ||
+              preview.consumedAt !== null ||
+              preview.expiresAt.getTime() <= now.getTime() ||
+              preview.deviceTokenDigest !== deviceDigest ||
+              preview.candidateProfileId === null ||
+              preview.previousSessionId === null
+            ) {
+              return null;
+            }
+            const candidateProfileId = preview.candidateProfileId;
+            const previousSessionId = preview.previousSessionId;
+            const isProvisional = preview.rosterEntryId === null;
+            const anchorCtx = {
+              organizationId: preview.organizationId,
+              auditActorId: "anonymous:admission-recovery-claim",
+            } as const;
 
-          const activeAttempt = (
-            await createAttemptRepo(tx).findByExamAndCandidate(
-              anchorCtx,
-              preview.examId,
-              candidateProfileId,
-            )
-          ).find(
-            (attempt) =>
-              attempt.status === "in_progress" ||
-              attempt.status === "disrupted",
-          );
-          // Insert the replacement session FIRST so the request's
-          // new_session_id composite FK is satisfied by the CAS statement.
-          const newSession = await sessionRepo.create(anchorCtx, {
-            examId: preview.examId,
-            rosterEntryId: preview.rosterEntryId,
-            candidateProfileId,
-            tokenDigest: hashToken(newSessionToken),
-            issuedAt: now,
-            expiresAt: admissionSessionExpiry(exam, now),
-            // The original credential remains the admission fact this session
-            // derives from (the credential row stays consumed; no new token).
-            createdByCredentialId: previous.createdByCredentialId,
-            boundAttemptId: activeAttempt?.id ?? null,
-          });
-
-          const consumed = await recoveryRepo.consumeByRequestId({
-            requestId: parsed.data.requestId,
-            deviceTokenDigest: deviceDigest,
-            newSessionId: newSession.id,
-            now,
-          });
-          if (!consumed) {
-            // A concurrent claim won, or the request became unusable after the
-            // preview. Roll the pre-inserted session back with the transaction.
-            throw new RecoveryClaimConflictError();
-          }
-
-          // The claim is a candidate-side delivery fact; the audit actor is
-          // the candidate namespace, never the (unauthenticated) request.
-          await recordAtomicHttpAudit(
-            tx,
-            request,
-            {
-              organizationId: consumed.organizationId,
-              auditActorId: createCandidateActorId(candidateProfileId),
-            },
-            {
-              action: "admission.session.reissue",
-              targetType: "admission_session",
-              targetId: newSession.id,
-              metadata: {
-                examId: consumed.examId,
-                recoveryRequestId: consumed.id,
+            // D7 places ONLY the provisional D2.7 approval/claim in the
+            // unified order (exam row -> candidate profile -> session ->
+            // request CAS); the roster reissue keeps its as-built shape and
+            // must NOT take the exam row (roster redemption holds the roster
+            // row, and the reverse edge would cycle).
+            const sessionRepo = createAdmissionSessionRepo(tx);
+            let exam: Exam;
+            let previous: Awaited<ReturnType<typeof sessionRepo.findById>>;
+            if (isProvisional) {
+              const examRow = await createExamRepo(tx).findByIdForUpdate(
+                anchorCtx,
+                preview.examId,
+              );
+              if (!examRow) return null;
+              exam = examRow as unknown as Exam;
+              if (exam.status === "canceled" || exam.status === "archived") {
+                return null;
+              }
+              if (exam.controlFlags.requireRosterAdmission) {
+                // D2.5 clearance guarantees no provisional continuation after
+                // roster admission is enabled on the paper.
+                return null;
+              }
+              const profile = await createCandidateRepo(tx).findByIdForUpdate(
+                anchorCtx,
                 candidateProfileId,
+              );
+              if (!profile) return null;
+              previous = await sessionRepo.findByIdForUpdate(
+                anchorCtx,
                 previousSessionId,
-                newSessionId: newSession.id,
+              );
+              if (!previous || previous.examId !== preview.examId) return null;
+              if (
+                await sessionRepo.hasOtherNonRevokedByCandidateExam(
+                  anchorCtx,
+                  preview.examId,
+                  candidateProfileId,
+                  previousSessionId,
+                )
+              ) {
+                // D2.7 step 3: `revoked_at IS NULL` only — a naturally ended but
+                // unrevoked session still holds the slot.
+                return null;
+              }
+            } else {
+              const examRow = await createExamRepo(tx).findById(
+                anchorCtx,
+                preview.examId,
+              );
+              if (!examRow) return null;
+              exam = examRow as unknown as Exam;
+              previous = await sessionRepo.findById(
+                anchorCtx,
+                previousSessionId,
+              );
+              if (!previous) return null;
+            }
+
+            const activeAttempt = (
+              await createAttemptRepo(tx).findByExamAndCandidate(
+                anchorCtx,
+                preview.examId,
+                candidateProfileId,
+              )
+            ).find(
+              (attempt) =>
+                attempt.status === "in_progress" ||
+                attempt.status === "disrupted",
+            );
+            // Insert the replacement session FIRST so the request's
+            // new_session_id composite FK is satisfied by the CAS statement.
+            const newSession = await sessionRepo.create(anchorCtx, {
+              examId: preview.examId,
+              rosterEntryId: preview.rosterEntryId,
+              candidateProfileId,
+              tokenDigest: hashToken(newSessionToken),
+              issuedAt: now,
+              expiresAt: admissionSessionExpiry(exam, now),
+              // The original credential remains the admission fact this session
+              // derives from (the credential row stays consumed; no new token).
+              createdByCredentialId: previous.createdByCredentialId,
+              boundAttemptId: activeAttempt?.id ?? null,
+            });
+
+            const consumed = await recoveryRepo.consumeByRequestId({
+              requestId: parsed.data.requestId,
+              deviceTokenDigest: deviceDigest,
+              newSessionId: newSession.id,
+              now,
+            });
+            if (!consumed) {
+              // A concurrent claim won, or the request became unusable after the
+              // preview. Roll the pre-inserted session back with the transaction.
+              throw new RecoveryClaimConflictError();
+            }
+
+            // The claim is a candidate-side delivery fact; the audit actor is
+            // the candidate namespace, never the (unauthenticated) request.
+            await recordAtomicHttpAudit(
+              tx,
+              request,
+              {
+                organizationId: consumed.organizationId,
+                auditActorId: createCandidateActorId(candidateProfileId),
               },
-            },
-          );
-          return { examId: consumed.examId };
-        });
+              {
+                action: "admission.session.reissue",
+                targetType: "admission_session",
+                targetId: newSession.id,
+                metadata: {
+                  examId: consumed.examId,
+                  recoveryRequestId: consumed.id,
+                  candidateProfileId,
+                  previousSessionId,
+                  newSessionId: newSession.id,
+                  // The claim knows the kind from the request binding; it never
+                  // carries the approval basis (D2.7 D12).
+                  credentialKind: isProvisional ? "provisional" : "roster",
+                },
+              },
+            );
+            return { examId: consumed.examId };
+          },
+          { isolationLevel: "read committed" },
+        );
       } catch (err) {
         if (err instanceof RecoveryClaimConflictError) {
           return reject();

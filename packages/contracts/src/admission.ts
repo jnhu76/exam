@@ -184,18 +184,56 @@ export const CandidateBindingResponseSchema = z.object({
 // ── Admission session recovery (request / approve / claim, ADR-030 D3) ──
 
 /**
- * Unauthenticated recovery selector: the candidate knows the exam and the
- * roster registration key (a LOCATOR, never a secret). The response shape is
- * IDENTICAL for known, unknown, and already-consumed selectors — no existence
- * oracle. The request id is a non-bearer locator for the operator; the proof
- * of delivery is the HttpOnly `recovery-device` cookie set on this browser.
+ * Unauthenticated recovery selector (ADR-031 D2.7): the roster branch keeps
+ * the registration key (a LOCATOR, never a secret); the provisional branch
+ * uses the ticket that created the session (`{ examId, token }`, body only).
+ * The response shape is IDENTICAL for known, unknown, and already-consumed
+ * selectors — no existence oracle. The request id is a non-bearer locator for
+ * the operator; the proof of delivery is the HttpOnly `recovery-device`
+ * cookie set on this browser.
  */
-export const AdmissionRecoveryRequestSchema = z
+export const AdmissionRosterRecoveryRequestSchema = z
   .object({
     examId: z.string().uuid(),
     registrationKey: RosterRegistrationKeySchema,
   })
   .strict();
+
+export const ProvisionalRecoveryRequestSchema = z
+  .object({
+    examId: z.string().uuid(),
+    token: z.string().min(16).max(512),
+  })
+  .strict();
+
+export const AdmissionRecoveryRequestSchema = z.union([
+  AdmissionRosterRecoveryRequestSchema,
+  ProvisionalRecoveryRequestSchema,
+]);
+
+export type AdmissionRecoveryRequest = z.infer<
+  typeof AdmissionRecoveryRequestSchema
+>;
+
+/**
+ * Staff approval body (ADR-031 D2.7 step 2): the operator states the
+ * verification basis and nothing else. The session is taken from the request
+ * row, so `sessionId` is deliberately unrepresentable (a strict-object 400).
+ *
+ * `.max(1_000)` counts UTF-16 code units, which bounds a passing value at
+ * 3_000 UTF-8 bytes (three bytes per BMP unit) — inside the audit writer's
+ * 4_096-byte metadata envelope even with the opaque ids, so no extra byte
+ * check is needed.
+ */
+export const AdmissionRecoveryApproveRequestSchema = z
+  .object({
+    verificationBasis: z.string().trim().min(1).max(1_000),
+  })
+  .strict();
+
+export type AdmissionRecoveryApproveRequest = z.infer<
+  typeof AdmissionRecoveryApproveRequestSchema
+>;
 
 export const AdmissionRecoveryRequestResponseSchema = z
   .object({

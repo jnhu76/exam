@@ -2330,8 +2330,11 @@ const zhCN = {
       },
       recovery: {
         title: "恢复请求审批",
-        description: "输入考生新设备上的恢复请求 ID，批准后旧会话将被撤销。",
+        description:
+          "输入考生新设备上的恢复请求 ID 与核验依据，批准后旧会话将被撤销。",
         requestIdLabel: "恢复请求 ID",
+        basisLabel: "审批依据",
+        basisPlaceholder: "例如：考生持原票据与新设备到场，考务现场核验",
         approve: "批准恢复请求",
         approving: "批准中...",
         approved: "已批准恢复请求，请让考生在新设备上继续。",

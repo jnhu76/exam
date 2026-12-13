@@ -129,7 +129,12 @@ export async function endRosterSessionViaRecovery(
   const { requestId } = (await recovery.json()) as { requestId: string };
   const approval = await request.post(
     `${BASE_URL}/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/approve`,
-    { headers: { Cookie: `auth-token=${adminToken}` }, data: {} },
+    {
+      headers: { Cookie: `auth-token=${adminToken}` },
+      data: {
+        verificationBasis: "E2E: operator verified the replacement device",
+      },
+    },
   );
   await assertStatus(approval, 200, "recovery approval");
 }
