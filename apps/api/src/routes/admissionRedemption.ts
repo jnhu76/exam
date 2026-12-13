@@ -10,6 +10,7 @@ import { executeInTransaction } from "@exam/db/types";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import type { Exam } from "@exam/domain";
@@ -38,16 +39,23 @@ import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
  *   1. CAS-consume the credential by SHA-256 digest (single-statement
  *      arbiter: two devices redeeming the same credential yield exactly one
  *      winner; the loser gets the same-shape rejection);
- *   2. re-verify the roster entry under a row lock (a revocation that
- *      committed while this redemption was in flight loses here);
- *   3. materialize the roster profile if the entry was registered-but-not-
- *      materialized (the single roster-profile write path, source='roster');
- *   4. create the pre-attempt admission session row.
+ *   2. perform the arm's materialization under a lock: the ROSTER arm
+ *      re-verifies the roster entry under a row lock (a revocation that
+ *      committed while this redemption was in flight loses here) and
+ *      materializes the profile via the single roster write path
+ *      (source='roster'); the PROVISIONAL arm (ADR-031 D2.4) re-verifies the
+ *      EXAM row under a lock (status/roster-flag changes committed after the
+ *      pre-read lose here) and inserts the positive unbound identity
+ *      (source='provisional', userId NULL);
+ *   3. converge enrollment and create the pre-attempt admission session row
+ *      (rosterEntryId empty for the provisional arm);
+ *   4. write the atomic redemption audit naming the credential kind.
  *
  * EXISTENCE NON-DISCLOSURE: every failure (unknown token, already consumed,
- * revoked credential, revoked roster entry, expired credential, roster not
- * enabled) returns the SAME 409 shape with the SAME body — no oracle
- * distinguishes them (D3 anti-enumeration).
+ * revoked credential, revoked roster entry, canceled/archived or
+ * roster-declared exam, expired credential, roster/provisional not enabled)
+ * returns the SAME 409 shape with the SAME body — no oracle distinguishes
+ * them (D3/D2.4 anti-enumeration).
  *
  * COOKIE DELIVERY: the session token is delivered ONLY as an HttpOnly +
  * SameSite=Strict cookie on the redemption response — never in the response
@@ -173,17 +181,18 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
         organizationId: preview.organizationId,
         auditActorId: "anonymous:admission-redemption",
       } as const;
-      // This roster path needs a roster locator: a credential without one
-      // has no entry to lock or materialize, so it receives the SAME-shape
-      // rejection. The provisional branch is a separate command path.
-      if (preview.rosterEntryId === null) {
-        return reject();
-      }
+      // Provenance is DERIVED from the row (ADR-031 SI6): an empty roster
+      // locator is a PROVISIONAL ticket; a non-empty one is the roster path.
+      // The two branches share the CAS, session minting, cookie delivery and
+      // the ONE CandidateActor, and differ only in materialization and the
+      // exam/flag/ceiling judgment.
       const rosterEntryId = preview.rosterEntryId;
-      const rosterRepo = createExamRosterRepo(fastify.db);
-      const entry = await rosterRepo.findById(anchorCtx, rosterEntryId);
-      if (!entry || entry.status === "revoked") {
-        return reject();
+      if (rosterEntryId !== null) {
+        const rosterRepo = createExamRosterRepo(fastify.db);
+        const entry = await rosterRepo.findById(anchorCtx, rosterEntryId);
+        if (!entry || entry.status === "revoked") {
+          return reject();
+        }
       }
 
       // Org anchor comes from the credential row — never client input.
@@ -194,23 +203,42 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
       if (!exam) {
         return reject();
       }
-      // The exam must have roster admission enabled (frozen flag on
-      // published papers; drafts cannot be redeemed against because
-      // credentials are issued for published exams in practice — but the
-      // flag check is authoritative regardless).
-      if (!exam.controlFlags.requireRosterAdmission) {
-        return reject();
-      }
-      // R2 (Q9 ruling): the DEPLOYMENT ceiling is the authoritative gate for
-      // NEW entry. When the bootstrap append configuration is withdrawn
-      // (admission.roster no longer admitted), a holder of a still-valid,
-      // un-redeemed credential must NOT be able to enter — the SAME-shape
-      // rejection keeps the withdrawal indistinguishable from an invalid
-      // credential (no existence or configuration oracle). Already-redeemed
-      // sessions are unaffected: the authenticate path never consults the
-      // ceiling, so admitted candidates keep queueing/answering/submitting.
-      if (!getResolvedProductConfiguration().allows("admission.roster")) {
-        return reject();
+      if (rosterEntryId === null) {
+        // ADR-031 D2.4: a provisional ticket is admitted only onto a live,
+        // non-roster exam. A canceled/archived paper, a roster-declared exam
+        // and a deployment that does not admit the capability all reject
+        // with the SAME shape as an invalid credential (no oracle).
+        if (exam.status === "canceled" || exam.status === "archived") {
+          return reject();
+        }
+        if (exam.controlFlags.requireRosterAdmission) {
+          return reject();
+        }
+        if (
+          !getResolvedProductConfiguration().allows("admission.provisional")
+        ) {
+          return reject();
+        }
+      } else {
+        // The exam must have roster admission enabled (frozen flag on
+        // published papers; drafts cannot be redeemed against because
+        // credentials are issued for published exams in practice — but the
+        // flag check is authoritative regardless).
+        if (!exam.controlFlags.requireRosterAdmission) {
+          return reject();
+        }
+        // R2 (Q9 ruling): the DEPLOYMENT ceiling is the authoritative gate
+        // for NEW entry. When the bootstrap append configuration is
+        // withdrawn (admission.roster no longer admitted), a holder of a
+        // still-valid, un-redeemed credential must NOT be able to enter —
+        // the SAME-shape rejection keeps the withdrawal indistinguishable
+        // from an invalid credential (no existence or configuration oracle).
+        // Already-redeemed sessions are unaffected: the authenticate path
+        // never consults the ceiling, so admitted candidates keep
+        // queueing/answering/submitting.
+        if (!getResolvedProductConfiguration().allows("admission.roster")) {
+          return reject();
+        }
       }
 
       let sessionToken: string;
@@ -224,34 +252,79 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
           if (!consumed) {
             throw new RedemptionConflictError();
           }
-          // 2. Re-verify the roster entry UNDER A LOCK. The pre-transaction
-          //    read cannot see a revocation that commits while this
-          //    redemption is in flight, and a plain read would answer from
-          //    the REPEATABLE READ snapshot taken at the consume — minting a
-          //    session for a revoked entry. The lock serializes the decision
-          //    against the revocation: a snapshot that predates it fails
-          //    this read with a serialization error, the transaction is
-          //    retried, and the retried run observes the terminal status.
-          const entry = await createExamRosterRepo(tx).findByIdForUpdate(
-            anchorCtx,
-            rosterEntryId,
-          );
-          if (!entry || entry.status === "revoked") {
-            throw new RedemptionConflictError();
+          // Each provenance arm performs ONLY its materialization step; the
+          // enrollment convergence, session minting and atomic audit below are
+          // the ONE shared tail for both arms (ADR-031 SI2).
+          let candidateProfileId: string;
+          let sessionExam: Exam;
+          let sessionRosterEntryId: string | null;
+          let credentialKind: "roster" | "provisional";
+          if (rosterEntryId === null) {
+            // ADR-031 D2.4 (provisional branch): re-verify the EXAM under a
+            // lock. A plain read answers from the REPEATABLE READ snapshot
+            // taken at the consume and cannot see a concurrent
+            // cancel/archive or a roster enable; the lock serializes against
+            // those writers (they lock the exam row first), so a stale
+            // snapshot fails with a serialization error, is retried, and the
+            // retried run observes the terminal/roster state.
+            const lockedExam = (await createExamRepo(tx).findByIdForUpdate(
+              anchorCtx,
+              consumed.examId,
+            )) as Exam | null;
+            if (
+              !lockedExam ||
+              lockedExam.status === "canceled" ||
+              lockedExam.status === "archived" ||
+              lockedExam.controlFlags.requireRosterAdmission
+            ) {
+              throw new RedemptionConflictError();
+            }
+            // D2.1: a REAL unbound identity row — userId NULL with the
+            // explicit provenance. The CAS single winner guarantees one
+            // ticket → one profile; no lazy creation, no second row.
+            const profile = await createCandidateRepo(tx).createUnboundProfile(
+              anchorCtx,
+              { source: "provisional", now },
+            );
+            candidateProfileId = profile.id;
+            sessionExam = lockedExam;
+            sessionRosterEntryId = null;
+            credentialKind = "provisional";
+          } else {
+            // 2. Re-verify the roster entry UNDER A LOCK. The pre-transaction
+            //    read cannot see a revocation that commits while this
+            //    redemption is in flight, and a plain read would answer from
+            //    the REPEATABLE READ snapshot taken at the consume — minting
+            //    a session for a revoked entry. The lock serializes the
+            //    decision against the revocation: a snapshot that predates it
+            //    fails this read with a serialization error, the transaction
+            //    is retried, and the retried run observes the terminal
+            //    status.
+            const entry = await createExamRosterRepo(tx).findByIdForUpdate(
+              anchorCtx,
+              rosterEntryId,
+            );
+            if (!entry || entry.status === "revoked") {
+              throw new RedemptionConflictError();
+            }
+            // 3. Materialize (single roster-profile write path; idempotent).
+            const materialized = await createExamRosterRepo(
+              tx,
+            ).materializeProfile(anchorCtx, {
+              rosterEntryId,
+              now,
+            });
+            candidateProfileId = materialized.candidateProfileId;
+            sessionExam = exam;
+            sessionRosterEntryId = rosterEntryId;
+            credentialKind = "roster";
           }
-          // 3. Materialize (single roster-profile write path; idempotent).
-          const { candidateProfileId } = await createExamRosterRepo(
-            tx,
-          ).materializeProfile(anchorCtx, {
-            rosterEntryId,
-            now,
-          });
           // 4. Converge the eligibility authority (ADR-030 D3, #645): the
-          // roster subject joins the ONE enrollment system here — same
-          // transaction as the CAS consumption — with an idempotent
-          // conflict-targeted write. This is the ONLY enrollment write on
-          // the candidate path: the queue join and the details read never
-          // create or mutate it, and an existing staff enrollment keeps its
+          // admitted subject joins the ONE enrollment system here — in the
+          // same transaction as the CAS consumption — with an idempotent
+          // conflict-targeted write. This is the ONLY enrollment write on the
+          // candidate path: the queue join and the details read never create
+          // or mutate it, and an existing staff enrollment keeps its
           // lifecycle untouched (DO NOTHING).
           await createEnrollmentRepo(tx).ensureAssigned(anchorCtx, {
             examId: consumed.examId,
@@ -264,19 +337,19 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
             anchorCtx,
             {
               examId: consumed.examId,
-              rosterEntryId,
+              rosterEntryId: sessionRosterEntryId,
               candidateProfileId,
               tokenDigest: hashToken(rawSessionToken),
               issuedAt: now,
-              expiresAt: admissionSessionExpiry(exam, now),
+              expiresAt: admissionSessionExpiry(sessionExam, now),
               createdByCredentialId: consumed.id,
             },
           );
           // 6. Redemption is an authority event (ADR-030 D4/D5): the audit
           // row commits with the consumption/materialization/session, so a
           // failed write rolls the whole redemption back. The actor is the
-          // roster candidate projected at this boundary — the request itself
-          // is anonymous.
+          // admitted candidate projected at this boundary — the request
+          // itself is anonymous.
           await recordAtomicHttpAudit(
             tx,
             request,
@@ -290,9 +363,10 @@ const admissionRedemptionRoutes: FastifyPluginAsync = async (fastify) => {
               targetId: consumed.id,
               metadata: {
                 credentialId: consumed.id,
-                rosterEntryId,
+                rosterEntryId: sessionRosterEntryId,
                 examId: consumed.examId,
                 sessionId: session.id,
+                credentialKind,
               },
             },
           );

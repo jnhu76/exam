@@ -637,3 +637,46 @@ describe("admission provenance payloads (ADR-031 D2.2/D2.3/D12)", () => {
     ).toThrow();
   });
 });
+
+describe("admission.credential.redeem provenance (ADR-031 D2.4/D12)", () => {
+  const base = {
+    credentialId: "credential-1",
+    examId: "exam-1",
+    sessionId: "session-1",
+  };
+
+  it("accepts a provisional redemption with a null roster locator", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        ...base,
+        rosterEntryId: null,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({
+      rosterEntryId: null,
+      credentialKind: "provisional",
+    });
+  });
+
+  it("accepts a roster redemption with credentialKind='roster'", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        ...base,
+        rosterEntryId: "roster-entry-1",
+        credentialKind: "roster",
+      }),
+    ).toMatchObject({
+      rosterEntryId: "roster-entry-1",
+      credentialKind: "roster",
+    });
+  });
+
+  it("rejects a redemption without credentialKind", () => {
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        ...base,
+        rosterEntryId: "roster-entry-1",
+      }),
+    ).toThrow();
+  });
+});

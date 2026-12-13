@@ -1206,10 +1206,12 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.AdmissionCredentialRedeem]: definition(
-    // ADR-030 D3/D4 (#645): redemption consumes the credential, materializes
-    // the roster profile and mints the admission session in ONE transaction.
-    // The payload pins the consumed credential, the roster entry, the exam
-    // and the created session — tokens and digests are unrepresentable.
+    // ADR-030 D3/D4 / ADR-031 D2.4 (#645): redemption consumes the
+    // credential, creates the profile and mints the admission session in ONE
+    // transaction. The payload pins the consumed credential, the exam and
+    // the created session — tokens and digests are unrepresentable. Both
+    // provenance arms name their row kind; a provisional ticket has no
+    // roster locator.
     "active",
     "atomic",
     "credential",
@@ -1217,9 +1219,10 @@ export const AUDIT_ACTION_DEFINITIONS = {
     z
       .object({
         credentialId: identifier,
-        rosterEntryId: identifier,
+        rosterEntryId: identifier.nullable(),
         examId: identifier,
         sessionId: identifier,
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),

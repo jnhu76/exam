@@ -3861,6 +3861,69 @@ SHA 的包内直跑诊断复现自然取得了身份。按 STEP 4，第一轮权
 第一轮。本条由编排代理在 PR-1 分支上以独立 docs 提交写入，未并入任何 case；
 是否与既有同 lane occurrence 聚合，留待聚合复审裁决。
 
+### OBS-2026-12-13-001 — C3.2d 开发中的 API 包级全量运行 1 例失败；`tail -10` 管道丢失测试级身份；同提交完整日志重跑全绿
+
+```text
+OBSERVATION_ID = OBS-2026-12-13-001
+OBSERVED_AT = 2026-12-13T20:08:48+08:00（失败 run 启动；同提交 97a25dac 于
+  20:08:21 amend）
+GIT_SHA = 97a25dacac13dc9c84c4d2ff550a09059b16e516（已被后续 amend 取代，不在
+  分支历史里；只在本机 reflog 中可解析，将来可能被 GC）
+BRANCH = feat/645-mode-c-provisional-admission（C3.2d）
+LANE = 本地开发运行（不是 pnpm verify 的 coverage lane，也不是 CI lane）
+COMMAND = pnpm --filter @exam/api test 2>&1 | tail -10
+TEST_TOPOLOGY = 仓库默认 API 串行拓扑（apps/api/vitest.config.ts：未设
+  API_TEST_MAX_WORKERS 时 fileParallelism=false、单 worker、exam_test 库）；
+  不是 pnpm verify 的 4-worker coverage lane
+HOST_OR_RUNNER_CONTEXT = 本地 WSL2（Ubuntu 24.04，Windows 宿主上的 Docker
+  Desktop）；20 vCPU / 15 GB 内存；PostgreSQL 是同宿主的容器
+  exam-dev-db-1
+RELEVANT_CONCURRENCY = 单 vitest worker（串行）；该时间窗内宿主上是否还有其它
+  负载 UNKNOWN（没有留存宿主负载数据）
+DB_ISOLATION_MODE = 默认（未设 TEST_DB_ISOLATION；串行模式使用共享的
+  exam_test 库）
+FAILED_FILE = UNKNOWN（命令管道 tail -10 只保留汇总，测试级身份不可恢复）
+FAILED_TEST = UNKNOWN
+FAILURE_PHASE = UNKNOWN
+ERROR_CLASS = UNKNOWN（无测试级文本）
+ERROR_TEXT = UNKNOWN；汇总 Test Files 1 failed | 303 passed | 7 skipped (311)；
+  Tests 1 failed | 3456 passed | 21 skipped (3478)；
+  Duration 577.94s（tests 477.68s）
+ASSERTION_FAILURE = UNKNOWN
+AUTHORITATIVE_RUN_RESULT = FAIL（开发中的包级全量运行，不是门禁 run；失败事实
+  不被后续重跑改写）
+
+RERUN_PERFORMED = YES
+RERUN_TOPOLOGY = 同提交、同默认串行拓扑，完整日志（不经 tail）
+RERUN_RESULT = PASS（EXIT=0；Test Files 304 passed | 7 skipped；
+  Tests 3457 passed | 21 skipped；Duration 563.44s，tests 462.51s）
+
+NONDETERMINISM_CONFIRMED = YES
+CURRENT_CHANGE_CAUSALITY = UNKNOWN
+ROOT_CAUSE_CONFIDENCE = UNKNOWN
+ROOT_CAUSE_HYPOTHESIS = UNKNOWN
+CASE_ID = UNASSIGNED
+AGGREGATION_BASIS = NONE
+PG_FORENSICS = exam-dev-db-1 服务端日志比对三次运行：失败 run（20:08:48
+  启动，97a25dac）、同提交全绿 run（20:19:13 启动，97a25dac）、更早一次全绿
+  run（19:42:54 启动；跑的是更早的中间提交 73cf79ad，同样已被 amend 取代；
+  Tests 3457 passed | 21 skipped (3478)）；三者的服务端 ERROR / FATAL 多重集
+  完全一致，没有额外的超时、取消、死锁或序列化失败
+DIAGNOSTIC_BY_SCRIPT = 脚本在修正后的 C3.2d 代码提交 44c6473e 上独立运行（本条
+  提交只改登记册，代码/测试与 44c6473e 相同）：该提交测试文件循环 15 次全绿；
+  整包全量（同默认串行拓扑）2 次全绿
+  （numTotalTests 3479 / passed 3458 / pending 21）；JSON 报告位置见
+  TRACE_OR_LOG_LOCATION
+TRACE_AVAILABLE = PARTIAL（失败 run 仅存最后 10 行汇总；同提交全绿 run 的完整
+  日志与 PostgreSQL 服务端日志可用）
+TRACE_OR_LOG_LOCATION = 失败 run 只剩 harness 日志里的最后 10 行汇总；同提交
+  全绿 run 的完整输出 /tmp/api-full-suite.log、服务端日志（docker logs
+  exam-dev-db-1）、脚本身份保全诊断的 JSON 报告
+  /tmp/pr3-diag-C3.2d-r3-*.json——都是 /tmp 或容器日志，不持久
+NEXT_DIAGNOSTIC_ACTION = 该 occurrence 保持 OPEN；此后任何全量运行出现失败时
+  保全完整输出与 JSON 报告并登记身份
+```
+
 ---
 
 ## Non-Flake / Misclassification Lessons（非 Flake / 误分类教训）

@@ -58,6 +58,7 @@ import {
   assertRosterAdmissionCapability,
 } from "../product/admissionCapabilityGuard.js";
 import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
+import { assertProvisionalAdmissionCleared } from "../lib/admissionClearance.js";
 
 /**
  * Staff-side admission commands (ADR-030 D3 / ADR-031 D2.3, #645).
@@ -981,56 +982,72 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
       const { examId } = request.params as { examId: string };
+      const now = fastify.now();
       assertRosterAdmissionCapability();
 
-      const result = await executeInTransaction(fastify.db, async (tx) => {
-        const repo = createExamRepo(tx);
-        const existing = (await repo.findByIdForUpdate(ctx, examId)) as
-          | import("@exam/domain").Exam
-          | null;
-        if (!existing) return null;
+      const result = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const repo = createExamRepo(tx);
+          const existing = (await repo.findByIdForUpdate(ctx, examId)) as
+            | import("@exam/domain").Exam
+            | null;
+          if (!existing) return null;
 
-        const reconciled = await reconcileExamForMutation(
-          createExamRepoAdapter(repo, ctx),
-          examId,
-          fastify.now(),
-        );
-        const exam = reconciled?.exam ?? existing;
-        // A published exam whose window opened reconciles to `open` —
-        // that is still the same frozen paper; roster enablement is legal
-        // on both (the frozen controlFlags/snapshot are identical).
-        if (
-          exam.status !== "published" &&
-          exam.status !== "open" &&
-          exam.status !== "draft"
-        ) {
-          throw new ExamUpdateNotAllowedError();
-        }
-        if (exam.controlFlags.requireRosterAdmission) {
-          return { exam, alreadyEnabled: true };
-        }
-        // Q4-d reverse order: judge the FROZEN snapshot (published) — for a
-        // draft the publish gate owns the material check, but judging here
-        // too keeps the command's contract uniform across statuses. The
-        // offending question ids ride the details channel (the top-level
-        // message is the fixed registry text for the code).
-        const attachmentViolations = findRosterAttachmentViolations(
-          exam.questionSnapshot,
-        );
-        if (attachmentViolations.length > 0) {
-          throw new ValidationError(
-            "roster admission requires an attachment-free paper",
-            { questions: attachmentViolations },
+          const reconciled = await reconcileExamForMutation(
+            createExamRepoAdapter(repo, ctx),
+            examId,
+            fastify.now(),
           );
-        }
-        const updated = (await repo.update(ctx, examId, {
-          controlFlags: {
-            ...exam.controlFlags,
-            requireRosterAdmission: true,
-          },
-        })) as import("@exam/domain").Exam;
-        return { exam: updated, alreadyEnabled: false };
-      });
+          const exam = reconciled?.exam ?? existing;
+          // A published exam whose window opened reconciles to `open` —
+          // that is still the same frozen paper; roster enablement is legal
+          // on both (the frozen controlFlags/snapshot are identical).
+          if (
+            exam.status !== "published" &&
+            exam.status !== "open" &&
+            exam.status !== "draft"
+          ) {
+            throw new ExamUpdateNotAllowedError();
+          }
+          if (exam.controlFlags.requireRosterAdmission) {
+            return { exam, alreadyEnabled: true };
+          }
+          // Q4-d reverse order: judge the FROZEN snapshot (published) — for a
+          // draft the publish gate owns the material check, but judging here
+          // too keeps the command's contract uniform across statuses. The
+          // offending question ids ride the details channel (the top-level
+          // message is the fixed registry text for the code).
+          const attachmentViolations = findRosterAttachmentViolations(
+            exam.questionSnapshot,
+          );
+          if (attachmentViolations.length > 0) {
+            throw new ValidationError(
+              "roster admission requires an attachment-free paper",
+              { questions: attachmentViolations },
+            );
+          }
+          // ADR-031 D2.5: enabling the roster mechanism on a live paper CLEARS
+          // anonymous admission. Any outstanding provisional state would let an
+          // unverified candidate enter (redeemable ticket), continue (active
+          // session/live attempt) or reissue (approved request) after the
+          // declaration; refuse until the operator has cleared it. Naturally
+          // ended sessions and expired/consumed tickets do not block. The
+          // checks run inside the exam row lock taken above; READ COMMITTED is
+          // required so state committed while this transaction waited on that
+          // lock is visible (a REPEATABLE READ snapshot taken before the wait
+          // would miss it).
+          await assertProvisionalAdmissionCleared(tx, ctx, examId, now);
+          const updated = (await repo.update(ctx, examId, {
+            controlFlags: {
+              ...exam.controlFlags,
+              requireRosterAdmission: true,
+            },
+          })) as import("@exam/domain").Exam;
+          return { exam: updated, alreadyEnabled: false };
+        },
+        { isolationLevel: "read committed" },
+      );
       if (!result) {
         return reply
           .code(404)

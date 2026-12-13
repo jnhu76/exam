@@ -775,6 +775,18 @@
 
 ---
 
+### PATCH /exams/:id
+
+**权限**: Admin / Teacher（Teacher 受课程分配范围限制）
+
+草稿可完整编辑；已发布考试仅允许调整 `openAt` / `closeAt`（发布后控制标志与题目快照冻结）。
+
+**响应** (200): 更新后的考试对象（同 `GET /exams/:id`）。
+
+**响应** (409): 草稿 PATCH 将合并后的 `controlFlags.requireRosterAdmission` 由 `false` 置为 `true`，但该考试仍有可兑换的临时票据、仍活跃的临时/联邦会话、处于 `in_progress`/`disrupted` 的临时/联邦 attempt，或已批准未领取的临时/联邦恢复请求。该检查与 `POST /exams/:examId/roster-admission/enable` 使用同一实现，在同一考试行锁下以 READ COMMITTED 运行，返回同形 `RESOURCE_CONFLICT`（ADR-031 D2.5）。
+
+---
+
 ### POST /exams/:id/publish
 
 **权限**: Admin
@@ -920,11 +932,16 @@
 
 **响应** (200): `{ "redeemed": true, "examId": "exam-uuid" }`。`admission-session` 令牌只通过 HttpOnly + SameSite=Strict Cookie 下发，响应体和 URL 均不包含令牌。
 
-**单浏览器单活跃名册会话**: 同一浏览器只保留一个 `admission-session`。请求已呈现**有效** `admission-session` 时，兑换第二场名册考试返回 `409 ADMISSION_SESSION_ACTIVE`，不消费凭证、不覆盖进行中考试的会话；需先调用 `POST /auth/logout` 结束当前名册会话再兑换。无效/已结束/已吊销的 Cookie 视为缺失，不阻塞新兑换。不得在同一浏览器同时驱动两场名册考试。
+兑换在准入模块内按凭据的 `roster_entry_id` 是否为空分流（ADR-031 D2.4），前台线格式与 Cookie 传输不变：
 
-**响应** (409): 凭证、名册、考试或部署能力不可用时统一返回 `RESOURCE_CONFLICT`（同形，不区分具体原因）；有效账号会话返回 `ACCOUNT_SESSION_ACTIVE`；已有有效名册会话返回 `ADMISSION_SESSION_ACTIVE`。
+- **名册票据**：考试必须已声明 `requireRosterAdmission`，部署上限必须允许 `admission.roster`；事务内除凭据 CAS 外还对名册行加锁复核。
+- **临时票据**（`rosterEntryId` 为空）：考试不得为 `canceled`/`archived`、不得声明 `requireRosterAdmission`，部署上限必须允许 `admission.provisional`；事务内在考试行锁下复核上述状态后，正向插入 `candidate_profiles(source='provisional', userId=NULL)`、收敛 enrollment、创建 `roster_entry_id` 为空的会话并写同事务审计。同一票据并发兑换恰有一个赢家。
 
-**响应** (503): `AUTHZ_UNAVAILABLE`（账号或名册会话状态无法判定时 fail-closed）。
+**单浏览器单活跃会话**: 同一浏览器只保留一个 `admission-session`。请求已呈现**有效** `admission-session` 时，兑换第二场准入考试返回 `409 ADMISSION_SESSION_ACTIVE`，不消费凭证、不覆盖进行中考试的会话；需先调用 `POST /auth/logout` 结束当前会话再兑换。无效/已结束/已吊销的 Cookie 视为缺失，不阻塞新兑换。
+
+**响应** (409): 凭证、名册、考试（含 `canceled`/`archived`、`requireRosterAdmission` 不符）、部署能力不可用时统一返回 `RESOURCE_CONFLICT`（同形，不区分具体原因）；有效账号会话返回 `ACCOUNT_SESSION_ACTIVE`；已有有效准入会话返回 `ADMISSION_SESSION_ACTIVE`。
+
+**响应** (503): `AUTHZ_UNAVAILABLE`（账号或准入会话状态无法判定时 fail-closed）。
 
 ### POST /admission-sessions/recovery-claim
 

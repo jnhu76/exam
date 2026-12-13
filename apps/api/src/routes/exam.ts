@@ -995,6 +995,12 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
           .send(buildValidationErrorResponse(request.id, parsed.error));
       }
       const data = parsed.data;
+      // Enabling roster admission from this draft writer runs the D2.5
+      // clearance under the exam row lock. READ COMMITTED is required there:
+      // a REPEATABLE READ snapshot taken before waiting on that lock would
+      // miss a provisional redemption/approval committed while it waited.
+      const enablesRosterAdmission =
+        data.controlFlags?.requireRosterAdmission === true;
 
       if (Object.keys(data).length === 0) {
         const repo = createExamRepo(fastify.db);
@@ -1148,6 +1154,27 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
             if (changedFields.length === 0) {
               return { exam: existing, draftObservation: false };
             }
+          }
+          // ADR-031 D2.5: the draft controlFlags merge is the second writer
+          // of `requireRosterAdmission` (the first is the published-enable
+          // command). `unpublish` moves a published paper to draft, where
+          // this PATCH can flip the flag; without the same clearance the
+          // published-enable command could be bypassed while provisional
+          // sessions/attempts from the pre-unpublish window stay live.
+          if (
+            exam.status === "draft" &&
+            mergedControlFlags?.requireRosterAdmission === true &&
+            !exam.controlFlags.requireRosterAdmission
+          ) {
+            // Composition-layer port: exam.ts stays free of admission
+            // imports (R1 / ADR-031 D11.3). The implementation is registered
+            // by apiSurface before route modules.
+            await fastify.assertProvisionalAdmissionCleared(
+              tx,
+              ctx,
+              id,
+              fastify.now(),
+            );
           }
           if (exam.status === "draft" && data.questionIds) {
             const questionChecks = await Promise.all(
@@ -1406,6 +1433,7 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
           }
           return { exam: updated, draftObservation: exam.status === "draft" };
         },
+        enablesRosterAdmission ? { isolationLevel: "read committed" } : {},
       );
 
       if (!result) {
