@@ -202,6 +202,12 @@ export const candidateProfiles = pgTable(
       table.organizationId,
       table.userId,
     ),
+    // Composite-FK target for org-composite references to profiles
+    // (external_identity_bindings, rebind requests — ADR-031 D13-7).
+    uniqueIndex("candidate_profiles_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
     // Org-bound binding (ADR-030 D2): the single-column users FK proves the
     // account exists; this composite FK proves it belongs to the PROFILE's
     // organization. Matched via users_org_id_unique.
@@ -2850,10 +2856,336 @@ export const admissionCredentials = pgTable(
 );
 
 /**
+ * External admission issuer (ADR-031 D3.1, #645): one row per upstream system
+ * allowed to mint LaunchGrants. Only public material is stored — the private
+ * key never leaves the issuer; the HS256 account-JWT secret is unrelated and
+ * must never be read by any federation path.
+ *
+ * PROTOCOL (D3.1): `issuerKey` (= the token `iss`) is UNIQUE across the whole
+ * deployment and deliberately NOT composite with the organization — the
+ * public launch endpoint must resolve the issuer row before any organization
+ * anchor exists, so one iss cannot have two readings. `algorithm` is the
+ * server-side closed set; tokens can only match it. `allowJit` is E1's first
+ * authorization gate (default off). `resultApiKeyDigest` and
+ * `webhookEndpointUrl` exist from day one but stay unconsumed until the
+ * external-result slice lands.
+ */
+export const externalIssuers = pgTable(
+  "external_issuers",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    issuerKey: text("issuer_key").notNull(),
+    displayName: text("display_name").notNull(),
+    algorithm: text("algorithm").$type<"RS256" | "ES256">().notNull(),
+    publicKey: text("public_key").notNull(),
+    keyFingerprint: text("key_fingerprint").notNull(),
+    // Overlap window (D3.4): off by default — nullable columns.
+    previousPublicKey: text("previous_public_key"),
+    previousKeyExpiresAt: timestamp("previous_key_expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    status: text("status").$type<"enabled" | "disabled">().notNull(),
+    disabledAt: timestamp("disabled_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    disabledBy: text("disabled_by"),
+    // Fingerprint at disable time; re-enabling requires a rotated key (D3.4).
+    disabledKeyFingerprint: text("disabled_key_fingerprint"),
+    allowJit: boolean("allow_jit").notNull().default(false),
+    resultApiKeyDigest: text("result_api_key_digest"),
+    webhookEndpointUrl: text("webhook_endpoint_url"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    // Deployment-wide iss uniqueness (D3.1): the launch endpoint has no org
+    // anchor before the issuer row is resolved.
+    uniqueIndex("external_issuers_issuer_key_unique").on(table.issuerKey),
+    uniqueIndex("external_issuers_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    // One digest must not hang on two issuers; absent digests are unbounded.
+    uniqueIndex("external_issuers_result_api_key_digest_unique")
+      .on(table.resultApiKeyDigest)
+      .where(sql`${table.resultApiKeyDigest} IS NOT NULL`),
+    check(
+      "external_issuers_algorithm_check",
+      sql`${table.algorithm} IN ('RS256', 'ES256')`,
+    ),
+    check(
+      "external_issuers_status_check",
+      sql`${table.status} IN ('enabled', 'disabled')`,
+    ),
+  ],
+);
+
+/**
+ * External identity binding (ADR-031 D5.1, #645): issuer + externalSubject →
+ * candidate profile. The binding lookup always carries issuer_id — issuer A's
+ * subject must never hit issuer B's binding.
+ *
+ * INVARIANT (two partial UNIQUE indexes, D5.1): while active, one external
+ * identity maps to at most ONE candidate, and one candidate holds at most one
+ * external identity PER ISSUER (a second issuer's namespace is independent).
+ * `createdBy` records the staff actor for staff bindings and stays NULL for
+ * JIT bindings; the JIT basis lives in the same-transaction
+ * integration.jit.provision audit row, not here.
+ */
+export const externalIdentityBindings = pgTable(
+  "external_identity_bindings",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    issuerId: text("issuer_id").notNull(),
+    externalSubject: text("external_subject").notNull(),
+    candidateProfileId: text("candidate_profile_id").notNull(),
+    status: text("status").$type<"active" | "revoked">().notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
+    revokedBy: text("revoked_by"),
+    origin: text("origin").$type<"staff" | "jit">().notNull(),
+    // The staff actor for origin='staff'; NULL for JIT-created bindings.
+    createdBy: text("created_by"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("external_identity_bindings_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    uniqueIndex("external_identity_bindings_org_issuer_subject_active_unique")
+      .on(table.organizationId, table.issuerId, table.externalSubject)
+      .where(sql`${table.status} = 'active'`),
+    uniqueIndex("external_identity_bindings_org_issuer_profile_active_unique")
+      .on(table.organizationId, table.issuerId, table.candidateProfileId)
+      .where(sql`${table.status} = 'active'`),
+    foreignKey({
+      columns: [table.organizationId, table.issuerId],
+      foreignColumns: [externalIssuers.organizationId, externalIssuers.id],
+      name: "external_identity_bindings_issuer_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.candidateProfileId],
+      foreignColumns: [candidateProfiles.organizationId, candidateProfiles.id],
+      name: "external_identity_bindings_candidate_profile_fk",
+    }),
+    check(
+      "external_identity_bindings_origin_check",
+      sql`${table.origin} IN ('staff', 'jit')`,
+    ),
+    check(
+      "external_identity_bindings_status_check",
+      sql`${table.status} IN ('active', 'revoked')`,
+    ),
+    check(
+      "external_identity_bindings_subject_length_check",
+      sql`char_length(${table.externalSubject}) BETWEEN 1 AND 255`,
+    ),
+  ],
+);
+
+/**
+ * Two-step privileged identity rebinding request (ADR-031 D5.1, #645):
+ * one staff member requests BOUND(A) → BOUND(B), a different account reviews
+ * it. All three references are org-composite FKs; at most one pending request
+ * per binding keeps the review single-slot.
+ */
+export const externalIdentityRebindRequests = pgTable(
+  "external_identity_rebind_requests",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    identityBindingId: text("identity_binding_id").notNull(),
+    fromCandidateProfileId: text("from_candidate_profile_id").notNull(),
+    toCandidateProfileId: text("to_candidate_profile_id").notNull(),
+    requestedBy: text("requested_by").notNull(),
+    requestedAt: timestamp("requested_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    status: text("status")
+      .$type<"pending" | "approved" | "cancelled" | "expired">()
+      .notNull(),
+    approvedBy: text("approved_by"),
+    approvedAt: timestamp("approved_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .default(sql`now() + interval '15 minutes'`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("external_identity_rebind_requests_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    uniqueIndex("external_identity_rebind_requests_org_binding_pending_unique")
+      .on(table.organizationId, table.identityBindingId)
+      .where(sql`${table.status} = 'pending'`),
+    foreignKey({
+      columns: [table.organizationId, table.identityBindingId],
+      foreignColumns: [
+        externalIdentityBindings.organizationId,
+        externalIdentityBindings.id,
+      ],
+      name: "external_identity_rebind_requests_binding_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.fromCandidateProfileId],
+      foreignColumns: [candidateProfiles.organizationId, candidateProfiles.id],
+      name: "external_identity_rebind_requests_from_candidate_fk",
+    }),
+    foreignKey({
+      columns: [table.organizationId, table.toCandidateProfileId],
+      foreignColumns: [candidateProfiles.organizationId, candidateProfiles.id],
+      name: "external_identity_rebind_requests_to_candidate_fk",
+    }),
+    check(
+      "external_identity_rebind_requests_status_check",
+      sql`${table.status} IN ('pending', 'approved', 'cancelled', 'expired')`,
+    ),
+    check(
+      "external_identity_rebind_requests_from_to_check",
+      sql`${table.fromCandidateProfileId} <> ${table.toCandidateProfileId}`,
+    ),
+  ],
+);
+
+/**
+ * External exam binding (ADR-031 D5.2, #645): issuer + externalExamKey →
+ * exam. The binding only SELECTS the exam; it never redefines the exam's
+ * lifecycle, policy, snapshot, timing or grading, and no federated command
+ * may write the exams row. `allowJitEnrollment` is E1's second authorization
+ * gate (default off; both issuer-level allowJit AND this flag enable JIT).
+ */
+export const externalExamBindings = pgTable(
+  "external_exam_bindings",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    issuerId: text("issuer_id").notNull(),
+    externalExamKey: text("external_exam_key").notNull(),
+    examId: text("exam_id").notNull(),
+    allowJitEnrollment: boolean("allow_jit_enrollment")
+      .notNull()
+      .default(false),
+    status: text("status").$type<"active" | "revoked">().notNull(),
+    createdBy: text("created_by"),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
+    revokedBy: text("revoked_by"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("external_exam_bindings_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    uniqueIndex("external_exam_bindings_org_issuer_key_active_unique")
+      .on(table.organizationId, table.issuerId, table.externalExamKey)
+      .where(sql`${table.status} = 'active'`),
+    uniqueIndex("external_exam_bindings_org_issuer_exam_active_unique")
+      .on(table.organizationId, table.issuerId, table.examId)
+      .where(sql`${table.status} = 'active'`),
+    foreignKey({
+      columns: [table.organizationId, table.issuerId],
+      foreignColumns: [externalIssuers.organizationId, externalIssuers.id],
+      name: "external_exam_bindings_issuer_fk",
+    }),
+    // Org-composite exam FK — the database premise of the D5.2 draft-delete
+    // protection (deletion fails with a mapped FK error while referenced).
+    foreignKey({
+      columns: [table.organizationId, table.examId],
+      foreignColumns: [exams.organizationId, exams.id],
+      name: "external_exam_bindings_exam_fk",
+    }),
+    check(
+      "external_exam_bindings_status_check",
+      sql`${table.status} IN ('active', 'revoked')`,
+    ),
+    check(
+      "external_exam_bindings_key_length_check",
+      sql`char_length(${table.externalExamKey}) BETWEEN 1 AND 200`,
+    ),
+  ],
+);
+
+/**
+ * LaunchGrant evidence row (ADR-031 D7, #645): the replay-control authority.
+ * UNIQUE (issuer_id, jti) arbitrates replay atomically at the database — the
+ * second launch with the same jti loses there, not in code.
+ *
+ * OWNERSHIP/PROTOCOL: rows are insert-only evidence ("who was authorized to
+ * enter this exam, when") — never updated, never deleted. There is NO
+ * session_id: the admission session points back at the grant, so the two
+ * tables are not mutually foreign-keyed. candidateProfileId is nullable AT
+ * INSERT and is pinned within the launch transaction (the JIT exception —
+ * the profile may be created in the same transaction). Time columns follow
+ * the P5 ruling: iat/expiresAt mirror the token's own iat/exp claims,
+ * consumedAt is the server receive time; expiry/freshness are judged at
+ * verification time (D4.1), never from derived values stored here.
+ */
+export const launchGrants = pgTable(
+  "launch_grants",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    issuerId: text("issuer_id").notNull(),
+    jti: text("jti").notNull(),
+    externalSubject: text("external_subject").notNull(),
+    externalExamKey: text("external_exam_key").notNull(),
+    examId: text("exam_id").notNull(),
+    candidateProfileId: text("candidate_profile_id"),
+    iat: timestamp("iat", { withTimezone: true, mode: "date" }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    consumedAt: timestamp("consumed_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex("launch_grants_org_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    uniqueIndex("launch_grants_issuer_jti_unique").on(
+      table.issuerId,
+      table.jti,
+    ),
+    // Org-composite exam FK — the launch_grants half of the D5.2
+    // draft-delete protection (deletion fails with a mapped FK error while
+    // an exam is referenced by a grant).
+    foreignKey({
+      columns: [table.organizationId, table.examId],
+      foreignColumns: [exams.organizationId, exams.id],
+      name: "launch_grants_exam_fk",
+    }),
+  ],
+);
+
+/**
  * Pre-attempt admission session (ADR-030 D3): created in the same
  * transaction as the credential's CAS consumption at redemption — it is the
  * ONLY record carrying authorization between "credential redeemed" and
  * "attempt started" (bound_attempt_id is backfilled atomically by start).
+ *
+ * With ADR-031 D1 the row carries exactly ONE grant origin, enforced by
+ * `admission_sessions_grant_origin` (three exclusive branches): roster
+ * (roster + credential), provisional (credential only) or federated
+ * (launch_grant_id only). The federated single-active-session partial unique
+ * index is the database backstop behind the profile-row serialization (D7).
  *
  * OWNERSHIP/PROTOCOL: the session token is delivered ONLY as HttpOnly +
  * SameSite=Strict cookie (redemption route, later slice) — never URL, query,
@@ -2870,9 +3202,9 @@ export const admissionSessions = pgTable(
     examId: text("exam_id")
       .notNull()
       .references(() => exams.id),
-    // Nullable: a provisional session has no roster row, while
-    // created_by_credential_id stays NOT NULL (SI1's single grant origin
-    // until launch grants land).
+    // Nullable (D1): a provisional session has no roster row, while
+    // created_by_credential_id stays set — the grant_origin CHECK below
+    // keeps a zero-origin session structurally impossible.
     rosterEntryId: text("roster_entry_id").references(
       () => examRosterEntries.id,
     ),
@@ -2893,7 +3225,11 @@ export const admissionSessions = pgTable(
       mode: "date",
     }),
     boundAttemptId: text("bound_attempt_id"),
-    createdByCredentialId: text("created_by_credential_id").notNull(),
+    // Nullable (D1): the credential origin of roster/provisional sessions;
+    // a federated session carries launch_grant_id instead.
+    createdByCredentialId: text("created_by_credential_id"),
+    // Nullable (D1): the federated origin — org-composite FK to launch_grants.
+    launchGrantId: text("launch_grant_id"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -2919,6 +3255,14 @@ export const admissionSessions = pgTable(
       table.issuedAt.desc(),
       table.id.desc(),
     ),
+    // D7/D13-3: at most one live federated session per (org, exam, profile);
+    // the profile row lock serializes concurrent launches, this index is the
+    // database backstop.
+    uniqueIndex("admission_sessions_org_exam_profile_grant_active_unique")
+      .on(table.organizationId, table.examId, table.candidateProfileId)
+      .where(
+        sql`${table.launchGrantId} IS NOT NULL AND ${table.revokedAt} IS NULL`,
+      ),
     foreignKey({
       columns: [table.organizationId, table.createdByCredentialId],
       foreignColumns: [
@@ -2926,6 +3270,12 @@ export const admissionSessions = pgTable(
         admissionCredentials.id,
       ],
       name: "admission_sessions_credential_fk",
+    }),
+    // D1: the federated origin points at the same organization's grant.
+    foreignKey({
+      columns: [table.organizationId, table.launchGrantId],
+      foreignColumns: [launchGrants.organizationId, launchGrants.id],
+      name: "admission_sessions_launch_grant_fk",
     }),
     foreignKey({
       columns: [table.organizationId, table.boundAttemptId],
@@ -2939,6 +3289,12 @@ export const admissionSessions = pgTable(
     check(
       "admission_sessions_expiry_check",
       sql`${table.expiresAt} >= ${table.issuedAt}`,
+    ),
+    // D1 three-branch grant origin — exactly one of: roster (roster +
+    // credential), provisional (credential only), federated (grant only).
+    check(
+      "admission_sessions_grant_origin",
+      sql`(${table.rosterEntryId} IS NOT NULL AND ${table.createdByCredentialId} IS NOT NULL AND ${table.launchGrantId} IS NULL) OR (${table.rosterEntryId} IS NULL AND ${table.createdByCredentialId} IS NOT NULL AND ${table.launchGrantId} IS NULL) OR (${table.rosterEntryId} IS NULL AND ${table.createdByCredentialId} IS NULL AND ${table.launchGrantId} IS NOT NULL)`,
     ),
   ],
 );
@@ -2957,7 +3313,14 @@ export const admissionSessions = pgTable(
  * INVARIANTS:
  *   - `device_token_digest` is SHA-256 of a 256-bit token; the raw value lives
  *     only in the recovery-device cookie. No token/digest is ever returned to
- *     the operator console.
+ *     the operator console. Nullable since ADR-031 D7.1: a federated handoff
+ *     proposal leaves it empty until the candidate's new device initiates and
+ *     writes the digest back (the 64-char CHECK passes NULL through).
+ *   - `handoff_code_digest` (D7.1) stores ONLY the SHA-256 hex digest of the
+ *     one-time handoff code (UNIQUE); the raw code never persists. NULL for
+ *     the roster/provisional shapes.
+ *   - `requested_by` (D7.1) records the staff proposer of a federated handoff;
+ *     NULL for device-initiated roster/provisional requests.
  *   - `approved_at`/`approved_by` are paired; `consumed_at` implies approval
  *     and `new_session_id`; `new_session_id` implies consumption.
  *   - `previous_session_id` / `new_session_id` composite-FK to the SAME
@@ -2984,7 +3347,16 @@ export const admissionSessionRecoveryRequests = pgTable(
       () => candidateProfiles.id,
     ),
     previousSessionId: text("previous_session_id"),
-    deviceTokenDigest: text("device_token_digest").notNull(),
+    // Nullable (D7.1/D13-4): empty for a federated handoff proposal, written
+    // back when the candidate's new device initiates.
+    deviceTokenDigest: text("device_token_digest"),
+    // D7.1: the staff proposer of a federated handoff; NULL for the
+    // device-initiated roster/provisional shapes.
+    requestedBy: text("requested_by"),
+    // D7.1: SHA-256 hex digest of the one-time handoff code only (UNIQUE —
+    // see admission_session_recovery_requests_handoff_code_digest_unique);
+    // the raw code never persists. NULL outside the federated handoff shape.
+    handoffCodeDigest: text("handoff_code_digest"),
     expiresAt: timestamp("expires_at", {
       withTimezone: true,
       mode: "date",
@@ -3006,6 +3378,12 @@ export const admissionSessionRecoveryRequests = pgTable(
       table.createdAt,
       table.id,
     ),
+    // D7.1: the one-time handoff code exists only as its digest; UNIQUE keeps
+    // one code from addressing two request rows. (PostgreSQL UNIQUE tolerates
+    // the NULLs of the roster/provisional shapes.)
+    uniqueIndex(
+      "admission_session_recovery_requests_handoff_code_digest_unique",
+    ).on(table.handoffCodeDigest),
     check(
       "admission_session_recovery_device_digest_check",
       sql`char_length(${table.deviceTokenDigest}) = 64`,
@@ -3213,6 +3591,11 @@ export const schema = {
   examAdmissionTerminations,
   examRosterEntries,
   admissionCredentials,
+  externalIssuers,
+  externalIdentityBindings,
+  externalIdentityRebindRequests,
+  externalExamBindings,
+  launchGrants,
   admissionSessions,
   admissionSessionRecoveryRequests,
   staffInvitations,

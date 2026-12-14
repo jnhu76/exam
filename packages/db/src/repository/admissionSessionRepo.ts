@@ -46,7 +46,10 @@ export interface AdmissionSessionRow {
   expiresAt: Date;
   revokedAt: Date | null;
   boundAttemptId: string | null;
-  createdByCredentialId: string;
+  // Nullable (ADR-031 D1): a federated session carries launch_grant_id
+  // instead of a granting credential; every credential-origin writer in this
+  // slice still sets it.
+  createdByCredentialId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

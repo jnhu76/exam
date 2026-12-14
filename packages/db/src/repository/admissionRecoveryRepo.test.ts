@@ -325,16 +325,20 @@ describe("admissionRecoveryRepo provisional requests (0055)", () => {
       candidateProfileId: pendingProfileId,
       createdByCredentialId: pendingCredentialId,
     });
+    // D7.1 (0056): the column is nullable on the row type — this scenario's
+    // request is device-initiated, so its digest is always set.
+    const pendingDigest = (
+      await db
+        .select()
+        .from(schema.admissionSessionRecoveryRequests)
+        .where(eq(schema.admissionSessionRecoveryRequests.id, pendingRequestId))
+    )[0]!.deviceTokenDigest;
+    if (pendingDigest === null) {
+      throw new Error("pending request has no device token digest");
+    }
     await repo().consumeByRequestId({
       requestId: pendingRequestId,
-      deviceTokenDigest: (
-        await db
-          .select()
-          .from(schema.admissionSessionRecoveryRequests)
-          .where(
-            eq(schema.admissionSessionRecoveryRequests.id, pendingRequestId),
-          )
-      )[0]!.deviceTokenDigest,
+      deviceTokenDigest: pendingDigest,
       newSessionId: claimedSessionId,
       now,
     });

@@ -484,6 +484,14 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             );
             // Insert the replacement session FIRST so the request's
             // new_session_id composite FK is satisfied by the CAS statement.
+            // INVARIANT (ADR-031 D1): this slice's claim path replaces
+            // credential-origin sessions only — a federated-origin previous
+            // session (launch_grant_id set) has no credential to copy and
+            // cannot reach recovery until the D7.1 federated branch lands.
+            const previousCredentialId = previous.createdByCredentialId;
+            if (previousCredentialId === null) {
+              throw new RecoveryClaimConflictError();
+            }
             const newSession = await sessionRepo.create(anchorCtx, {
               examId: preview.examId,
               rosterEntryId: preview.rosterEntryId,
@@ -493,7 +501,7 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
               expiresAt: admissionSessionExpiry(exam, now),
               // The original credential remains the admission fact this session
               // derives from (the credential row stays consumed; no new token).
-              createdByCredentialId: previous.createdByCredentialId,
+              createdByCredentialId: previousCredentialId,
               boundAttemptId: activeAttempt?.id ?? null,
             });
 

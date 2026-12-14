@@ -933,9 +933,18 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
                   "previous session does not belong to exam",
                 );
               }
+              // INVARIANT (ADR-031 D1): this arm re-judges the PROVISIONAL
+              // ticket chain, so the previous session must carry its
+              // credential origin; a federated-origin session (launch_grant_id
+              // set) has no granting credential and is refused the same way
+              // until the D7.1 federated approve branch lands.
+              const previousCredentialId = previous.createdByCredentialId;
+              if (previousCredentialId === null) {
+                throw new ConflictError("granting credential is unavailable");
+              }
               const credential = await createAdmissionCredentialRepo(
                 tx,
-              ).findById(ctx, previous.createdByCredentialId);
+              ).findById(ctx, previousCredentialId);
               if (!credential) {
                 throw new ConflictError("granting credential is unavailable");
               }

@@ -664,7 +664,7 @@ describe("admissionSessionRepo provisional storage (0055)", () => {
     ).resolves.toBe(false);
   });
 
-  it("still rejects a NULL created_by_credential_id at the repository boundary", async () => {
+  it("still rejects a zero-origin session (NULL credential now caught by the D1 grant_origin CHECK)", async () => {
     const examId = await createExam();
     const profileId = await createProfile("provisional");
     const now = new Date();
@@ -687,6 +687,9 @@ describe("admissionSessionRepo provisional storage (0055)", () => {
         () => null,
         (err) => err,
       );
-    expect(pgCode(rejected)).toBe("23502");
+    // ADR-031 D1 (0056): the column relaxed to nullable for the federated
+    // origin; a zero-origin session is still structurally impossible — now
+    // via admission_sessions_grant_origin instead of the NOT NULL constraint.
+    expect(pgCode(rejected)).toBe("23514");
   });
 });

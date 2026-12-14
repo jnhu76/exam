@@ -14,7 +14,9 @@ export interface AdmissionRecoveryRequestRow {
   rosterEntryId: string | null;
   candidateProfileId: string | null;
   previousSessionId: string | null;
-  deviceTokenDigest: string;
+  // Nullable (ADR-031 D7.1/D13-4): empty for a federated handoff proposal,
+  // written back when the candidate's new device initiates.
+  deviceTokenDigest: string | null;
   expiresAt: Date;
   approvedAt: Date | null;
   approvedBy: string | null;
