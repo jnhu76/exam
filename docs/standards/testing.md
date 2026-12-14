@@ -611,8 +611,9 @@ E2E_PILOT_LANE=1
   (`pnpm --filter @exam/e2e test`), re-verifies all three capabilities from
   public-config, then runs the same named specs. The job's timeout is 20
   minutes (recent CI runs of the pilot lane finish in 2–3 minutes); if the
-  combined measured duration exceeds 25 minutes, provisional admission moves
-  to its own `e2e-provisional` job rather than stretching the shared lane.
+  combined measured duration keeps approaching 15 minutes (the job's timeout
+  is 20 minutes), provisional admission moves to its own `e2e-provisional`
+  job rather than stretching the shared lane.
 - **Skip semantics.** The default Standard lane (no append) discovers the
   pilot specs and may skip them ONLY after a fail-closed public-config probe
   proves the capability is off (the provisional spec uses

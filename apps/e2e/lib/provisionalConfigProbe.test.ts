@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, it } from "vitest";
 import type { APIRequestContext } from "@playwright/test";
+import { classifyProvisionalDeployment, provisionalPilotEnabled } from "./flow";
 
 /**
  * The provisional-admission pilot probe is FAIL-CLOSED (C3.3, ADR-031 D11.1):
@@ -17,39 +18,7 @@ import type { APIRequestContext } from "@playwright/test";
  * `admission.provisional` is independently appendable (ADR-031 D11.1), so its
  * classifier is NOT coupled to the roster pair: a valid projection with the
  * roster pair but without provisional is a real "disabled" deployment.
- *
- * RED-PHASE NOTE: `flow.ts` does not export these functions yet. The module
- * is imported as a namespace and the missing export is asserted, so the red
- * run fails with a missing-contract assertion rather than an export-binding
- * error.
  */
-type ProvisionalDeploymentState = "enabled" | "disabled";
-type ClassifyProvisionalDeployment = (
-  body: unknown,
-) => ProvisionalDeploymentState;
-type ProvisionalPilotEnabled = (
-  request: APIRequestContext,
-  baseUrl?: string,
-) => Promise<boolean>;
-
-async function requireProvisionalProbe(): Promise<{
-  classifyProvisionalDeployment: ClassifyProvisionalDeployment;
-  provisionalPilotEnabled: ProvisionalPilotEnabled;
-}> {
-  const flow = (await import("./flow")) as Record<string, unknown>;
-  expect(
-    flow.classifyProvisionalDeployment,
-    "lib/flow.ts must export classifyProvisionalDeployment",
-  ).toBeTypeOf("function");
-  expect(
-    flow.provisionalPilotEnabled,
-    "lib/flow.ts must export provisionalPilotEnabled",
-  ).toBeTypeOf("function");
-  return flow as unknown as {
-    classifyProvisionalDeployment: ClassifyProvisionalDeployment;
-    provisionalPilotEnabled: ProvisionalPilotEnabled;
-  };
-}
 
 interface ConfigServer {
   baseUrl: string;
@@ -164,9 +133,7 @@ afterAll(async () => {
 });
 
 describe("provisional pilot capability probe is fail-closed", () => {
-  it("classifier accepts a valid provisional projection and rejects invalid contract shapes", async () => {
-    const { classifyProvisionalDeployment } = await requireProvisionalProbe();
-
+  it("classifier accepts a valid provisional projection and rejects invalid contract shapes", () => {
     expect(
       classifyProvisionalDeployment({
         product: {
@@ -212,7 +179,6 @@ describe("provisional pilot capability probe is fail-closed", () => {
   });
 
   it("probe throws on probe failure/non-2xx/invalid JSON and returns false only for a verified disabled projection", async () => {
-    const { provisionalPilotEnabled } = await requireProvisionalProbe();
     const request = fetchRequestContext();
     const enabled = await startConfigServer("enabled");
     const disabled = await startConfigServer("disabled");
