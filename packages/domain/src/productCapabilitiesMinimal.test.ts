@@ -88,12 +88,39 @@ describe("ADR-022 Phase 3 — Minimal preset through the same resolver", () => {
     expect(resolved.enabled).toEqual(MINIMAL_ENABLED);
   });
 
+  it("appends federated admission on top of Minimal without widening its defaults (ADR-031 D11.1 / PR-4)", () => {
+    // The registered capability is appendable under either preset; the
+    // Minimal DEFAULT set stays pinned without it (the D11.1 "not in any
+    // preset default" discipline, characterized independently by
+    // productCapabilitiesDefaults.test.ts).
+    expect(MINIMAL_DEPLOYMENT.enabled).not.toContain("admission.federated");
+    const resolved = resolveDeploymentProductConfiguration({
+      ...MINIMAL_DEPLOYMENT,
+      enabled: [...MINIMAL_ENABLED, "admission.federated"],
+    });
+    expect(resolved.presentation).toBe("minimal");
+    expect(resolved.allows("admission.federated")).toBe(true);
+    // Catalog-order projection: admission.federated sits with the other
+    // admission ids, before result.publication.
+    expect(resolved.enabled).toEqual([
+      "question.single_choice",
+      "question.true_false",
+      "question.text_response",
+      "grading.manual",
+      "admission.account",
+      "admission.federated",
+      "result.publication",
+    ]);
+  });
+
   it("stays fail-closed under the Minimal preset", () => {
     // Unknown/future capability names never resolve, whatever the preset.
+    // admission.federated left this negative when PR-4 registered it; the
+    // external-result id stays future until PR-5 (ADR-031 D11.1).
     expect(() =>
       resolveDeploymentProductConfiguration({
         ...MINIMAL_DEPLOYMENT,
-        enabled: [...MINIMAL_ENABLED, "admission.federated"],
+        enabled: [...MINIMAL_ENABLED, "integration.external_result"],
       }),
     ).toThrow("Unknown or future");
     expect(() =>

@@ -205,6 +205,56 @@ export const AuditAction = {
   CandidateBindingClaim: "candidate.binding.claim",
   CandidateBindingUnbind: "candidate.binding.unbind",
   CandidateBindingRebind: "candidate.binding.rebind",
+
+  // ── Federated admission & external integrations (ADR-031 D12, #645 PR-4) ──
+  // Issuer lifecycle (D3.1/D3.2/D3.3): every command audits in the same
+  // transaction as the write. Key rotation records before/after fingerprints
+  // (+ overlap window); disable records the disabled fingerprint and the
+  // number of revoked sessions — never key material or API keys (D12
+  // :1943-1951 redlines).
+  IntegrationIssuerCreate: "integration.issuer.create",
+  IntegrationIssuerUpdate: "integration.issuer.update",
+  IntegrationIssuerEnable: "integration.issuer.enable",
+  IntegrationIssuerDisable: "integration.issuer.disable",
+  IntegrationIssuerKeyRotate: "integration.issuer.key_rotate",
+  // E0 account-less federated candidate provision (D5.1): source='federated',
+  // user_id NULL; candidate_profiles.fields never enter the payload.
+  IntegrationCandidateProvision: "integration.candidate.provision",
+  // External exam binding lifecycle (D5.2); update carries the JIT
+  // enrollment-flag before/after values (the E1 second authorization).
+  IntegrationExamBindingCreate: "integration.exam_binding.create",
+  IntegrationExamBindingUpdate: "integration.exam_binding.update",
+  IntegrationExamBindingRevoke: "integration.exam_binding.revoke",
+  // External identity binding lifecycle (D5.1): bind/unbind record the basis
+  // and the affected profile; the privileged correction is two-phase —
+  // request/cancel/approve name the request line id, requested_by and both
+  // profile pointers, and the actual rewrite in the review transaction is
+  // its own `.rebind` row (D12 :1932).
+  IntegrationIdentityBindingBind: "integration.identity_binding.bind",
+  IntegrationIdentityBindingUnbind: "integration.identity_binding.unbind",
+  IntegrationIdentityBindingRebindRequest:
+    "integration.identity_binding.rebind.request",
+  IntegrationIdentityBindingRebindCancel:
+    "integration.identity_binding.rebind.cancel",
+  IntegrationIdentityBindingRebindApprove:
+    "integration.identity_binding.rebind.approve",
+  IntegrationIdentityBindingRebind: "integration.identity_binding.rebind",
+  // Launch redemption (D7): the actor is the candidate self
+  // (candidate:<candidateId>); the row names issuer/exam/session anchors and
+  // whether an old session was superseded — never the grant or its fragments.
+  IntegrationLaunchRedeem: "integration.launch.redeem",
+  // JIT provisioning (D6): actor is the issuer synthetic subject
+  // (issuer:<issuerId>, D12 :1902-1906); metadata names the grant/binding
+  // anchors and which objects the transaction created.
+  IntegrationJitProvision: "integration.jit.provision",
+  // Federated session offline recovery handoff (D7.1): the proposal and the
+  // reviewer-side approval each record the request line id, requested_by and
+  // the operator's stated basis (D12 :1937).
+  AdmissionSessionRecoverPropose: "admission.session.recover.propose",
+  AdmissionSessionRecoverApprove: "admission.session.recover.approve",
+  // PR-5 (external result delivery) rows — integration.pull_key.rotate,
+  // integration.result_delivery.dead/.cancel/.requeue, integration.result.pull
+  // — stay OUT of this closed set until their own slice (R3 ruling).
 } as const;
 
 export type AuditActionKey = (typeof AuditAction)[keyof typeof AuditAction];

@@ -1393,6 +1393,28 @@ const zhCN = {
         "candidate.binding.claim": "认领考生档案",
         "candidate.binding.unbind": "解绑考生账号",
         "candidate.binding.rebind": "更正考生绑定",
+        // Federated admission & external integrations (ADR-031 D12, #645
+        // PR-4). PR-5 rows (pull key / result delivery / result pull) land
+        // with their own slice.
+        "integration.issuer.create": "创建签发方",
+        "integration.issuer.update": "更新签发方",
+        "integration.issuer.enable": "启用签发方",
+        "integration.issuer.disable": "停用签发方",
+        "integration.issuer.key_rotate": "轮换签发方密钥",
+        "integration.candidate.provision": "供给联邦考生档案",
+        "integration.exam_binding.create": "创建考试绑定",
+        "integration.exam_binding.update": "更新考试绑定",
+        "integration.exam_binding.revoke": "撤销考试绑定",
+        "integration.identity_binding.bind": "绑定外部身份",
+        "integration.identity_binding.unbind": "解绑外部身份",
+        "integration.identity_binding.rebind.request": "发起外部身份改绑",
+        "integration.identity_binding.rebind.cancel": "取消外部身份改绑",
+        "integration.identity_binding.rebind.approve": "复核外部身份改绑",
+        "integration.identity_binding.rebind": "执行外部身份改绑",
+        "integration.launch.redeem": "兑换联邦启动",
+        "integration.jit.provision": "JIT 建立报考",
+        "admission.session.recover.propose": "提议联邦恢复",
+        "admission.session.recover.approve": "复核联邦恢复",
       },
       filterTargets: {
         all: "全部目标",

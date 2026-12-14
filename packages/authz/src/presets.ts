@@ -166,6 +166,26 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   Permission.CandidateBindingBind,
   Permission.CandidateBindingUnbind,
   Permission.CandidateBindingRebind,
+  // Federated admission & external integrations (ADR-031 D3.2, #645 PR-4) —
+  // first round is Admin-only (D3.2 :907-910): issuer/trust-root and exam
+  // binding commands (Organization scope), the account-less federated
+  // candidate provision, the external identity binding commands
+  // (Candidate scope), the two-phase rebind request/approve pair, and the
+  // federated recovery reissue REVIEW grant (Exam scope; the proposal half
+  // reuses ExamAdmissionSessionReissue above). PR-5 pull-key /
+  // result-delivery grants stay out until their own slice. The deployment
+  // ceiling (admission.federated) still gates the NEW commitments these
+  // grants unlock (EXSEM-19).
+  Permission.IntegrationIssuerManage,
+  Permission.IntegrationIssuerKeyManage,
+  Permission.IntegrationJitGrantManage,
+  Permission.IntegrationExamBindingManage,
+  Permission.IntegrationFederatedCandidateProvision,
+  Permission.IntegrationIdentityBindingBind,
+  Permission.IntegrationIdentityBindingUnbind,
+  Permission.IntegrationIdentityBindingRebindRequest,
+  Permission.IntegrationIdentityBindingRebindApprove,
+  Permission.ExamAdmissionSessionReissueApprove,
 ];
 
 // ───────────────────────── Teacher (course/exam manager) ─────────────────────────

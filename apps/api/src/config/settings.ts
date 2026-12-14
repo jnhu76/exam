@@ -760,6 +760,15 @@ export const SETTINGS = {
       requiredMessage:
         "PUBLIC_WEB_ORIGIN is required in production (used to build Email links)",
     }),
+    // FEDERATION_AUDIENCE (ADR-031 D3.1 :868-869, #645 PR-4): the deployment
+    // federation audience that LaunchGrant `aud` claims must equal. The leaf
+    // carries just the raw trimmed value with an EMPTY semantic default
+    // (compose forwards `${FEDERATION_AUDIENCE:-}`): a non-federated
+    // deployment never sets it and must still start. Requiredness is a
+    // cross-field relation — the runtimeConfig guard fails startup only when
+    // `admission.federated` is appended (D3.1 fail-closed), so no
+    // required/expansion form here.
+    FEDERATION_AUDIENCE: stringLeaf("", { trim: true, binding: "operator" }),
     LAUNCHPAD_SETUP_TOKEN: stringLeaf("", { trim: true, secret: true }),
   },
   database: {

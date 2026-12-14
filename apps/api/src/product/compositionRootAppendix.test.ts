@@ -20,6 +20,12 @@ import {
 describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
   const ORIGINAL_PRESET = process.env.PRODUCT_PRESET;
   const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
+  // The ADR-031 D3.1 deployment prerequisites (federation audience +
+  // transport-policy origin) are read by the runtime-config layer whenever
+  // the append contains admission.federated; tests that exercise that slice
+  // set them explicitly and the suite restores the entry values.
+  const ORIGINAL_FEDERATION_AUDIENCE = process.env.FEDERATION_AUDIENCE;
+  const ORIGINAL_PUBLIC_WEB_ORIGIN = process.env.PUBLIC_WEB_ORIGIN;
 
   function useDeploymentEnv(
     preset: string | undefined,
@@ -39,12 +45,26 @@ describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
     resetResolvedProductConfigurationForTest();
   }
 
+  function restoreEntryEnv(): void {
+    for (const [key, value] of [
+      ["PRODUCT_PRESET", ORIGINAL_PRESET],
+      ["PRODUCT_CAPABILITIES_APPEND", ORIGINAL_APPEND],
+      ["FEDERATION_AUDIENCE", ORIGINAL_FEDERATION_AUDIENCE],
+      ["PUBLIC_WEB_ORIGIN", ORIGINAL_PUBLIC_WEB_ORIGIN],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetRuntimeConfigForTest();
+    resetResolvedProductConfigurationForTest();
+  }
+
   beforeAll(() => {
     useDeploymentEnv(undefined, undefined);
   });
 
   afterAll(() => {
-    useDeploymentEnv(ORIGINAL_PRESET, ORIGINAL_APPEND);
+    restoreEntryEnv();
   });
 
   it("keeps the presets' defaults when nothing is appended", () => {
@@ -175,20 +195,54 @@ describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
   });
 
   it("fails startup resolution on an unknown entry, naming the offender", () => {
+    // admission.federated left this negative when the PR-4 runtime slice
+    // registered it; integration.external_result stays future until PR-5.
     useDeploymentEnv(
       undefined,
-      "admission.roster,attempt.single_device,admission.federated",
+      "admission.roster,attempt.single_device,integration.external_result",
     );
     expect(() => getResolvedProductConfiguration()).toThrow(
-      /Unknown or future product capability in the append list: "admission\.federated"/,
+      /Unknown or future product capability in the append list: "integration\.external_result"/,
     );
   });
 
-  it("keeps federated launch unknown even when provisional is appended (D11.1)", () => {
+  it("appends federated admission on its own (D11.1 / #645 PR-4 runtime slice)", () => {
+    // The D3.1 deployment prerequisites: a federation audience and a
+    // loopback canonical origin satisfy the runtime-config guard, so the
+    // composition root resolves with the capability enabled (EXSEM-19: the
+    // append channel is the only way it reaches a deployment).
+    process.env.FEDERATION_AUDIENCE = "https://issuer.example";
+    process.env.PUBLIC_WEB_ORIGIN = "http://localhost:3000";
+    useDeploymentEnv(undefined, "admission.federated");
+    try {
+      const resolved = getResolvedProductConfiguration();
+      expect(resolved.presentation).toBe("standard");
+      expect(resolved.allows("admission.federated")).toBe(true);
+      // Federated launch is its own append group: the roster pair and
+      // provisional admission stay off.
+      expect(resolved.allows("admission.roster")).toBe(false);
+      expect(resolved.allows("attempt.single_device")).toBe(false);
+      expect(resolved.allows("admission.provisional")).toBe(false);
+      expect(getProductCapabilityProjection().enabled).toContain(
+        "admission.federated",
+      );
+    } finally {
+      restoreEntryEnv();
+    }
+  });
+
+  it("appends federated admission together with provisional admission (D11.1)", () => {
+    process.env.FEDERATION_AUDIENCE = "https://issuer.example";
+    process.env.PUBLIC_WEB_ORIGIN = "http://localhost:3000";
     useDeploymentEnv(undefined, "admission.provisional,admission.federated");
-    expect(() => getResolvedProductConfiguration()).toThrow(
-      /Unknown or future product capability in the append list: "admission\.federated"/,
-    );
+    try {
+      const resolved = getResolvedProductConfiguration();
+      expect(resolved.allows("admission.federated")).toBe(true);
+      expect(resolved.allows("admission.provisional")).toBe(true);
+      expect(resolved.allows("admission.roster")).toBe(false);
+    } finally {
+      restoreEntryEnv();
+    }
   });
 
   it("fails startup resolution on a catalog entry that is not open for append", () => {

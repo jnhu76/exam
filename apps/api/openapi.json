@@ -40074,6 +40074,7 @@
                               "admission.queue",
                               "admission.roster",
                               "admission.provisional",
+                              "admission.federated",
                               "attempt.single_device",
                               "result.publication",
                               "operator.monitoring"

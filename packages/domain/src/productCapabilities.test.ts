@@ -22,14 +22,15 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
       "admission.queue",
       "admission.roster",
       "admission.provisional",
+      "admission.federated",
       "attempt.single_device",
       "result.publication",
       "operator.monitoring",
     ]);
-    // ADR-031 D11.1: PR-3 registers provisional admission only; the
-    // federated launch and external-result capabilities ship with their own
-    // runtime slices (PR-4/PR-5) and stay unknown/future here.
-    expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain("admission.federated");
+    // ADR-031 D11.1: PR-3 registered provisional admission; PR-4 registers
+    // federated launch with its runtime slice. The external-result
+    // capability ships with PR-5 and stays unknown/future until then.
+    expect(SUPPORTED_PRODUCT_CAPABILITIES).toContain("admission.federated");
     expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain(
       "integration.external_result",
     );
@@ -55,6 +56,9 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
     // Catalog registration of provisional admission does not widen either
     // preset: it reaches a deployment only through the append channel.
     expect(resolved.allows("admission.provisional")).toBe(false);
+    // Same discipline for the PR-4 federated launch capability (ADR-031
+    // D11.1): catalog registration alone never widens the default ceiling.
+    expect(resolved.allows("admission.federated")).toBe(false);
     // Unknown/future names never enter the typed allows() seam. Rejection is
     // proven through the resolver's `unknown` boundary below.
     expect(resolved.allows("question.text_response")).toBe(true);
@@ -70,8 +74,10 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
   });
 
   it("rejects unknown and future capabilities", () => {
+    // admission.federated left this list when PR-4 registered it; the
+    // external-result id stays future until PR-5 (ADR-031 D11.1).
     const futureNames = [
-      "admission.federated",
+      "integration.external_result",
       "proctor.camera",
       "delivery.offline",
     ];

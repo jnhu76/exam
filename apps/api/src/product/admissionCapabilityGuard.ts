@@ -47,3 +47,28 @@ export function assertProvisionalAdmissionCapability(): void {
     );
   }
 }
+
+/**
+ * ADR-031 D3.2 :912-915 / D11.1 :1835-1837 (#645 PR-4): creating or
+ * enabling an external issuer, creating an external exam binding and
+ * redeeming a LaunchGrant are NEW product commitments under
+ * `admission.federated`. Same EXSEM-19 discipline as the roster and
+ * provisional guards: catalog registration alone never widens behavior — a
+ * deployment that did not append the capability refuses the commands here.
+ *
+ * Deliberately NOT gated (D11.1 ceiling discipline, R2): revocations,
+ * disabling issuers, unbinding identities, corrections and reissues are not
+ * new commitments and must stay available under a ceiling without
+ * federated admission.
+ */
+export function assertFederatedAdmissionCapability(): void {
+  const resolved = getResolvedProductConfiguration();
+  if (!resolved.allows("admission.federated")) {
+    throw new ValidationError(
+      "federated admission is not admitted by the deployment product " +
+        "ceiling (admission.federated; enable via the bootstrap append " +
+        "channel)",
+      { capability: "admission.federated" },
+    );
+  }
+}

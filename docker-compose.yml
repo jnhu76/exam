@@ -31,6 +31,10 @@ services:
       # explicit additions on top of the preset; the API startup gate
       # validates the entries and fails closed naming the offender.
       PRODUCT_CAPABILITIES_APPEND: ${PRODUCT_CAPABILITIES_APPEND:-}
+      # Federation audience (ADR-031 D3.1, #645 PR-4): the LaunchGrant `aud`
+      # authority. Empty-semantic default — the API startup guard requires it
+      # only when the append list contains admission.federated.
+      FEDERATION_AUDIENCE: ${FEDERATION_AUDIENCE:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
       TZ: ${TZ:-Asia/Shanghai}
       REDIS_URL: ${REDIS_URL:-}

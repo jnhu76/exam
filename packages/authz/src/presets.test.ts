@@ -135,6 +135,56 @@ describe("ADR-031 D2.7 — admission session list is a separate read grant", () 
   });
 });
 
+describe("ADR-031 D3.2 — Mode D integration commands are first-round Admin-only", () => {
+  // The ten federated-admission permission keys of ADR-031 D3.2 (:876-896).
+  // First round is Admin-only and the grants MUST reach the preset (:907-910:
+  // a catalog entry without a preset grant is "Admin-only but usable by no
+  // one"). Scope split per the D3.2 table — organization-surface commands are
+  // Organization-scoped, identity-binding commands Candidate-scoped, and the
+  // recovery reissue approval Exam-scoped; scope enforcement lives in the
+  // route layer, this matrix pins who holds the keys at all.
+  const MODE_D_PERMISSIONS = [
+    Permission.IntegrationIssuerManage,
+    Permission.IntegrationIssuerKeyManage,
+    Permission.IntegrationJitGrantManage,
+    Permission.IntegrationExamBindingManage,
+    Permission.IntegrationFederatedCandidateProvision,
+    Permission.IntegrationIdentityBindingBind,
+    Permission.IntegrationIdentityBindingUnbind,
+    Permission.IntegrationIdentityBindingRebindRequest,
+    Permission.IntegrationIdentityBindingRebindApprove,
+    Permission.ExamAdmissionSessionReissueApprove,
+  ];
+
+  it("grants every Mode D integration permission to Admin", () => {
+    const adminPerms = asSet(permissionsForRole(Role.Admin));
+    for (const permission of MODE_D_PERMISSIONS) {
+      expect(
+        adminPerms.has(permission),
+        `${permission} must be an Admin preset grant (D3.2 :907-910)`,
+      ).toBe(true);
+    }
+  });
+
+  it("grants no Mode D integration permission to any other role", () => {
+    for (const role of [
+      Role.Teacher,
+      Role.Proctor,
+      Role.Grader,
+      Role.Candidate,
+      Role.Maintainer,
+      Role.System,
+    ]) {
+      const granted = permissionsForRole(role) as readonly string[];
+      for (const permission of MODE_D_PERMISSIONS) {
+        expect(granted, `${role} must not hold ${permission}`).not.toContain(
+          permission,
+        );
+      }
+    }
+  });
+});
+
 describe("retired backup-evidence capability keys are ungrantable", () => {
   // The backup-evidence subsystem was removed with its four capability keys
   // (system.backup.view / system.restore_readiness.view /

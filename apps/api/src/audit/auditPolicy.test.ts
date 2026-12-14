@@ -702,3 +702,273 @@ describe("admission.credential.redeem provenance (ADR-031 D2.4/D12)", () => {
     ).toThrow();
   });
 });
+
+describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
+  // The PR-4 rows of the ADR-031 D12 table (:1924-1937). Every action here
+  // is a same-transaction actor (D3.2 :911, D3.3, D6 :1233-1236,
+  // D7 :1305-1326, D7.1), so D12 :1921-1922 pins lifecycle=active and
+  // durability=atomic for all of them. The PR-5 rows
+  // (integration.pull_key.rotate / integration.result_delivery.* /
+  // integration.result.pull) are NOT in this slice and stay unregistered.
+  const MODE_D_ACTIONS = [
+    "integration.issuer.create",
+    "integration.issuer.update",
+    "integration.issuer.enable",
+    "integration.issuer.disable",
+    "integration.issuer.key_rotate",
+    "integration.candidate.provision",
+    "integration.exam_binding.create",
+    "integration.exam_binding.update",
+    "integration.exam_binding.revoke",
+    "integration.identity_binding.bind",
+    "integration.identity_binding.unbind",
+    "integration.identity_binding.rebind.request",
+    "integration.identity_binding.rebind.cancel",
+    "integration.identity_binding.rebind.approve",
+    "integration.identity_binding.rebind",
+    "integration.launch.redeem",
+    "integration.jit.provision",
+    "admission.session.recover.propose",
+    "admission.session.recover.approve",
+  ] as const;
+
+  /** Registration gate shared by the shape tests below. */
+  function expectModeDActionsRegistered(): void {
+    for (const action of MODE_D_ACTIONS) {
+      expect(
+        action in AUDIT_ACTION_DEFINITIONS,
+        `${action} must have an auditPolicy definition (ADR-031 D12)`,
+      ).toBe(true);
+    }
+  }
+
+  it("registers every Mode D action as atomic with the reserved-until-emitter lifecycle (D12 :1921-1922)", () => {
+    expectModeDActionsRegistered();
+    for (const action of MODE_D_ACTIONS) {
+      const definition = AUDIT_ACTION_DEFINITIONS[action as AuditActionKey];
+      expect(definition, `${action} definition`).toBeDefined();
+      // D12 pins the ATOMIC durability contract (same-transaction actor).
+      // Lifecycle stays "reserved" in this registration commit — the
+      // auditArchitecture guard grounds `active` in the recursive
+      // production emitter inventory, and the emitting routes land with
+      // their own slices (C4.4-C4.7), which flip their actions to active.
+      expect(definition?.lifecycle, `${action} lifecycle`).toBe("reserved");
+      expect(definition?.durability, `${action} durability`).toBe("atomic");
+    }
+  });
+
+  it("records both rebind parties on the privileged identity-binding rewrite (D12 :1932, CandidateBindingRebind precedent)", () => {
+    expectModeDActionsRegistered();
+    // D3.2 :901-903: the reviewer is resolved from the request context and
+    // must differ from the requester; D12 :1911-1912: the row records the
+    // request line id and requested_by so "who requested, who reviewed" is
+    // independently reconstructible from audit.
+    const rebindPayload = {
+      requestId: "rebind-request-1",
+      requestedBy: "requester-user-1",
+      reviewerId: "reviewer-user-2",
+      fromCandidateProfileId: "profile-1",
+      toCandidateProfileId: "profile-2",
+    };
+    expect(
+      validateAuditPayload(
+        "integration.identity_binding.rebind" as AuditActionKey,
+        rebindPayload,
+      ),
+    ).toMatchObject(rebindPayload);
+    expect(
+      validateAuditPayload(
+        "integration.identity_binding.rebind.approve" as AuditActionKey,
+        rebindPayload,
+      ),
+    ).toMatchObject(rebindPayload);
+    // D12 :1932 tail: when the `to` profile is provisional, both audit rows
+    // carry the ticket-verification credentialId (D2.6) — the same optional
+    // slot as bindingEventPayload; account/roster targets omit it.
+    const provisionalTo = { ...rebindPayload, credentialId: "credential-1" };
+    expect(
+      validateAuditPayload(
+        "integration.identity_binding.rebind" as AuditActionKey,
+        provisionalTo,
+      ),
+    ).toMatchObject({ credentialId: "credential-1" });
+    expect(
+      validateAuditPayload(
+        "integration.identity_binding.rebind.approve" as AuditActionKey,
+        provisionalTo,
+      ),
+    ).toMatchObject({ credentialId: "credential-1" });
+    // The slot is evidence-only: a ticket plaintext field stays
+    // unrepresentable (D12 :1943-1951 redlines).
+    expect(() =>
+      validateAuditPayload(
+        "integration.identity_binding.rebind" as AuditActionKey,
+        { ...provisionalTo, token: "ticket-plaintext" },
+      ),
+    ).toThrow();
+  });
+
+  it("records before/after key fingerprints on issuer key rotation and never a private key (D12 :1927)", () => {
+    expectModeDActionsRegistered();
+    const rotated = validateAuditPayload(
+      "integration.issuer.key_rotate" as AuditActionKey,
+      {
+        issuerId: "issuer-1",
+        previousKeyFingerprint: "sha256-old",
+        keyFingerprint: "sha256-new",
+        overlapSeconds: 300,
+      },
+    );
+    expect(rotated).toMatchObject({
+      issuerId: "issuer-1",
+      previousKeyFingerprint: "sha256-old",
+      keyFingerprint: "sha256-new",
+      overlapSeconds: 300,
+    });
+    expect(
+      validateAuditPayload("integration.issuer.key_rotate" as AuditActionKey, {
+        issuerId: "issuer-1",
+        previousKeyFingerprint: null,
+        keyFingerprint: "sha256-new",
+        overlapSeconds: null,
+      }),
+    ).toMatchObject({ previousKeyFingerprint: null, overlapSeconds: null });
+  });
+
+  it("records the disabled fingerprint and revoked session count on issuer disable, never key material (D12 :1926)", () => {
+    expectModeDActionsRegistered();
+    expect(
+      validateAuditPayload("integration.issuer.disable" as AuditActionKey, {
+        issuerId: "issuer-1",
+        disabledKeyFingerprint: "sha256-current",
+        revokedSessionCount: 3,
+      }),
+    ).toMatchObject({
+      revokedSessionCount: 3,
+      disabledKeyFingerprint: "sha256-current",
+    });
+    expect(() =>
+      validateAuditPayload("integration.issuer.disable" as AuditActionKey, {
+        issuerId: "issuer-1",
+        disabledKeyFingerprint: "sha256-current",
+        revokedSessionCount: 3,
+        apiKey: "secret-value",
+      }),
+    ).toThrow();
+  });
+
+  it("records the launch redemption anchors and never the grant itself (D12 :1933)", () => {
+    expectModeDActionsRegistered();
+    expect(
+      validateAuditPayload("integration.launch.redeem" as AuditActionKey, {
+        issuerId: "issuer-1",
+        examId: "exam-1",
+        sessionId: "session-1",
+        supersededSessionId: null,
+      }),
+    ).toMatchObject({ issuerId: "issuer-1", sessionId: "session-1" });
+    expect(() =>
+      validateAuditPayload("integration.launch.redeem" as AuditActionKey, {
+        issuerId: "issuer-1",
+        examId: "exam-1",
+        sessionId: "session-1",
+        supersededSessionId: null,
+        grant: "eyJhbGciOiJSUzI1NiJ9.launch-grant-body",
+      }),
+    ).toThrow();
+  });
+
+  it("records what JIT provision created with the grant and binding ids (D6 :1233-1236 / D12 :1934)", () => {
+    expectModeDActionsRegistered();
+    expect(
+      validateAuditPayload("integration.jit.provision" as AuditActionKey, {
+        issuerId: "issuer-1",
+        launchGrantId: "grant-1",
+        bindingId: "binding-1",
+        examId: "exam-1",
+        createdProfile: true,
+        createdBinding: true,
+        createdEnrollment: true,
+      }),
+    ).toMatchObject({ issuerId: "issuer-1", launchGrantId: "grant-1" });
+  });
+
+  it("records the federated candidate provision with source=federated and no fields blob (D12 :1929)", () => {
+    expectModeDActionsRegistered();
+    expect(
+      validateAuditPayload(
+        "integration.candidate.provision" as AuditActionKey,
+        {
+          candidateProfileId: "profile-1",
+          source: "federated",
+        },
+      ),
+    ).toMatchObject({ candidateProfileId: "profile-1", source: "federated" });
+    // D12 redline (:1943-1951): candidate_profiles.fields never enters audit.
+    expect(() =>
+      validateAuditPayload(
+        "integration.candidate.provision" as AuditActionKey,
+        {
+          candidateProfileId: "profile-1",
+          source: "federated",
+          fields: { student_number: "20240001" },
+        },
+      ),
+    ).toThrow();
+  });
+
+  it("records request line, requester and basis on the federated recovery handoff pair (D12 :1937)", () => {
+    expectModeDActionsRegistered();
+    for (const action of [
+      "admission.session.recover.propose",
+      "admission.session.recover.approve",
+    ] as const) {
+      expect(
+        validateAuditPayload(action as AuditActionKey, {
+          examId: "exam-1",
+          recoveryRequestId: "request-1",
+          requestedBy: "staff-user-1",
+          verificationBasis: "phone call with the candidate",
+        }),
+      ).toMatchObject({
+        recoveryRequestId: "request-1",
+        requestedBy: "staff-user-1",
+      });
+    }
+  });
+
+  it("records the exam-binding JIT before/after values (D12 :1930)", () => {
+    expectModeDActionsRegistered();
+    expect(
+      validateAuditPayload(
+        "integration.exam_binding.update" as AuditActionKey,
+        {
+          issuerId: "issuer-1",
+          examId: "exam-1",
+          examBindingId: "exam-binding-1",
+          previousAllowJitEnrollment: false,
+          allowJitEnrollment: true,
+        },
+      ),
+    ).toMatchObject({
+      examBindingId: "exam-binding-1",
+      previousAllowJitEnrollment: false,
+      allowJitEnrollment: true,
+    });
+  });
+
+  it("leaves the PR-5 result-integration rows unregistered in this slice", () => {
+    for (const action of [
+      "integration.pull_key.rotate",
+      "integration.result_delivery.dead",
+      "integration.result_delivery.cancel",
+      "integration.result_delivery.requeue",
+      "integration.result.pull",
+    ]) {
+      expect(
+        action in AUDIT_ACTION_DEFINITIONS,
+        `${action} belongs to the PR-5 slice and must stay unregistered here`,
+      ).toBe(false);
+    }
+  });
+});

@@ -17,11 +17,12 @@ import {
  * never by a second authority. Expected values are pinned here as literals.
  */
 describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
-  it("exposes the trial pair plus independently appendable provisional admission", () => {
+  it("exposes the trial pair plus the independently appendable provisional and federated admission", () => {
     expect(BOOTSTRAP_CAPABILITY_APPENDIX).toEqual([
       "admission.roster",
       "attempt.single_device",
       "admission.provisional",
+      "admission.federated",
     ]);
     for (const capability of BOOTSTRAP_CAPABILITY_APPENDIX) {
       expect(SUPPORTED_PRODUCT_CAPABILITIES).toContain(capability);
@@ -44,6 +45,30 @@ describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
     expect(
       resolveBootstrapCapabilityAppendix(["admission.provisional"]),
     ).toEqual(["admission.provisional"]);
+  });
+
+  it("resolves federated admission on its own (group-wise pairing, ADR-031 D11.1 / PR-4)", () => {
+    // Federated launch belongs to NO append group: like provisional
+    // admission, it is independently appendable and a single-member-less
+    // group never triggers the pairing check. It depends on neither roster
+    // nor single-device enablement.
+    expect(resolveBootstrapCapabilityAppendix(["admission.federated"])).toEqual(
+      ["admission.federated"],
+    );
+  });
+
+  it("resolves federated admission together with the roster pair in catalog order", () => {
+    expect(
+      resolveBootstrapCapabilityAppendix([
+        "admission.federated",
+        "attempt.single_device",
+        "admission.roster",
+      ]),
+    ).toEqual([
+      "admission.roster",
+      "admission.federated",
+      "attempt.single_device",
+    ]);
   });
 
   it("resolves provisional together with the full roster pair in catalog order", () => {
@@ -91,14 +116,16 @@ describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
   });
 
   it("rejects an unknown or future capability, naming the offender", () => {
+    // admission.federated left this negative when PR-4 registered it; the
+    // external-result id stays future until PR-5 (ADR-031 D11.1).
     expect(() =>
       resolveBootstrapCapabilityAppendix([
         "admission.roster",
         "attempt.single_device",
-        "admission.federated",
+        "integration.external_result",
       ]),
     ).toThrow(
-      /Unknown or future product capability in the append list: "admission\.federated"/,
+      /Unknown or future product capability in the append list: "integration\.external_result"/,
     );
   });
 
