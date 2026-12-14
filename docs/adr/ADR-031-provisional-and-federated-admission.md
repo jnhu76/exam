@@ -17,13 +17,58 @@ Mode C（临时/匿名准入）与 Mode D（联邦外部发起），以及 Mode 
   发现已在 `13bd0fcc` 修正后随本 ACCEPTED 提交落地。
 - 本文声明的 `amends ADR-030`（六个具名范围）与 `amends ADR-010`（外部
   签发方只读主体）随本 ACCEPTED 文本一并生效。
-- **本文仍是 Design-Only：尚未实现。** 临时票据、LaunchGrant、签发方、外部
-  绑定、外部结果 Outbox 与投递循环在产品代码中零写入；三个产品能力
-  （`admission.provisional`、`admission.federated`、
-  `integration.external_result`）仍不得引用为已支持能力（EXSEM-019 纪律）。
-  实现切片按「Acceptance / stop conditions」逐条以真实 PostgreSQL 证明。
+- **实现状态（2026-12-14 修订）：Mode C 已实现；Mode D 与外部结果集成仍为
+  Design-Only。** Mode C 随 PR [#1099](https://github.com/jnhu76/exam/pull/1099)
+  合入 `master`（merge commit `146d387d`；落地范围见下方 2026-12-14 修订）。
+  LaunchGrant、签发方、外部绑定、外部结果 Outbox 与投递循环在产品代码中
+  零写入；`admission.federated` 与 `integration.external_result` 仍不得引用
+  为已支持能力（EXSEM-19 纪律）。实现切片按「Acceptance / stop
+  conditions」逐条以真实 PostgreSQL 证明。
 - Mode A 在途连续性与账号/名册性能包络不由本文覆盖，由 follow-up Issue
   [#1097](https://github.com/jnhu76/exam/issues/1097) 承接，#645 保持 OPEN。
+
+**2026-12-14 修订（Mode C 落地状态与 PR-3 裁决 R1–R7 落点）。** 本修订不改变
+任何机制条款，只按落地事实收敛 Design-Only 声明并记录 PR-3 的编排裁决；Owner
+确认与 D2.4 核对记录见 PR #1099 的裁决评论
+（https://github.com/jnhu76/exam/pull/1099#issuecomment-7685839291）。
+
+- **Mode C 已实现**，随 PR [#1099](https://github.com/jnhu76/exam/pull/1099)
+  合入 `master`（merge commit `146d387d`）。落地范围是 D1 的 Mode C 部分与
+  D2 的 Mode C 条款：临时票据签发 / 撤销 / 兑换 / 已消费票据恢复
+  （D2.2–D2.4、D2.7）、档案可见性与单一展示投影（D2.5）、账号轴单调绑定与
+  持票核验（D2.6 账号轴）、成绩与导出（D2.8）、`admission.provisional` 能力
+  登记与按组配对（D11.1）、清场的唯一实现与草稿 PATCH 组合层端口
+  （D2.5 / D11.2）、审计 `credentialKind` 与 `req.body.token` 脱敏及会话
+  文案去「名册」（D12 的 Mode C 部分）、迁移 `0055_provisional_admission.sql`
+  （D13 第 1–4 项的 Mode C 部分）、D14 的 PROVISIONAL 包络与真实 PostgreSQL
+  测量。D2.6 外部身份轴、D2.7 联邦恢复与 D2.8 外部结果入队仍属 Mode D / D8，
+  随 PR-4 / PR-5 落地。逐条证据见 PR #1099 正文与其「任务书 ↔ ADR-031 对账」。
+- **Mode D 与外部结果集成仍未实现**：LaunchGrant、签发方、外部绑定、外部
+  结果 Outbox 与投递循环在产品代码中零写入；`admission.federated` 与
+  `integration.external_result` 仍不得引用为已支持能力（EXSEM-19）。正文与
+  #645 追溯表中的「获准后」「实现待后续 PR」字样，对 Mode C 部分自本修订起
+  以 PR #1099 的落地证据为准；对 Mode D / D8 部分仍指尚未实现。
+- **PR-3 编排裁决 R1–R7（Owner 2026-12-14 逐项确认，全部接受保守默认值）**：
+  R1 不改 `config/architecture-policy.mjs` 与 `check-architecture*`，Mode C 的
+  account-only 边界由既有规则加读源码的钉扎测试执行，D11.3 的扩展留给
+  Mode D 切片；R2 成绩交付发布门保持 as-built（`export.ts` 的
+  `requireRosterAdmission && !resultsPublishedAt` 判据），含临时考生的非名册
+  考试是否加发布门为后续产品裁决；R3 PR-3 只登记 `admission.provisional`，
+  另两个能力分别随 PR-4 / PR-5 的运行时切片登记；R4 不新增考生端恢复页面，
+  D14 的「浏览器重启后临时持票重签」腿记为缺口，恢复行为以 API + 真实
+  PostgreSQL 证据证明；R5 列表读面由调用方传入档案来源，投影不做逐行查询；
+  R6 全量运行失败按登记册登记（OBS-2026-12-13-001、OBS-2026-12-14-001，均
+  OPEN；STEP 8 聚合复审为 follow-up）；R7 草稿 PATCH 的清场经组合层端口注入
+  （`admissionClearance.ts` 唯一实现 + `apiSurface` 接线 + 边界钉扎测试），
+  D11.3 对该缝的统一决定——保留端口并补 `testHelpers.ts`，或将 `exam.ts`
+  纳入 allow 清单——随 PR-4 修订 D11.3 时裁决。
+- **D2.4 兑换状态门核对（Owner 2026-12-14，分支 B）**：D2.4 的同形失败列表
+  只拒绝 `canceled` / `archived`；`unpublish → draft` 期间已签发临时票据的
+  兑换不违反本文（`published | open` 仅是 D2.3 的签发校验点），as-built 与
+  本文一致，无代码改动。
+- 控制台临时票据 TTL 固定 3600s、test-flakes STEP 8 聚合复审与本修订的
+  follow-up 登记见 #645 评论
+  （https://github.com/jnhu76/exam/issues/645#issuecomment-7685834079）。
 
 **独立评审已完成并归档。** 本 ADR 由未参与撰写的评审上下文完成独立语义评审、
 独立安全威胁分析与引用核对；轮次与结论见
@@ -38,7 +83,7 @@ Mode B（名册）的权威是 ADR-030，本文不重述、不改写其条款。
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-12-12（proposed → accepted 同日） |
+| Date | 2026-12-12（proposed → accepted 同日；2026-12-14 Mode C 落地修订见 Status） |
 | Decision owners | jnhu76 |
 | Tracking | [#645](https://github.com/jnhu76/exam/issues/645)（产品问题与设计合同）、[#678](https://github.com/jnhu76/exam/issues/678)（能力组合载体） |
 | Related | #587（账号登录 Argon2 包络，正交） |
