@@ -76,9 +76,11 @@ export const errorMessages = {
   // ADR-030 D3 (2026-12-10 revision): the two dual-principal / session-ended
   // decisions the browser must be able to branch on without guessing. The
   // 401 code is selected by PRESENTED COOKIES, never by row existence.
-  ADMISSION_SESSION_ENDED: "本次名册会话已结束，请重新入场或联系考务",
+  // ADR-031 D12: provenance-neutral copy (a provisional session is not a
+  // roster session).
+  ADMISSION_SESSION_ENDED: "本次会话已结束，请重新入场或联系考务",
   ACCOUNT_SESSION_ACTIVE: "当前浏览器已登录账号，请先退出账号",
-  ADMISSION_SESSION_ACTIVE: "当前浏览器已有进行中的名册会话，请先退出当前会话",
+  ADMISSION_SESSION_ACTIVE: "当前浏览器已有进行中的会话，请先退出当前会话",
 } as const;
 
 /** Union type of all valid error message codes. */

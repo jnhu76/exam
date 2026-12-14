@@ -10,6 +10,7 @@ import { buildErrorResponse } from "../lib/errorResponse.js";
 import { healthResponseSchema, readyResponseSchema } from "./healthSchema.js";
 import { registerApiRouteModules } from "./registerApiRouteModules.js";
 import { sendResourceNotFound } from "../plugins/rootNotFoundBoundary.js";
+import admissionClearancePortPlugin from "../plugins/admissionClearancePort.js";
 
 /**
  * The single Fastify scope that owns the whole /api namespace.
@@ -45,6 +46,11 @@ const apiSurfacePlugin: FastifyPluginAsync = async (api) => {
   // Rate limiting first: its onRoute hook must run before any route in this
   // scope registers so per-route `config.rateLimit` overrides are observed.
   await api.register(rateLimitPlugin);
+
+  // Composition-layer ports consumed by account-only route modules. The
+  // draft PATCH clearance is admission-owned code; `exam.ts` sees only the
+  // Fastify decoration, never the admission implementation (R1/D11.3).
+  await api.register(admissionClearancePortPlugin);
 
   // GET /health — public liveness probe. External contract: GET /api/health.
   api.get(

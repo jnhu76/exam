@@ -25,6 +25,7 @@ import { schema } from "@exam/db/schema/pg";
 import { eq } from "drizzle-orm";
 import { hashPassword } from "@exam/auth/password";
 import { signJWT, verifyJWT } from "@exam/auth/session";
+import { hashToken } from "@exam/auth/tokens";
 import { createHmac } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import userRoutes from "./user.js";
@@ -41,6 +42,131 @@ function extractCookieValue(
 ): string | undefined {
   const match = cookieHeader.match(new RegExp(`${name}=([^;]+)`));
   return match?.[1];
+}
+
+type AuthTestContext = Awaited<ReturnType<typeof buildTestApp>>;
+
+/**
+ * Seeds one admission-session identity for /auth/me without going through
+ * redemption: a profile of the requested source, an optional roster row (with
+ * frozen snapshot), the credential that granted the session, and the session
+ * row whose digest matches the presented cookie token.
+ */
+async function seedAdmissionSessionIdentity(
+  ctx: AuthTestContext,
+  opts: {
+    source: "roster" | "provisional";
+    token: string;
+    userId?: string | null;
+    rosterSnapshotName?: string;
+  },
+): Promise<{ profileId: string; sessionId: string }> {
+  const now = new Date();
+  const courseId = crypto.randomUUID();
+  await ctx.db.insert(schema.courses).values({
+    id: courseId,
+    organizationId: ctx.org.id,
+    name: "Auth Display Course",
+    code: `ADC-${courseId.slice(0, 8)}`,
+    description: "",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const examId = crypto.randomUUID();
+  await ctx.db.insert(schema.exams).values({
+    id: examId,
+    organizationId: ctx.org.id,
+    title: "Auth Display Exam",
+    description: "",
+    courseId,
+    status: "published",
+    timingMode: "timed_window",
+    durationMinutes: 60,
+    openAt: now,
+    closeAt: new Date(now.getTime() + 86_400_000),
+    passingScore: 0,
+    totalScore: 50,
+    questionSelectionMode: "manual",
+    questionIds: [],
+    questionSnapshot: [],
+    controlFlags: {
+      shuffleQuestions: false,
+      shuffleOptions: false,
+      detectTabSwitch: false,
+      disableCopyPaste: false,
+      requireQueue: false,
+      requireRosterAdmission: true,
+      requireSingleActiveDevice: false,
+      restrictIp: false,
+      requireLockdown: false,
+      showResultImmediately: true,
+    },
+    retakePolicy: "unlimited",
+    scoreStrategy: "highest",
+    maxAttempts: 1,
+    createdAt: now,
+    updatedAt: now,
+  } as never);
+
+  const profileId = crypto.randomUUID();
+  await ctx.db.insert(schema.candidateProfiles).values({
+    id: profileId,
+    organizationId: ctx.org.id,
+    userId: opts.userId ?? null,
+    fields: {},
+    source: opts.source,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  let rosterEntryId: string | null = null;
+  if (opts.rosterSnapshotName !== undefined) {
+    rosterEntryId = crypto.randomUUID();
+    await ctx.db.insert(schema.examRosterEntries).values({
+      id: rosterEntryId,
+      organizationId: ctx.org.id,
+      examId,
+      registrationKey: `auth-display-${profileId}`,
+      snapshot: { name: opts.rosterSnapshotName },
+      candidateProfileId: profileId,
+      status: "claimed",
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  const credentialId = crypto.randomUUID();
+  await ctx.db.insert(schema.admissionCredentials).values({
+    id: credentialId,
+    organizationId: ctx.org.id,
+    examId,
+    rosterEntryId,
+    tokenDigest: hashToken(`credential-${crypto.randomUUID()}`),
+    issuedAt: now,
+    expiresAt: new Date(now.getTime() + 86_400_000),
+    issuedBy: ctx.admin.id,
+    operationId: `auth-display-${credentialId}`,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const sessionId = crypto.randomUUID();
+  await ctx.db.insert(schema.admissionSessions).values({
+    id: sessionId,
+    organizationId: ctx.org.id,
+    examId,
+    rosterEntryId,
+    candidateProfileId: profileId,
+    tokenDigest: hashToken(opts.token),
+    issuedAt: now,
+    expiresAt: new Date(now.getTime() + 86_400_000),
+    createdByCredentialId: credentialId,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  return { profileId, sessionId };
 }
 
 describe("auth routes", () => {
@@ -584,6 +710,85 @@ describe("auth routes", () => {
     // primary role is Candidate. A presetFor("Candidate") fallback would
     // miss this.
     expect(body.capabilities).toContain("exam.view");
+  });
+
+  it("GET /api/auth/me renders the provisional placeholder and source short code for an unbound session", async () => {
+    const sessionToken = `admission-${crypto.randomUUID()}`;
+    const { profileId } = await seedAdmissionSessionIdentity(ctx, {
+      source: "provisional",
+      token: sessionToken,
+    });
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({
+      id: profileId,
+      name: "临时考生",
+      username: `provisional-${profileId.slice(0, 8)}`,
+      role: "Candidate",
+    });
+    expect(res.json().name).not.toBe("-");
+    expect(res.json().name).not.toBe("名册考生");
+  });
+
+  it("GET /api/auth/me renders the bound account name for a provisional session", async () => {
+    const userId = crypto.randomUUID();
+    const now = new Date();
+    await ctx.db.insert(schema.users).values({
+      id: userId,
+      organizationId: ctx.org.id,
+      username: `provisional-bound-${userId}`,
+      passwordHash: "hash",
+      name: "绑定账号姓名",
+      role: "Candidate",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const sessionToken = `admission-${crypto.randomUUID()}`;
+    const { profileId } = await seedAdmissionSessionIdentity(ctx, {
+      source: "provisional",
+      token: sessionToken,
+      userId,
+    });
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({
+      id: profileId,
+      name: "绑定账号姓名",
+    });
+    expect(res.json().name).not.toBe("临时考生");
+    expect(res.json().name).not.toBe("名册考生");
+  });
+
+  it("GET /api/auth/me keeps the roster snapshot and roster short code for an unbound roster session", async () => {
+    const sessionToken = `admission-${crypto.randomUUID()}`;
+    const { profileId } = await seedAdmissionSessionIdentity(ctx, {
+      source: "roster",
+      token: sessionToken,
+      rosterSnapshotName: "名册冻结姓名",
+    });
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      cookies: { "admission-session": sessionToken },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({
+      id: profileId,
+      name: "名册冻结姓名",
+      username: `roster-${profileId.slice(0, 8)}`,
+    });
   });
 
   it("PATCH /api/auth/me/profile rejects empty name", async () => {

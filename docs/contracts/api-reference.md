@@ -142,7 +142,7 @@
 
 ### GET /auth/me
 
-**权限**: 需要认证（账号 Cookie，或名册凭证会话的 `admission-session` Cookie）
+**权限**: 需要认证（账号 Cookie，或准入会话的 `admission-session` Cookie；准入会话可以是名册或临时凭证会话）
 
 **响应** (200):
 
@@ -158,7 +158,8 @@
 }
 ```
 
-`principal` 是客户端区分会话生命周期的**唯一**判别字段（`role` 与 `name` 对两类会话看起来相同，`capabilities` 只是授权输入）：`user` 为账号会话；`candidate_session` 为名册凭证会话（ADR-030 D3）——`id` 为考生档案 id、`name` 为名册快照姓名、`role` 恒为 `Candidate`，且无法自行重新登录。
+`principal` 是客户端区分会话生命周期的**唯一**判别字段（`role` 与 `name` 对两类会话看起来相同，`capabilities` 只是授权输入）：`user` 为账号会话；`candidate_session` 为准入会话（ADR-030 D3 / ADR-031 D2.5）——`id` 为考生档案 id、`role` 恒为 `Candidate`，且无法自行重新登录。`candidate_session` 的展示名走统一投影：已绑定账号时为同机构 `users.name`；未绑定时为名册冻结快照姓名，没有快照则按档案来源显示 `名册考生` / `临时考生` / `外部考生`。`username` 是按来源合成的展示短码（`roster-<candidateProfileId 前 8 位>`、`provisional-…`、`federated-…`），只用于展示与考务控制台区分，不是入场或恢复的 selector。
+
 ---
 
 ### PATCH /auth/me/password
@@ -774,6 +775,18 @@
 
 ---
 
+### PATCH /exams/:id
+
+**权限**: Admin / Teacher（Teacher 受课程分配范围限制）
+
+草稿可完整编辑；已发布考试仅允许调整 `openAt` / `closeAt`（发布后控制标志与题目快照冻结）。
+
+**响应** (200): 更新后的考试对象（`ExamSchema`；不含 `GET /exams/:id` 的 `stats` / `participants` 扩展字段）。
+
+**响应** (409): 草稿 PATCH 将合并后的 `controlFlags.requireRosterAdmission` 由 `false` 置为 `true`，但该考试仍有可兑换的临时票据、仍活跃的临时/联邦会话、处于 `in_progress`/`disrupted` 的临时/联邦 attempt，或已批准未领取的临时/联邦恢复请求。该检查与 `POST /exams/:examId/roster-admission/enable` 使用同一实现，在同一考试行锁下以 READ COMMITTED 运行，返回同形 `RESOURCE_CONFLICT`（ADR-031 D2.5）。
+
+---
+
 ### POST /exams/:id/publish
 
 **权限**: Admin
@@ -858,6 +871,59 @@
 
 ## 考生准入
 
+### POST /exams/:examId/admission-credentials
+
+**权限**: Admin（`exam.admission.credential.issue`，考试范围）
+
+签发一次性准考凭证。仅 SHA-256 摘要入库；明文 `token` 只在首次签发的响应中出现一次，相同 `operationId` 的重试返回同一凭据且 `token` 为 `null`。请求体是判别联合（ADR-031 D2.3）：
+
+- 名册形态（线格式不变）：`{ "rosterEntryId": "<uuid>", "operationId": "...", "ttlSeconds": 3600 }`
+- 临时形态：`{ "kind": "provisional", "operationId": "...", "ttlSeconds": 3600 }`。仅适用于状态为 `published`/`open` 且未开启 `requireRosterAdmission` 的考试；`expiresAt` 不得晚于该考试的入场窗口；部署能力上限必须允许 `admission.provisional`。
+
+**响应** (201): `{ "credentialId": "...", "examId": "...", "rosterEntryId": "<uuid>" | null, "expiresAt": "...", "token": "..." | null, "newlyIssued": true | false }`。临时凭据的 `rosterEntryId` 为 `null`。
+
+**响应** (400): 请求体不是上述两种形态之一（包括显式出现且不为 `provisional` 的 `kind`）；或临时形态通过请求体校验但部署能力上限未允许 `admission.provisional`（`VALIDATION_ERROR`，`details.capability` 指出该能力）。
+
+**响应** (404): 考试或名册行不存在、或不属于当前机构。
+
+**响应** (409): 名册行已撤销；临时形态的考试状态、`requireRosterAdmission` 或入场时效窗口不符；相同 `operationId` 已绑定到另一场考试或另一种形态（`roster_entry_id` 是否为空；同考试同形态的重复请求按幂等重试返回既有凭据），同形冲突，不泄露既有凭据。
+
+### DELETE /exams/:examId/admission-credentials/:credentialId
+
+**权限**: Admin（`exam.admission.credential.revoke`，考试范围）
+
+撤销尚未兑换的凭据，只阻止后续兑换，不影响已兑换的会话或作答。已消费或已撤销的凭据返回同形 `409 RESOURCE_CONFLICT`；已消费行不会被写入 `revoked_at`。
+
+**响应** (200): `{ "revoked": true, "id": "credential-uuid" }`。
+
+**响应** (404): 凭据不存在或不属于当前机构。
+
+### GET /exams/:examId/admission-credentials
+
+**权限**: Admin（`exam.admission.credential.revoke`，考试范围）
+
+考务控制台的凭据读面。返回该考试的全部凭据行，不按来源过滤；`source` 由 `roster_entry_id` 在读取时派生（ADR-031 SI6），临时凭据的 `rosterEntryId` 为 `null`。任何 token 或摘要都不会出现在响应中。
+
+**响应** (200): `[{ "credentialId": "...", "rosterEntryId": "<uuid>" | null, "source": "roster" | "provisional", "status": "issued" | "consumed" | "revoked" | "expired", "issuedAt": "...", "expiresAt": "...", "consumedAt": "..." | null, "revokedAt": "..." | null }]`。
+
+### GET /exams/:examId/admission-sessions
+
+**权限**: Admin（`exam.admission.session.view`，考试范围）
+
+考务控制台的会话读面。返回该考试的全部会话行，不按来源过滤；`source` 由 `roster_entry_id` 派生，`credentialId` 是授予该会话的凭据（临时会话指向其临时凭据），`candidateShortCode` 是按来源合成的展示短码（如 `provisional-<profileId 前 8 位>`），只用于控制台单人处置区分，不是入场或恢复的 selector。任何会话 token 或摘要都不会出现在响应中。
+
+**响应** (200): `[{ "sessionId": "...", "rosterEntryId": "<uuid>" | null, "candidateProfileId": "...", "source": "roster" | "provisional", "credentialId": "<uuid>" | null, "candidateShortCode": "...", "boundAttemptId": "<uuid>" | null, "status": "active" | "revoked" | "expired" | "ended", "issuedAt": "...", "expiresAt": "...", "revokedAt": "..." | null }]`。
+
+### DELETE /exams/:examId/admission-sessions/:sessionId
+
+**权限**: Admin（`exam.admission.session.revoke`，考试范围）
+
+撤销当前应答授权（不是交卷）。已撤销的会话返回同形 `409 RESOURCE_CONFLICT`。
+
+**响应** (200): `{ "revoked": true, "id": "session-uuid" }`。
+
+**响应** (404): 会话不存在或不属于当前考试/机构。
+
 ### POST /admission-sessions/redeem
 
 **权限**: 可匿名调用（一次性准考凭证即证明；禁止把凭证放入 URL/query）
@@ -866,15 +932,67 @@
 
 **响应** (200): `{ "redeemed": true, "examId": "exam-uuid" }`。`admission-session` 令牌只通过 HttpOnly + SameSite=Strict Cookie 下发，响应体和 URL 均不包含令牌。
 
-**单浏览器单活跃名册会话**: 同一浏览器只保留一个 `admission-session`。请求已呈现**有效** `admission-session` 时，兑换第二场名册考试返回 `409 ADMISSION_SESSION_ACTIVE`，不消费凭证、不覆盖进行中考试的会话；需先调用 `POST /auth/logout` 结束当前名册会话再兑换。无效/已结束/已吊销的 Cookie 视为缺失，不阻塞新兑换。不得在同一浏览器同时驱动两场名册考试。
+兑换在准入模块内按凭据的 `roster_entry_id` 是否为空分流（ADR-031 D2.4），前台线格式与 Cookie 传输不变：
 
-**响应** (409): 凭证、名册、考试或部署能力不可用时统一返回 `RESOURCE_CONFLICT`（同形，不区分具体原因）；有效账号会话返回 `ACCOUNT_SESSION_ACTIVE`；已有有效名册会话返回 `ADMISSION_SESSION_ACTIVE`。
+- **名册票据**：考试必须已声明 `requireRosterAdmission`，部署上限必须允许 `admission.roster`；事务内除凭据 CAS 外还对名册行加锁复核。
+- **临时票据**（`rosterEntryId` 为空）：考试不得为 `canceled`/`archived`、不得声明 `requireRosterAdmission`，部署上限必须允许 `admission.provisional`；事务内在考试行锁下复核上述状态后，正向插入 `candidate_profiles(source='provisional', userId=NULL)`、收敛 enrollment、创建 `roster_entry_id` 为空的会话并写同事务审计。同一票据并发兑换恰有一个赢家。
 
-**响应** (503): `AUTHZ_UNAVAILABLE`（账号或名册会话状态无法判定时 fail-closed）。
+**单浏览器单活跃会话**: 同一浏览器只保留一个 `admission-session`。请求已呈现**有效** `admission-session` 时，兑换第二场准入考试返回 `409 ADMISSION_SESSION_ACTIVE`，不消费凭证、不覆盖进行中考试的会话；需先调用 `POST /auth/logout` 结束当前会话再兑换。无效/已结束/已吊销的 Cookie 视为缺失，不阻塞新兑换。
+
+**响应** (409): 凭证、名册、考试（含 `canceled`/`archived`、`requireRosterAdmission` 不符）、部署能力不可用时统一返回 `RESOURCE_CONFLICT`（同形，不区分具体原因）；有效账号会话返回 `ACCOUNT_SESSION_ACTIVE`；已有有效准入会话返回 `ADMISSION_SESSION_ACTIVE`。
+
+**响应** (503): `AUTHZ_UNAVAILABLE`（账号或准入会话状态无法判定时 fail-closed）。
+
+### POST /admission-sessions/recovery-request
+
+**权限**: 可匿名调用（selector 不是 bearer；响应同形，不构成存在性 oracle）
+
+恢复选择器是判别联合（ADR-031 D2.7）：
+
+- 名册形态：`{ "examId": "<uuid>", "registrationKey": "<名册注册键>" }`，仅在考试开启 `requireRosterAdmission` 时可用。
+- 临时形态：`{ "examId": "<uuid>", "token": "<已消费的临时票据>" }`。票据只作为 selector，**不再作为入场 proof**；票据自身的 `expires_at` 不参与（过期只阻止兑换）。服务器按摘要找到**已消费**且属于该考试的临时票据，取该票据创建的最近会话（含重签后的会话），把请求行绑定到 `candidateProfileId` + `previousSessionId` 且 `rosterEntryId` 为 `null`。临时形态**不要求**考试开启 `requireRosterAdmission`（该标志由审批/领取拒绝继续，而不是拒绝建立请求）。
+
+**响应** (200): `{ "requestId": "<uuid>", "expiresAt": "..." }`，证明由 HttpOnly `recovery-device` Cookie 交付。未知、未消费（含已撤销）、名册票据误用于临时形态、别的考试、或没有历史会话的 selector 返回**同一形状**且不落行。
+
+**响应** (400): 请求体不是上述两种形态之一。
+
+### POST /exams/:examId/admission-sessions/recovery-requests/:requestId/approve
+
+**权限**: Admin（`exam.admission.session.reissue`，考试范围）
+
+审批恢复请求。请求体**只**接受 `{ "verificationBasis": "..." }`（strict；不接受 `sessionId`，操作员不能改指会话，带 `sessionId` 返回 400 `VALIDATION_ERROR`）。审批对象是请求行已绑定的考生与会话；服务器始终复核请求未审批/未领取/未过期，随后先吊销该考生该场考试的全部未吊销会话，再写 `approvedAt`/`approvedBy`/`verificationBasis`；审计 `admission.session.reissue` 记录 `credentialKind` 与 `verificationBasis`，不含任何 token 或摘要。
+
+按请求形态分支（ADR-031 D7 只把**临时** D2.7 复核纳入统一锁序；名册路径不在该表内）：
+
+- **临时请求**（请求行 `rosterEntryId` 为空）：按考试行 → 档案 → 会话取锁后重判，考试不得为 `canceled`/`archived`、不得开启 `requireRosterAdmission`，且授予凭据的 `roster_entry_id` 必须为空（来源是临时票据）。事务以 READ COMMITTED 运行，使锁后重判看到并发提交。任一不满足即 409。
+- **名册请求**：保持 ADR-030 D3 的 as-built 形状，不**显式**取考试行/档案/会话锁，也不做上述考试状态、flag 与来源判断；请求行重锁/CAS 与吊销（`admission_sessions` 的 UPDATE）仍在同一事务内。
+
+**响应** (200): `{ "approved": true, "requestId": "<uuid>" }`（不返回令牌，也不 Set-Cookie 会话）。
+
+**响应** (400): 缺少/为空的 `verificationBasis`，或出现 `sessionId` 等其他字段。
+
+**响应** (404): 请求不存在或不属于该考试/机构。
+
+**响应** (409): 已审批、已领取、已过期，请求行没有绑定 candidate/previous（无会话可吊销/审计），或临时请求在审批时考试已 `canceled`/`archived`、已开启 `requireRosterAdmission`、或授予凭据不是临时票据。
 
 ### POST /admission-sessions/recovery-claim
 
+**权限**: 可匿名调用（`recovery-device` Cookie 是领取证明；令牌只经 HttpOnly Cookie 交付）
+
+一次性消费已审批的恢复请求，签发新的准入会话。审批与领取是两个事务，因此领取**重新执行**授权判定：请求仍为已批准、未消费、未过期，`recovery-device` 摘要相符。按请求形态分支（D7 只把临时 D2.7 领取纳入统一锁序）：
+
+- **临时请求**：在考试行 → 档案 → 会话的锁序下重判，考试不是 `canceled`/`archived`、未开启 `requireRosterAdmission`，且该考生该场考试没有其它未吊销会话（自然结束但未撤销的会话也算）；事务以 READ COMMITTED 运行，使锁后重判看到并发领取已提交的新会话。持有考试行锁时插入 `bound_attempt_id` 非空的会话，会与引擎的“attempt 行 → 考试行”反向边成环；PostgreSQL 以 `40P01` 中止其中一侧，领取事务由 `executeInTransaction` 幂等重试。
+- **名册请求**：保持 ADR-030 D3 的 as-built 形状（不在 D7 表内），不显式取考试行/档案/会话锁，也不做上述临时的考试状态/flag/其它会话判断；请求的一次性消费仍由请求行 CAS 仲裁。
+
+两种形态都复制原凭据的 `createdByCredentialId`，并绑定该考生在该场考试处于 `in_progress`/`disrupted` 的 attempt。
+
 同一单槽约束：请求已呈现有效 `admission-session` 时返回 `409 ADMISSION_SESSION_ACTIVE`，不覆盖旧会话。
+
+**响应** (200): `{ "reissued": true, "examId": "<uuid>" }`；新会话令牌只经 HttpOnly `admission-session` Cookie 交付，`recovery-device` 被清除。
+
+**响应** (409): 未知、未审批、已消费、已过期、device Cookie 不符、请求行没有绑定 candidate/previous（无会话可交付），或临时请求的考试/标志/会话条件不满足；统一同形 `RESOURCE_CONFLICT`。
+
+**响应** (503): `AUTHZ_UNAVAILABLE`（账号或准入会话状态无法判定时 fail-closed）。
 
 ---
 

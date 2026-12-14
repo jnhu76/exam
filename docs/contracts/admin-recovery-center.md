@@ -588,8 +588,11 @@ GET /admin/recovery/attempts/:attemptId
 
   candidateSummary: {
     id,
-    displayName,           // resolved from same-org CandidateProfile → User;
-                           // a broken resolution fails closed as 503
+    displayName,           // account name → the incident exam's frozen roster
+                           // snapshot (only when the candidate's snapshots
+                           // for that exam are unambiguous) → source-specific
+                           // placeholder. A BOUND profile whose same-org User
+                           // is unresolvable fails closed as 503
                            // AUTHZ_UNAVAILABLE (see error mapping) — never
                            // an empty-name fallback
   },
@@ -694,9 +697,11 @@ GET /admin/recovery/attempts/:attemptId
   `RESOURCE_NOT_FOUND`
 - Broken parent relationship (Exam, Enrollment, Candidate missing or
   cross-org) → 503 `AUTHZ_UNAVAILABLE`
-- Broken CandidateProfile → User resolution (same-org profile missing or
-  User deleted) → 503 `AUTHZ_UNAVAILABLE` (fail-closed, not partial
-  projection)
+- A BOUND CandidateProfile whose same-org User is missing or foreign-org →
+  503 `AUTHZ_UNAVAILABLE` (fail-closed, not partial projection). An unbound
+  profile (`user_id IS NULL`) is expected: it projects the incident exam's
+  frozen roster snapshot, or the source-specific placeholder when that exam
+  has no unambiguous snapshot.
 - Caller lacks `incident.recovery.view` → 403 `PERMISSION_DENIED`
 
 **Semantic boundary — timeAdjustments vs timeAdjustmentSummaries:**

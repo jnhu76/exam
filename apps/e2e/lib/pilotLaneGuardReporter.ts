@@ -1,9 +1,9 @@
 import type { Reporter, TestCase, TestResult } from "@playwright/test/reporter";
 
 /**
- * W5-b roster pilot lane guard.
+ * Admission pilot lane guard (roster + single-device + provisional).
  *
- * The pilot lane runs with `PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device`
+ * The pilot lane runs with `PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device,admission.provisional`
  * and names the pilot specs explicitly. A skipped pilot test means the lane
  * did not actually exercise what it claims (e.g. the public-config probe
  * returned "disabled", or a spec opted out) — that must FAIL the lane, never
@@ -25,7 +25,7 @@ export default class PilotLaneGuardReporter implements Reporter {
   onEnd(): void {
     if (this.skipped.length === 0) return;
     process.stderr.write(
-      `roster pilot lane: ${this.skipped.length} expected test(s) were skipped; ` +
+      `admission pilot lane: ${this.skipped.length} expected test(s) were skipped; ` +
         "the lane must run every named pilot spec:\n" +
         this.skipped.map((title) => `  - ${title}`).join("\n") +
         "\n",

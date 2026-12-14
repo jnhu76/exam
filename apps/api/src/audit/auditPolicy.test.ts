@@ -366,6 +366,7 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
         credentialId: "cred-1",
         operationId: "op-1",
         newlyIssued: true,
+        credentialKind: "roster",
         token: "secret",
       }),
     ).toThrow(); // strict object: no token can ever enter the audit row
@@ -376,6 +377,7 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
         credentialId: "cred-1",
         operationId: "op-1",
         newlyIssued: true,
+        credentialKind: "roster",
         tokenDigest: "0".repeat(64),
       }),
     ).toThrow();
@@ -386,12 +388,18 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
         credentialId: "cred-1",
         operationId: "op-1",
         newlyIssued: false,
+        credentialKind: "roster",
       }),
     ).toMatchObject({ newlyIssued: false });
   });
 
   it("binding events require the basis; rebind requires the reviewer; unbind pins the removed account", () => {
-    const base = { candidateProfileId: PROFILE, userId: USER_B };
+    // `source` is valid here so the rejection isolates the missing basis.
+    const base = {
+      candidateProfileId: PROFILE,
+      userId: USER_B,
+      source: "roster",
+    };
     expect(() =>
       validateAuditPayload(AuditAction.CandidateBindingBind, base),
     ).toThrow(); // basis is required (operator's 依据)
@@ -399,14 +407,16 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
       validateAuditPayload(AuditAction.CandidateBindingBind, {
         ...base,
         basis: "现场核验身份证明",
+        source: "roster",
       }),
-    ).toMatchObject({ basis: "现场核验身份证明" });
+    ).toMatchObject({ basis: "现场核验身份证明", source: "roster" });
     expect(
       validateAuditPayload(AuditAction.CandidateBindingClaim, {
         ...base,
         basis: "核验后认领名册档案",
+        source: "roster",
       }),
-    ).toMatchObject({ userId: USER_B });
+    ).toMatchObject({ userId: USER_B, source: "roster" });
 
     expect(
       validateAuditPayload(AuditAction.CandidateBindingUnbind, {
@@ -433,6 +443,75 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
     ).toMatchObject({ reviewerId: "reviewer-1", previousUserId: USER_A });
   });
 
+  it("binding events record the profile source; provisional bind adds the ticket evidence", () => {
+    const base = {
+      candidateProfileId: PROFILE,
+      userId: USER_B,
+      basis: "身份核验记录",
+    };
+    // ADR-031 D2.5/D13: bind and claim share this payload, and every binding
+    // event carries the profile's provenance (all four source values).
+    for (const source of [
+      "account",
+      "roster",
+      "provisional",
+      "federated",
+    ] as const) {
+      expect(
+        validateAuditPayload(AuditAction.CandidateBindingBind, {
+          ...base,
+          source,
+        }),
+      ).toMatchObject({ source });
+      expect(
+        validateAuditPayload(AuditAction.CandidateBindingClaim, {
+          ...base,
+          source,
+        }),
+      ).toMatchObject({ source });
+    }
+
+    // `source` is required: a binding row without provenance is unreadable
+    // for the Mode C audit ledger.
+    expect(() =>
+      validateAuditPayload(AuditAction.CandidateBindingBind, base),
+    ).toThrow();
+    expect(() =>
+      validateAuditPayload(AuditAction.CandidateBindingClaim, base),
+    ).toThrow();
+
+    // The consumed ticket's credentialId is the D2.6 verification evidence;
+    // it is optional (roster bind/claim events have no ticket).
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingBind, {
+        ...base,
+        source: "provisional",
+        credentialId: "cred-1",
+      }),
+    ).toMatchObject({ credentialId: "cred-1" });
+    expect(
+      validateAuditPayload(AuditAction.CandidateBindingClaim, {
+        ...base,
+        source: "roster",
+      }),
+    ).not.toHaveProperty("credentialId");
+
+    // Strict payload (D12): no plaintext ticket or digest is representable.
+    for (const forbidden of [
+      { token: "secret" },
+      { tokenDigest: "0".repeat(64) },
+    ]) {
+      expect(() =>
+        validateAuditPayload(AuditAction.CandidateBindingBind, {
+          ...base,
+          source: "provisional",
+          credentialId: "cred-1",
+          ...forbidden,
+        }),
+      ).toThrow();
+    }
+  });
+
   it("session.reissue is ACTIVE and records old/new pointers without a token", () => {
     expect(
       AUDIT_ACTION_DEFINITIONS[AuditAction.AdmissionSessionReissue].lifecycle,
@@ -446,25 +525,179 @@ describe("auditPolicy — roster admission & candidate binding payloads (ADR-030
       recoveryRequestId: "00000000-0000-4000-8000-000000000002",
       candidateProfileId: "00000000-0000-4000-8000-000000000003",
       previousSessionId: "00000000-0000-4000-8000-000000000004",
+      credentialKind: "roster",
+      verificationBasis: "考务现场核验持票人与新设备",
     };
     expect(
       validateAuditPayload(AuditAction.AdmissionSessionReissue, approval),
     ).toMatchObject(approval);
-    // The claim adds the delivered session pointer.
+    // The claim adds the delivered session pointer and carries no basis.
     expect(
       validateAuditPayload(AuditAction.AdmissionSessionReissue, {
         ...approval,
+        verificationBasis: undefined,
         newSessionId: "00000000-0000-4000-8000-000000000005",
       }),
     ).toMatchObject({
       previousSessionId: approval.previousSessionId,
       newSessionId: "00000000-0000-4000-8000-000000000005",
     });
+    // D2.7: a provisional approval records its kind and basis too.
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, {
+        ...approval,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({
+      credentialKind: "provisional",
+      verificationBasis: approval.verificationBasis,
+    });
+    // The kind is mandatory on BOTH halves of the shared action.
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, {
+        examId: approval.examId,
+        recoveryRequestId: approval.recoveryRequestId,
+        candidateProfileId: approval.candidateProfileId,
+        previousSessionId: approval.previousSessionId,
+      }),
+    ).toThrow();
     // Strict payload: no token/digest field can be recorded.
     expect(() =>
       validateAuditPayload(AuditAction.AdmissionSessionReissue, {
         ...approval,
         token: "secret",
+      }),
+    ).toThrow();
+  });
+});
+
+describe("admission provenance payloads (ADR-031 D2.2/D2.3/D12)", () => {
+  const EXAM_ID = "00000000-0000-4000-8000-000000000101";
+  const CREDENTIAL_ID = "00000000-0000-4000-8000-000000000102";
+  const ROSTER_ENTRY_ID = "00000000-0000-4000-8000-000000000103";
+  const SESSION_ID = "00000000-0000-4000-8000-000000000104";
+
+  it("credential.issue accepts an unrostered ticket with its provisional kind", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM_ID,
+        rosterEntryId: null,
+        credentialId: CREDENTIAL_ID,
+        operationId: "op-provisional-issue",
+        newlyIssued: true,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({
+      rosterEntryId: null,
+      credentialKind: "provisional",
+    });
+  });
+
+  it("credential.issue keeps the rostered shape and its roster kind", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM_ID,
+        rosterEntryId: ROSTER_ENTRY_ID,
+        credentialId: CREDENTIAL_ID,
+        operationId: "op-roster-issue",
+        newlyIssued: true,
+        credentialKind: "roster",
+      }),
+    ).toMatchObject({
+      rosterEntryId: ROSTER_ENTRY_ID,
+      credentialKind: "roster",
+    });
+  });
+
+  it("credential.issue requires the credential kind", () => {
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM_ID,
+        rosterEntryId: ROSTER_ENTRY_ID,
+        credentialId: CREDENTIAL_ID,
+        operationId: "op-missing-kind",
+        newlyIssued: true,
+      }),
+    ).toThrow();
+  });
+
+  it("credential.revoke accepts a null locator with the row kind and requires it", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRevoke, {
+        examId: EXAM_ID,
+        rosterEntryId: null,
+        credentialId: CREDENTIAL_ID,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({ rosterEntryId: null, credentialKind: "provisional" });
+
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialRevoke, {
+        examId: EXAM_ID,
+        rosterEntryId: ROSTER_ENTRY_ID,
+        credentialId: CREDENTIAL_ID,
+      }),
+    ).toThrow();
+  });
+
+  it("session.revoke requires the session's credential kind", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionRevoke, {
+        examId: EXAM_ID,
+        sessionId: SESSION_ID,
+        terminatedAdmissionId: null,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({ credentialKind: "provisional" });
+
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionSessionRevoke, {
+        examId: EXAM_ID,
+        sessionId: SESSION_ID,
+        terminatedAdmissionId: null,
+      }),
+    ).toThrow();
+  });
+});
+
+describe("admission.credential.redeem provenance (ADR-031 D2.4/D12)", () => {
+  const base = {
+    credentialId: "credential-1",
+    examId: "exam-1",
+    sessionId: "session-1",
+  };
+
+  it("accepts a provisional redemption with a null roster locator", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        ...base,
+        rosterEntryId: null,
+        credentialKind: "provisional",
+      }),
+    ).toMatchObject({
+      rosterEntryId: null,
+      credentialKind: "provisional",
+    });
+  });
+
+  it("accepts a roster redemption with credentialKind='roster'", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        ...base,
+        rosterEntryId: "roster-entry-1",
+        credentialKind: "roster",
+      }),
+    ).toMatchObject({
+      rosterEntryId: "roster-entry-1",
+      credentialKind: "roster",
+    });
+  });
+
+  it("rejects a redemption without credentialKind", () => {
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        ...base,
+        rosterEntryId: "roster-entry-1",
       }),
     ).toThrow();
   });

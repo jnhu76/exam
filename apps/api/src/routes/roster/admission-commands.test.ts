@@ -41,6 +41,14 @@ function usePairAppended(): void {
   resetResolvedProductConfigurationForTest();
 }
 
+/** Provisional issuance (ADR-031 D2.3) needs its own capability append. */
+function useAllAppended(): void {
+  process.env.PRODUCT_CAPABILITIES_APPEND =
+    "admission.roster,attempt.single_device,admission.provisional";
+  resetRuntimeConfigForTest();
+  resetResolvedProductConfigurationForTest();
+}
+
 function useDefaultCeiling(): void {
   delete process.env.PRODUCT_CAPABILITIES_APPEND;
   delete process.env.PRODUCT_PRESET;
@@ -376,6 +384,7 @@ describe("admission credential commands", () => {
       expect(Object.keys(metadata)).not.toContain("token");
       expect(Object.keys(metadata)).not.toContain("tokenDigest");
       expect(metadata.operationId).toBe(operationId);
+      expect(metadata.credentialKind).toBe("roster");
     }
     expect(
       (
@@ -384,6 +393,129 @@ describe("admission credential commands", () => {
         ) ?? rows[0]!
       ).id,
     ).toBeDefined();
+  });
+
+  it("replays an operationId reused for another roster row on the same exam and shape", async () => {
+    const other = await createExamRosterRepo(ctx.db).registerEntry(
+      tenantContext(),
+      {
+        examId,
+        registrationKey: `other-${randomUUID().slice(0, 8)}`,
+        snapshot: { name: "另一名考生" },
+        now: new Date(),
+      },
+    );
+    const operationId = `op-${randomUUID()}`;
+    const first = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/admission-credentials`,
+      payload: { rosterEntryId, operationId, ttlSeconds: 3_600 },
+      ...adminCookies(),
+    });
+    expect(first.statusCode, first.body).toBe(201);
+    const credentialId = first.json().credentialId as string;
+
+    // ADR-031 D2.3: the operation identity owns (examId, shape), not the
+    // roster row. The baseline roster retry with another row was a 201 replay
+    // of the existing credential; the new comparison must not tighten it.
+    const second = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/admission-credentials`,
+      payload: {
+        rosterEntryId: other.id,
+        operationId,
+        ttlSeconds: 3_600,
+      },
+      ...adminCookies(),
+    });
+    expect(second.statusCode, second.body).toBe(201);
+    expect(second.json().credentialId).toBe(credentialId);
+    expect(second.json().newlyIssued).toBe(false);
+    expect(second.json().token).toBeNull();
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.admissionCredentials)
+      .where(eq(schema.admissionCredentials.operationId, operationId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.rosterEntryId).toBe(rosterEntryId);
+  });
+
+  it("rejects an operationId reused across the roster and provisional forms with a same-shape 409", async () => {
+    useAllAppended();
+    try {
+      const operationId = `op-${randomUUID()}`;
+      const provisional = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${examId}/admission-credentials`,
+        payload: { kind: "provisional", operationId, ttlSeconds: 3_600 },
+        ...adminCookies(),
+      });
+      expect(provisional.statusCode, provisional.body).toBe(201);
+      expect(provisional.json().rosterEntryId).toBeNull();
+      const credentialId = provisional.json().credentialId as string;
+
+      // The same operation identity submitted as a roster command must not
+      // hand back the provisional row (or vice versa): the shapes disagree.
+      const roster = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${examId}/admission-credentials`,
+        payload: { rosterEntryId, operationId, ttlSeconds: 3_600 },
+        ...adminCookies(),
+      });
+      expect(roster.statusCode, roster.body).toBe(409);
+      expect(roster.json().error.code).toBe("RESOURCE_CONFLICT");
+      expect(roster.json()).not.toHaveProperty("credentialId");
+      expect(roster.json()).not.toHaveProperty("token");
+      expect(roster.body).not.toContain(credentialId);
+
+      const rows = await ctx.db
+        .select()
+        .from(schema.admissionCredentials)
+        .where(eq(schema.admissionCredentials.operationId, operationId));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.rosterEntryId).toBeNull();
+    } finally {
+      usePairAppended();
+    }
+  });
+
+  it("rejects an operationId reused across exams with a same-shape 409", async () => {
+    useAllAppended();
+    try {
+      const otherExamId = await seedExam();
+      const operationId = `op-${randomUUID()}`;
+      const first = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${examId}/admission-credentials`,
+        payload: { kind: "provisional", operationId, ttlSeconds: 3_600 },
+        ...adminCookies(),
+      });
+      expect(first.statusCode, first.body).toBe(201);
+      const credentialId = first.json().credentialId as string;
+
+      // ADR-031 D2.3/Acceptance 22: an operation identity owns one exam.
+      const second = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${otherExamId}/admission-credentials`,
+        payload: { kind: "provisional", operationId, ttlSeconds: 3_600 },
+        ...adminCookies(),
+      });
+      expect(second.statusCode, second.body).toBe(409);
+      expect(second.json().error.code).toBe("RESOURCE_CONFLICT");
+      expect(second.json()).not.toHaveProperty("credentialId");
+      expect(second.json()).not.toHaveProperty("token");
+      expect(second.body).not.toContain(credentialId);
+
+      const rows = await ctx.db
+        .select()
+        .from(schema.admissionCredentials)
+        .where(eq(schema.admissionCredentials.operationId, operationId));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.examId).toBe(examId);
+    } finally {
+      usePairAppended();
+    }
   });
 
   it("refuses to issue for a revoked roster entry (409)", async () => {
@@ -443,7 +575,11 @@ describe("admission credential commands", () => {
     });
     expect(first.statusCode).toBe(200);
     expect(first.json()).toEqual({ revoked: true, id: row.id });
-    expect(await auditRows("admission.credential.revoke")).toHaveLength(1);
+    const revokeAudit = await auditRows("admission.credential.revoke");
+    expect(revokeAudit).toHaveLength(1);
+    expect(
+      (revokeAudit[0]!.metadata as Record<string, unknown>).credentialKind,
+    ).toBe("roster");
 
     const second = await ctx.app.inject({
       method: "DELETE",
@@ -451,6 +587,48 @@ describe("admission credential commands", () => {
       ...adminCookies(),
     });
     expect(second.statusCode).toBe(409);
+  });
+
+  it("rejects revoking an already-consumed credential with a 409 and never stamps revoked_at", async () => {
+    const credentialRepo = createAdmissionCredentialRepo(ctx.db);
+    const { row } = await credentialRepo.issue(
+      {
+        actorId: ctx.admin.id,
+        organizationId: ctx.org.id,
+        role: "Admin",
+        permissions: [],
+        sessionId: "seed",
+        targetOrganizationId: ctx.org.id,
+      },
+      {
+        examId,
+        rosterEntryId,
+        tokenDigest: randomUUID().replace(/-/g, "").repeat(2).slice(0, 64),
+        issuedAt: new Date(),
+        expiresAt: new Date(Date.now() + 3_600_000),
+        issuedBy: ctx.admin.id,
+        operationId: `op-${randomUUID()}`,
+      },
+    );
+    const consumed = await credentialRepo.consumeByTokenDigest(
+      { organizationId: ctx.org.id },
+      { tokenDigest: row.tokenDigest, now: new Date() },
+    );
+    expect(consumed).not.toBeNull();
+
+    const res = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/exams/${examId}/admission-credentials/${row.id}`,
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.code).toBe("RESOURCE_CONFLICT");
+    const stored = await ctx.db
+      .select()
+      .from(schema.admissionCredentials)
+      .where(eq(schema.admissionCredentials.id, row.id));
+    expect(stored[0]?.consumedAt).not.toBeNull();
+    expect(stored[0]?.revokedAt).toBeNull();
   });
 });
 

@@ -3861,6 +3861,214 @@ SHA 的包内直跑诊断复现自然取得了身份。按 STEP 4，第一轮权
 第一轮。本条由编排代理在 PR-1 分支上以独立 docs 提交写入，未并入任何 case；
 是否与既有同 lane occurrence 聚合，留待聚合复审裁决。
 
+### OBS-2026-12-13-001 — C3.2d 开发中的 API 包级全量运行 1 例失败；`tail -10` 管道丢失测试级身份；同提交完整日志重跑全绿
+
+```text
+OBSERVATION_ID = OBS-2026-12-13-001
+OBSERVED_AT = 2026-12-13T20:08:48+08:00（失败 run 启动；同提交 97a25dac 于
+  20:08:21 amend）
+GIT_SHA = 97a25dacac13dc9c84c4d2ff550a09059b16e516（已被后续 amend 取代，不在
+  分支历史里；只在本机 reflog 中可解析，将来可能被 GC）
+BRANCH = feat/645-mode-c-provisional-admission（C3.2d）
+LANE = 本地开发运行（不是 pnpm verify 的 coverage lane，也不是 CI lane）
+COMMAND = pnpm --filter @exam/api test 2>&1 | tail -10
+TEST_TOPOLOGY = 仓库默认 API 串行拓扑（apps/api/vitest.config.ts：未设
+  API_TEST_MAX_WORKERS 时 fileParallelism=false、单 worker、exam_test 库）；
+  不是 pnpm verify 的 4-worker coverage lane
+HOST_OR_RUNNER_CONTEXT = 本地 WSL2（Ubuntu 24.04，Windows 宿主上的 Docker
+  Desktop）；20 vCPU / 15 GB 内存；PostgreSQL 是同宿主的容器
+  exam-dev-db-1
+RELEVANT_CONCURRENCY = 单 vitest worker（串行）；该时间窗内宿主上是否还有其它
+  负载 UNKNOWN（没有留存宿主负载数据）
+DB_ISOLATION_MODE = 默认（未设 TEST_DB_ISOLATION；串行模式使用共享的
+  exam_test 库）
+FAILED_FILE = UNKNOWN（命令管道 tail -10 只保留汇总，测试级身份不可恢复）
+FAILED_TEST = UNKNOWN
+FAILURE_PHASE = UNKNOWN
+ERROR_CLASS = UNKNOWN（无测试级文本）
+ERROR_TEXT = UNKNOWN；汇总 Test Files 1 failed | 303 passed | 7 skipped (311)；
+  Tests 1 failed | 3456 passed | 21 skipped (3478)；
+  Duration 577.94s（tests 477.68s）
+ASSERTION_FAILURE = UNKNOWN
+AUTHORITATIVE_RUN_RESULT = FAIL（开发中的包级全量运行，不是门禁 run；失败事实
+  不被后续重跑改写）
+
+RERUN_PERFORMED = YES
+RERUN_TOPOLOGY = 同提交、同默认串行拓扑，完整日志（不经 tail）
+RERUN_RESULT = PASS（EXIT=0；Test Files 304 passed | 7 skipped；
+  Tests 3457 passed | 21 skipped；Duration 563.44s，tests 462.51s）
+
+NONDETERMINISM_CONFIRMED = YES
+CURRENT_CHANGE_CAUSALITY = UNKNOWN
+ROOT_CAUSE_CONFIDENCE = UNKNOWN
+ROOT_CAUSE_HYPOTHESIS = UNKNOWN
+CASE_ID = UNASSIGNED
+AGGREGATION_BASIS = NONE
+PG_FORENSICS = exam-dev-db-1 服务端日志比对三次运行：失败 run（20:08:48
+  启动，97a25dac）、同提交全绿 run（20:19:13 启动，97a25dac）、更早一次全绿
+  run（19:42:54 启动；跑的是更早的中间提交 73cf79ad，同样已被 amend 取代；
+  Tests 3457 passed | 21 skipped (3478)）；三者的服务端 ERROR / FATAL 多重集
+  完全一致，没有额外的超时、取消、死锁或序列化失败
+DIAGNOSTIC_BY_SCRIPT = 脚本在修正后的 C3.2d 代码提交 44c6473e 上独立运行（本条
+  提交只改登记册，代码/测试与 44c6473e 相同）：该提交测试文件循环 15 次全绿；
+  整包全量（同默认串行拓扑）2 次全绿
+  （numTotalTests 3479 / passed 3458 / pending 21）；JSON 报告位置见
+  TRACE_OR_LOG_LOCATION
+TRACE_AVAILABLE = PARTIAL（失败 run 仅存最后 10 行汇总；同提交全绿 run 的完整
+  日志与 PostgreSQL 服务端日志可用）
+TRACE_OR_LOG_LOCATION = 失败 run 只剩 harness 日志里的最后 10 行汇总；同提交
+  全绿 run 的完整输出 /tmp/api-full-suite.log、服务端日志（docker logs
+  exam-dev-db-1）、脚本身份保全诊断的 JSON 报告
+  /tmp/pr3-diag-C3.2d-r3-*.json——都是 /tmp 或容器日志，不持久
+NEXT_DIAGNOSTIC_ACTION = 该 occurrence 保持 OPEN；此后任何全量运行出现失败时
+  保全完整输出与 JSON 报告并登记身份
+```
+
+### OBS-2026-12-14-001 — PR-3 全量门禁第 1 轮 `pnpm verify` 的 `@exam/api#coverage` 失败：3 例固定预算超时（2× testTimeout 5s + 1× hookTimeout 10s）+ 1 例超时连带 `candidate_profiles_org_user_fk` 23503；同 SHA 后续两次权威 gate run 全绿
+
+```text
+OBSERVATION_ID = OBS-2026-12-14-001
+OBSERVED_AT = 2026-12-14T05:02:04+08:00（失败 run 的 vitest "Start at 05:02:04"；
+  per-task 日志 mtime 2026-12-14 05:06:12 +0800；精确起止时刻 UNKNOWN）
+GIT_SHA = 876db45cc9e09644967ebf10807ed9811d420d5d（修正者核对时 HEAD 仍为该
+  提交、git status --porcelain 为空；失败 run 时点的工作树状态 UNKNOWN）
+BRANCH = feat/645-mode-c-provisional-admission（PR-3 of #645；基线 2a19bfb9）
+LANE = 全量门禁（pnpm verify 的 coverage lane，失败任务 @exam/api#coverage）
+COMMAND = pnpm verify（权威 run = 全量门禁第 1 轮；同一轮 lint:arch、
+  api:openapi:check、pnpm docs:build 均 exit 0，失败只在 coverage 阶段）
+EXECUTION_TOPOLOGY = turbo 任务 @exam/api#coverage：apps/api 内
+  `vitest run --coverage`（v8 插桩；保全日志首行为 "RUN v4.1.7
+  /home/hoo/Source/exam/apps/api"，随后 "Coverage enabled with v8"）；315 个
+  测试文件（308 passed / 3 failed / 4 skipped）。同 lane 既定 env 为
+  TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4
+  （docs/standards/testing.md:87、:892）；本 run 的 env 取值未随保全日志
+  留存，具体 worker 数 = UNKNOWN
+FAILED_FILE = src/routes/examPolicyValidation.test.ts（suite 级，整文件
+  12010ms，21 tests | 5 skipped）、src/lib/capacityResearch.neutrality.test.ts
+  （整文件 8260ms，4 tests | 1 failed）、
+  src/routes/attempts/admin-misconduct.test.ts（整文件 16824ms，
+  14 tests | 2 failed）
+FAILED_TEST = 4 个失败单元，全部无断言失败：
+  ① "exam policy validation — authoring + publish" suite beforeAll
+     buildTestApp（src/routes/examPolicyValidation.test.ts:34）
+     Hook timed out in 10000ms
+  ② "baseline postgres.js: an unawaited unsafe() query has NOT executed
+     (lazy)"（src/lib/capacityResearch.neutrality.test.ts:73）
+     Test timed out in 5000ms
+  ③ "rejects a cross-attempt operationId reuse with 409
+     IDEMPOTENCY_CONFLICT (attempt B untouched)"
+     （src/routes/attempts/admin-misconduct.test.ts:389）
+     Test timed out in 5000ms
+  ④ "allows the same operationId independently across two organizations"：
+     beforeEach cleanup（admin-misconduct.test.ts:115 →
+     packages/db/src/testCleanup.ts:26 删 users）PG 23503
+     candidate_profiles_org_user_fk；被引用 key (organization_id, id)=
+     (6dbf2111-bb48-40cd-ad97-51e729668b78,
+     9fb45af5-743b-4b24-a22a-44af5979012d)
+FAILURE_PHASE = 测试相位：it 体 ×2、beforeAll hook ×1、beforeEach cleanup ×1；
+  非 bootstrap / 序列化相位
+FAILURE_CLASS = 固定预算超时 ×3（testTimeout 5000ms ×2、hookTimeout 10000ms
+  ×1）+ 超时连带 FK 违规 ×1。④ 的机制描述（超时测试的在途写入落在
+  testCleanup.ts:12 的 candidate_profiles 删除与 :26 的 users 删除之间）与
+  OBS-2026-11-24-002 的同型描述一致，但只是 PROVISIONAL 聚合线索，未建立与
+  受害用例的归属链
+ERROR = Test Files 3 failed | 308 passed | 4 skipped (315)；
+  Tests 3 failed | 3505 passed | 16 skipped (3524)；
+  Start at 05:02:04；Duration 241.87s (transform 8.78s, setup 0ms,
+  import 111.19s, tests 687.45s, environment 28ms)；
+  turbo "ERROR @exam/api#coverage: command (/home/hoo/Source/exam/apps/api)
+  … pnpm run coverage exited (1)"
+ASSERTION_FAILURE = NO
+AUTHORITATIVE_RUN_RESULT = FAIL（全量门禁第 1 轮，GIT_SHA 876db45c。该 run 的
+  per-task 日志在重跑之前已按原样保全：
+  .zcode/flake-evidence/full-1/apps-api-turbo-coverage.log（9058 行，
+  gitignored、宿主本地），本条的测试级身份、行号、Start at、Duration 与汇总
+  数字均取自该文件）
+DIAGNOSTIC = 修正者提供的诊断运行（STEP 3：隔离 / 包内直跑改变了执行拓扑，
+  只能作为诊断证据，不构成结论）：
+  ① 聚焦 3 文件：TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4
+     pnpm --filter @exam/api exec vitest run --coverage
+     src/lib/capacityResearch.neutrality.test.ts
+     src/routes/attempts/admin-misconduct.test.ts
+     src/routes/examPolicyValidation.test.ts → Test Files 3 passed (3) /
+     Tests 39 passed (39)；三文件 1847ms / 2946ms / 3631ms；进程 exit 1 仅因
+     子集运行的全局覆盖率阈值不达标，不是测试失败
+  ② 包级同 lane 直跑：同 env `pnpm --filter @exam/api coverage`（与 gate 的
+     @exam/api#coverage 步骤同命令，仅不经 turbo）→ EXIT=0；Test Files
+     311 passed | 4 skipped (315)，Tests 3513 passed | 11 skipped (3524)，
+     Duration 184.89s；其中 admin-misconduct 5064ms、capacityResearch
+     4273ms、examPolicyValidation 2301ms（/tmp/api-coverage-diagnostic.log
+     为一次性见证，宿主本地，不持久）
+MODIFIER_ASSESSMENT = 修正者分类结论 (b)（环境 / 时序）；未改代码、未新增 /
+  折叠提交；工作树干净（git status --porcelain 为空），HEAD 仍为 876db45c，
+  `git log --format='%s' 2a19bfb9..HEAD` 的 9 个首行未变。该分类是修正者对
+  门禁流程的处置分类，不是登记册的结论；按 STEP 3，重跑 / 诊断不构成因果排除
+AUTHORITATIVE_RERUN = 同 SHA 876db45c 上并存的两次新权威 gate run，结果均为
+  PASS（按 STEP 4 追加记录，不追溯改写第 1 轮 FAIL）：
+  ① 全量门禁第 2 轮：pnpm verify EXIT=0；lint:arch EXIT=0；
+     api:openapi:check EXIT=0；docs:build EXIT=0
+  ② 最终提交上的权威 run A（门禁历史标签；按事实来源与第 1 轮同为
+     GIT_SHA 876db45c）：pnpm verify EXIT=0；lint:arch EXIT=0；
+     api:openapi:check EXIT=0；docs:build EXIT=0
+  两次 run 的 build 任务均 cache hit 回放；其 coverage 任务的实际耗时未留存，
+  不推测
+NONDETERMINISM_CONFIRMED = YES（同 SHA 876db45c：权威 gate 第 1 轮 FAIL +
+  同 SHA 两次新权威 gate run PASS）
+TRACE_AVAILABLE = YES（失败 run 的 per-task 日志完整保全，含 4 个失败单元的
+  测试级身份与汇总；无 Playwright trace，也没有把受害用例连到具体 PG
+  backend / session 的归属证据）
+PG_FORENSICS = `docker logs exam-dev-db-1 --since 2026-12-14T05:00:00 --until
+  2026-12-14T05:10:00`（容器日志时间戳 CST）实测 ERROR 251 行；其中
+  deadlock detected 9 次、40001 could not serialize access 54 次；
+  05:03:19.842 有 40001（CONTEXT 为对 user_role_assignments 的 DELETE
+  语句）、05:03:20.665 有 23503 candidate_profiles_org_user_fk（被引用 key
+  org 6dbf2111…/user 9fb45af5…）；FATAL 2 行（05:01:12.277 "terminating
+  connection due to administrator command"；05:02:01.269 database
+  "exam_test_bootstrap_missing_v95o53" does not exist）；无 too-many-clients、
+  无 PG 侧 OOM。受害用例何时开始等待 UNKNOWN——没有 backend / session 归属
+  证据把任一用例与某次 deadlock 或序列化失败连起来
+HOST_OR_RUNNER_CONTEXT = 本地 WSL2 宿主（登记时刻查询 nproc=20、
+  MemTotal=16244588 kB；失败 run 时点的 load average / 可用内存 UNKNOWN，
+  未留存）；PostgreSQL 是同宿主容器 exam-dev-db-1
+RELEVANT_CONCURRENCY = 同轮 gate 的 lint:arch / api:openapi:check /
+  docs:build 均 exit 0；它们与 coverage 步骤是串行还是并发 UNKNOWN（门禁
+  历史未记录调度）。修正者提示：重跑 gate 若与其它重负载步骤（如
+  docs:build）并发或宿主有其它 agent 会话争用，同 lane 固定预算超时可能
+  复发；该提示属 gate 调度 / 宿主负载方向，未建立受害用例归属
+NONDETERMINISM_NOTE = 同代码 FAIL + 同代码 PASS 仅确立 NONDETERMINISM_CONFIRMED
+  = YES；按 STEP 3 不随之得出无害、不得出改动因果排除、不得出宿主负载根因
+CURRENT_CHANGE_CAUSALITY = UNKNOWN（STEP 7：三个受害文件与
+  packages/db/src/testCleanup.ts 在本分支 2a19bfb9..876db45c 零改动
+  （git log 与 git diff --stat 均为空），仅支撑 PLAUSIBLY_UNRELATED；本分支
+  改变这条 lane 的文件数与 worker 占用，且本分支就是候选改动，(a) VACUOUS
+  与 (b) CONTROLLED_EXCLUSION 均不满足）
+ROOT_CAUSE_CONFIDENCE = UNKNOWN
+ROOT_CAUSE_HYPOTHESIS = 方向性观察：受害身份是「buildTestApp beforeAll +
+  路由级数据构造 / 跨组织构造 + postgres.js 惰性执行探针」类用例，命中固定
+  预算（testTimeout 5000ms / hookTimeout 10000ms），与 CASE-2026-11-03 机制
+  家族「固定预算 < lane 负载下的固有成本」同属方向性观察；没有与受害用例
+  建立归属链。修正者把 ④ 的超时连带 FK 23503 联系到 OBS-2026-11-24-002
+  （同 lane、同 5s/10s 固定预算、同型 candidate_profiles FK 23503），只是
+  PROVISIONAL 的聚合线索，不表示已聚合或机制已确立
+FIRST_CAUSAL_DIVERGENCE = UNKNOWN
+CASE_ID = UNASSIGNED（AGGREGATION_BASIS = NONE：与 OBS-2026-11-24-002 仅
+  lane、超时预算与 23503 签名相似，机制未建立；按 STEP 5 保持 occurrence
+  独立）
+AGGREGATION_REVIEW = 同 lane「固定预算超时、无断言失败、同 SHA 重跑全绿」
+  相似签名的累计次数又增加了一次（OBS-2026-10-25-001、OBS-2026-11-24-002、
+  OBS-2026-12-11-001、本条），按 STEP 8 仍是
+  MUST REVIEW AGGREGATION BASIS；机制未建立，本条不并入任何 case
+NEXT_DIAGNOSTIC_ACTION = 该 occurrence 保持 OPEN；复发时先保全 per-task 日志
+  （apps/*/.turbo、packages/*/.turbo）与完整 stdout，再执行任何重跑，并登记
+  受害身份与宿主 / PG 窗口证据。结构加固（路由级用例预算与数据构造成本的
+  所有权收窄）未获授权，不得以扩 timeout / 降断言 / 降并发制造绿灯
+```
+
+上下文补充（登记时刻事实）：这次脚本在重跑之前保全了失败日志（没有重蹈
+OBS-2026-12-11-001 / OBS-2026-11-24-001 覆写日志的教训），所以权威 run 自身
+就带测试级身份；本条由编排工作流在 PR-3 分支上以独立的 docs 提交写入，未并入
+任何 case。
+
 ---
 
 ## Non-Flake / Misclassification Lessons（非 Flake / 误分类教训）

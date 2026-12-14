@@ -284,10 +284,11 @@ const zhCN = {
       leaseRevoked: "本次作答已在另一设备继续",
       leaseConflict: "换机操作与当前作答状态冲突",
       // ADR-030 D3 (2026-12-10 revision): dual-principal and session-ended.
-      admissionSessionEnded: "本次名册会话已结束，请重新入场或联系考务",
+      // ADR-031 D12: provenance-neutral copy — a provisional session is not a
+      // roster session.
+      admissionSessionEnded: "本次会话已结束，请重新入场或联系考务",
       accountSessionActive: "当前浏览器已登录账号，请先退出账号",
-      admissionSessionActive:
-        "当前浏览器已有进行中的名册会话，请先退出当前会话",
+      admissionSessionActive: "当前浏览器已有进行中的会话，请先退出当前会话",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -2293,15 +2294,19 @@ const zhCN = {
       },
       credentials: {
         title: "准考凭证",
+        source: "来源",
         status: "状态",
         expiresAt: "有效期至",
         actions: "操作",
         emptyTitle: "暂无凭证",
-        emptyDescription: "从名册签发凭证后，将在此处显示。",
+        emptyDescription: "签发名册或临时凭证后，将在此处显示。",
         revoke: "撤销凭证",
       },
       sessions: {
         title: "准入会话",
+        source: "来源",
+        candidateShortCode: "考生短码",
+        credentialId: "授予凭证",
         status: "状态",
         boundAttempt: "绑定作答",
         issuedAt: "签发时间",
@@ -2309,6 +2314,18 @@ const zhCN = {
         emptyTitle: "暂无会话",
         emptyDescription: "考生兑换凭证后，将在此处显示会话。",
         revoke: "撤销会话",
+      },
+      /** Admission provenance labels (ADR-031 D2.5/SI6). */
+      source: {
+        roster: "名册",
+        provisional: "临时",
+      },
+      provisional: {
+        title: "临时票据",
+        description:
+          "为本场考试签发一次性临时票据。票据码只显示一次，请当场交给考生；同一操作重试不会产生第二张票据。",
+        issue: "签发临时票据",
+        issuing: "签发中...",
       },
       leases: {
         title: "作答设备租约",
@@ -2325,13 +2342,19 @@ const zhCN = {
         title: "准考凭证已签发",
         description: "凭证码只显示一次，请立即交给考生。",
         tokenLabel: "凭证码",
+        copy: "复制凭证码",
+        copied: "凭证码已复制",
+        copyFailed: "无法自动复制，请手动选择并复制凭证码。",
         done: "完成",
         replay: "该操作未产生新的凭证码。",
       },
       recovery: {
         title: "恢复请求审批",
-        description: "输入考生新设备上的恢复请求 ID，批准后旧会话将被撤销。",
+        description:
+          "输入考生新设备上的恢复请求 ID 与核验依据，批准后旧会话将被撤销。",
         requestIdLabel: "恢复请求 ID",
+        basisLabel: "审批依据",
+        basisPlaceholder: "例如：考生持原票据与新设备到场，考务现场核验",
         approve: "批准恢复请求",
         approving: "批准中...",
         approved: "已批准恢复请求，请让考生在新设备上继续。",
@@ -3386,9 +3409,10 @@ const zhCN = {
       backToLogin: "返回登录",
     },
     /**
-     * Public end state of a roster candidate's credential session (ADR-030
-     * D3), reached by the candidate's own logout and by a 401 that ends the
-     * session. Account-less: the page offers no sign-in.
+     * Public end state of a candidate credential session — roster or
+     * provisional (ADR-030 D3 / ADR-031 D3), reached by the candidate's own
+     * logout and by a 401 that ends the session. Account-less: the page
+     * offers no sign-in.
      */
     admissionEnded: {
       title: "考试会话已结束",

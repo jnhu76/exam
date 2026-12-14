@@ -42,6 +42,12 @@ export const AUDIT_METADATA_MAX_BYTES = 4_096;
 const shortText = z.string().max(100);
 const identifier = z.string().max(128);
 const freeText = z.string().max(1_000);
+/**
+ * Admission provenance of a credential/session row, derived from
+ * `roster_entry_id` at read time (ADR-031 D2.2/SI6) — never stored as a
+ * second discriminator column.
+ */
+const admissionCredentialKindSchema = z.enum(["roster", "provisional"]);
 const emptyPayload: AuditPayloadSchema = z.object({}).strict();
 
 // Canonical Incident domain values (ADR-014) — single source: @exam/domain
@@ -72,13 +78,29 @@ const usernamePayload: AuditPayloadSchema = z
 // Operator-provided basis (依据) for a binding event (ADR-030 D2/D5 ledger):
 // why the operator authorized the association. Required, non-empty.
 const bindingBasis = z.string().min(1).max(1_000);
-// Bind/claim event payload: the target account and the basis. Claim is a
-// bind event after ownership verification (audited under its own action).
+// Profile provenance of a bind/claim event (ADR-031 D2.5/D13): those rows
+// name which identity axis the profile came from, so a Mode C event is
+// readable without joining candidate_profiles. Unbind/rebind carry no
+// provenance because they only move an existing profile between accounts.
+const bindingProfileSource = z.enum([
+  "account",
+  "roster",
+  "provisional",
+  "federated",
+]);
+// Bind/claim event payload: the target account, the basis and the profile's
+// provenance. Claim is a bind event after ownership verification (audited
+// under its own action). `credentialId` is the consumed-ticket evidence for
+// a provisional profile's first account binding (ADR-031 D2.6); it is
+// optional because roster bind/claim events have no ticket. The payload is
+// strict (D12): no ticket plaintext or digest is representable.
 const bindingEventPayload: AuditPayloadSchema = z
   .object({
     candidateProfileId: identifier,
     userId: identifier,
     basis: bindingBasis,
+    source: bindingProfileSource,
+    credentialId: identifier.optional(),
   })
   .strict();
 const changedFieldsPayload: AuditPayloadSchema = z
@@ -1159,10 +1181,12 @@ export const AUDIT_ACTION_DEFINITIONS = {
     z
       .object({
         examId: identifier,
-        rosterEntryId: identifier,
+        /** Null for a provisional (unrostered) ticket (ADR-031 D2.3). */
+        rosterEntryId: identifier.nullable(),
         credentialId: identifier,
         operationId: identifier,
         newlyIssued: z.boolean(),
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),
@@ -1174,16 +1198,20 @@ export const AUDIT_ACTION_DEFINITIONS = {
     z
       .object({
         examId: identifier,
-        rosterEntryId: identifier,
+        /** Null for a provisional (unrostered) ticket (ADR-031 D2.2). */
+        rosterEntryId: identifier.nullable(),
         credentialId: identifier,
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),
   [AuditAction.AdmissionCredentialRedeem]: definition(
-    // ADR-030 D3/D4 (#645): redemption consumes the credential, materializes
-    // the roster profile and mints the admission session in ONE transaction.
-    // The payload pins the consumed credential, the roster entry, the exam
-    // and the created session — tokens and digests are unrepresentable.
+    // ADR-030 D3/D4 / ADR-031 D2.4 (#645): redemption consumes the
+    // credential, creates the profile and mints the admission session in ONE
+    // transaction. The payload pins the consumed credential, the exam and
+    // the created session — tokens and digests are unrepresentable. Both
+    // provenance arms name their row kind; a provisional ticket has no
+    // roster locator.
     "active",
     "atomic",
     "credential",
@@ -1191,9 +1219,10 @@ export const AUDIT_ACTION_DEFINITIONS = {
     z
       .object({
         credentialId: identifier,
-        rosterEntryId: identifier,
+        rosterEntryId: identifier.nullable(),
         examId: identifier,
         sessionId: identifier,
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),
@@ -1212,6 +1241,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
         examId: identifier,
         sessionId: identifier,
         terminatedAdmissionId: identifier.nullable(),
+        credentialKind: admissionCredentialKindSchema,
       })
       .strict(),
   ),
@@ -1233,6 +1263,10 @@ export const AUDIT_ACTION_DEFINITIONS = {
         recoveryRequestId: identifier,
         candidateProfileId: identifier,
         previousSessionId: identifier,
+        // The shared approval/claim action always names the row kind; the
+        // approval half additionally records the operator's stated basis.
+        credentialKind: admissionCredentialKindSchema,
+        verificationBasis: z.string().min(1).optional(),
         newSessionId: identifier.optional(),
       })
       .strict(),

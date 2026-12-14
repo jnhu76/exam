@@ -5,6 +5,7 @@ import {
   AdmissionConsoleLeaseListSchema,
   AdmissionConsoleRosterListSchema,
   AdmissionConsoleSessionListSchema,
+  AdmissionRecoveryApproveRequestSchema,
   ErrorResponseSchema,
   IssueAdmissionCredentialRequestSchema,
   IssuedAdmissionCredentialSchema,
@@ -23,12 +24,14 @@ import {
 } from "@exam/db/repository/admissionSessionRepo";
 import { createAdmissionRecoveryRepo } from "@exam/db/repository/admissionRecoveryRepo";
 import {
+  candidateShortCode,
   ConflictError,
   ExamUpdateNotAllowedError,
   ValidationError,
   isTerminalAttemptStatus,
   normalizeRosterRegistrationKey,
   validateRosterSnapshot,
+  type Exam,
   type ExamAttempt,
 } from "@exam/domain";
 import {
@@ -38,6 +41,7 @@ import {
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamAdmissionRepo } from "@exam/db/repository/examAdmissionRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createAttemptLeaseRepo } from "@exam/db/repository/attemptLeaseRepo";
 import { reconcileExamForMutation } from "./reconciliation.js";
 import { createExamRepoAdapter } from "../adapters/repoAdapters.js";
@@ -51,45 +55,54 @@ import {
   buildValidationErrorResponse,
 } from "../lib/errorResponse.js";
 import { ensureTargetOrg, getRequestContext } from "./helpers.js";
-import { assertRosterAdmissionCapability } from "../product/admissionCapabilityGuard.js";
+import {
+  assertProvisionalAdmissionCapability,
+  assertRosterAdmissionCapability,
+} from "../product/admissionCapabilityGuard.js";
+import { admissionSessionExpiry } from "../lib/examSessionPolicy.js";
+import { assertProvisionalAdmissionCleared } from "../lib/admissionClearance.js";
 
 /**
- * Staff-side roster admission commands (ADR-030 D3 / D7 step 4-5, #645).
+ * Staff-side admission commands (ADR-030 D3 / ADR-031 D2.3, #645).
  *
  * Operator command surface: roster register / key correction / revocation,
- * admission-credential issue / revocation, admission-session revocation, and
- * the staff approval leg of session reissue (recovery-request approval — the
- * candidate-side request/claim delivery lives in admissionRecovery.ts).
- * Registration materializes the account-less candidate profile and
- * backfills `candidate_profile_id` on the roster row; credentials issued
- * here are redeemed by candidates through the redemption route
- * (admissionRedemption.ts). Whether a DEPLOYMENT exposes roster admission
- * is decided by the product ceiling (R2), not by this module — the module
- * registers the capability (EXSEM-19) and the append pair gates new entry.
+ * roster and provisional credential issue / revocation, admission-session
+ * revocation, and the staff approval leg of session reissue
+ * (recovery-request approval — the candidate-side request/claim delivery
+ * lives in admissionRecovery.ts). Registration materializes the account-less
+ * candidate profile and backfills `candidate_profile_id` on the roster row.
+ *
+ * Whether a DEPLOYMENT exposes an admission mode is decided by the product
+ * ceiling (R2), not by this module: the capability ids are REGISTERED
+ * (EXSEM-19) and the bootstrap append channel gates new entry.
  *
  * Authorization: exam-scoped capabilities (Admin-only first round), resolved
- * through the exam resolver under the org anchor. New-commitment commands
- * (register, credential issue) are additionally gated by the deployment
- * product ceiling (assertRosterAdmissionCapability); corrections and
- * revocations stay available when the ceiling has roster admission disabled
- * (R2 keeps the shutdown path open).
+ * through the exam resolver under the org anchor. New-commitment commands are
+ * additionally gated by the deployment product ceiling: roster register and
+ * roster credential issue by `assertRosterAdmissionCapability`; provisional
+ * credential issue independently by `assertProvisionalAdmissionCapability`
+ * (appending only `admission.provisional` suffices). Corrections and
+ * revocations stay available when the ceiling has admission disabled (R2
+ * keeps the shutdown path open).
  */
 
-const examIdParamsSchema = z.object({ examId: z.string().uuid() });
+const examIdParam = z.string().uuid();
+
+const examIdParamsSchema = z.object({ examId: examIdParam });
 const rosterEntryParamsSchema = z.object({
-  examId: z.string().uuid(),
+  examId: examIdParam,
   entryId: z.string().uuid(),
 });
 const credentialParamsSchema = z.object({
-  examId: z.string().uuid(),
+  examId: examIdParam,
   credentialId: z.string().uuid(),
 });
 const sessionParamsSchema = z.object({
-  examId: z.string().uuid(),
+  examId: examIdParam,
   sessionId: z.string().uuid(),
 });
 const recoveryRequestParamsSchema = z.object({
-  examId: z.string().uuid(),
+  examId: examIdParam,
   requestId: z.string().uuid(),
 });
 
@@ -467,11 +480,25 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     /**
-     * Issue a single-exam high-entropy admission credential for one roster
-     * entry. Only the SHA-256 digest is persisted (tokens.ts pattern); the
-     * RAW token appears exactly once, in THIS response, and never again — an
+     * Issue a single-exam high-entropy admission credential on one of two
+     * provenance branches (ADR-031 D2.3):
+     *
+     * - roster form (`rosterEntryId` + operationId + ttlSeconds): the S4-c
+     *   command, unchanged — ceiling, roster-row existence/ownership and
+     *   revoked state;
+     * - provisional form (`kind: 'provisional'` + operationId + ttlSeconds):
+     *   an unrostered ticket for exams that do NOT require roster admission,
+     *   allowed only on published/open papers and only while the deployment
+     *   ceiling admits `admission.provisional`; the ticket may not outlive
+     *   the admission-session entry window.
+     *
+     * Only the SHA-256 digest is persisted (tokens.ts pattern); the RAW
+     * token appears exactly once, in THIS response, and never again — an
      * idempotent replay (same operationId) returns the same credential with
-     * token: null. The audit row carries no token material.
+     * token: null. The operation identity is deployment-wide, so a replay
+     * that disagrees on the exam or the provenance shape is a same-shape
+     * conflict, never a cross-exam/cross-form credential leak. The audit row
+     * carries no token material.
      */
     async (request, reply) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
@@ -484,62 +511,118 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           .code(400)
           .send(buildValidationErrorResponse(request.id, parsed.error));
       }
-      assertRosterAdmissionCapability();
-      const { rosterEntryId, operationId, ttlSeconds } = parsed.data;
+      const { operationId, ttlSeconds } = parsed.data;
+      const now = fastify.now();
+      const expiresAt = new Date(now.getTime() + ttlSeconds * 1_000);
 
-      const rosterRepo = createExamRosterRepo(fastify.db);
-      const entry = await rosterRepo.findById(ctx, rosterEntryId);
-      if (!entry || entry.examId !== examId) {
-        return reply
-          .code(404)
-          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      let rosterEntryId: string | null;
+      if ("kind" in parsed.data) {
+        assertProvisionalAdmissionCapability();
+        const exam = (await createExamRepo(fastify.db).findById(
+          ctx,
+          examId,
+        )) as Exam | null;
+        if (!exam) {
+          return reply
+            .code(404)
+            .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+        }
+        if (exam.status !== "published" && exam.status !== "open") {
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
+        }
+        if (exam.controlFlags.requireRosterAdmission) {
+          // Provisional tickets belong to non-roster exams only (D2.5).
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
+        }
+        if (expiresAt.getTime() > admissionSessionExpiry(exam, now).getTime()) {
+          // A ticket must not outlive the window in which it can be
+          // redeemed into a session.
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
+        }
+        rosterEntryId = null;
+      } else {
+        assertRosterAdmissionCapability();
+        const entry = await createExamRosterRepo(fastify.db).findById(
+          ctx,
+          parsed.data.rosterEntryId,
+        );
+        if (!entry || entry.examId !== examId) {
+          return reply
+            .code(404)
+            .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+        }
+        if (entry.status === "revoked") {
+          // A revoked roster row can no longer mint admission proofs.
+          return reply
+            .code(409)
+            .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
+        }
+        rosterEntryId = entry.id;
       }
-      if (entry.status === "revoked") {
-        // A revoked roster row can no longer mint admission proofs.
+      const issued = await executeInTransaction(fastify.db, async (tx) => {
+        const rawToken = generateToken();
+        const result = await createAdmissionCredentialRepo(tx).issue(ctx, {
+          examId,
+          rosterEntryId,
+          tokenDigest: hashToken(rawToken),
+          issuedAt: now,
+          expiresAt,
+          issuedBy: ctx.actorId,
+          operationId,
+        });
+        // D2.3: the deployment-wide operation identity must agree with THIS
+        // command's exam and provenance SHAPE (`roster_entry_id` null vs
+        // non-null). The roster row itself is not part of the identity: a
+        // same-exam, same-shape retry returns the winner row with token null,
+        // matching the baseline roster behavior. A disagreeing retry is a
+        // same-shape conflict — the winner row (and its token) is never
+        // revealed to the loser.
+        if (
+          !result.newlyIssued &&
+          (result.row.examId !== examId ||
+            (result.row.rosterEntryId === null) !== (rosterEntryId === null))
+        ) {
+          return { conflict: true as const };
+        }
+        await recordAtomicHttpAudit(tx, request, ctx, {
+          action: AuditAction.AdmissionCredentialIssue,
+          targetType: "admission_credential",
+          targetId: result.row.id,
+          metadata: {
+            examId,
+            rosterEntryId: result.row.rosterEntryId,
+            credentialId: result.row.id,
+            operationId,
+            newlyIssued: result.newlyIssued,
+            credentialKind: result.row.kind,
+          },
+        });
+        return {
+          conflict: false as const,
+          row: result.row,
+          newlyIssued: result.newlyIssued,
+          rawToken,
+        };
+      });
+      if (issued.conflict) {
         return reply
           .code(409)
           .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
       }
 
-      const now = fastify.now();
-      const expiresAt = new Date(now.getTime() + ttlSeconds * 1_000);
-
-      const { row, newlyIssued, rawToken } = await executeInTransaction(
-        fastify.db,
-        async (tx) => {
-          const rawToken = generateToken();
-          const issued = await createAdmissionCredentialRepo(tx).issue(ctx, {
-            examId,
-            rosterEntryId,
-            tokenDigest: hashToken(rawToken),
-            issuedAt: now,
-            expiresAt,
-            issuedBy: ctx.actorId,
-            operationId,
-          });
-          await recordAtomicHttpAudit(tx, request, ctx, {
-            action: AuditAction.AdmissionCredentialIssue,
-            targetType: "admission_credential",
-            targetId: issued.row.id,
-            metadata: {
-              examId,
-              rosterEntryId,
-              credentialId: issued.row.id,
-              operationId,
-              newlyIssued: issued.newlyIssued,
-            },
-          });
-          return { row: issued.row, newlyIssued: issued.newlyIssued, rawToken };
-        },
-      );
-
       return reply.code(201).send({
-        credentialId: row.id,
-        examId: row.examId,
-        rosterEntryId: row.rosterEntryId,
-        expiresAt: row.expiresAt.toISOString(),
-        token: newlyIssued ? rawToken : null,
-        newlyIssued,
+        credentialId: issued.row.id,
+        examId: issued.row.examId,
+        rosterEntryId: issued.row.rosterEntryId,
+        expiresAt: issued.row.expiresAt.toISOString(),
+        token: issued.newlyIssued ? issued.rawToken : null,
+        newlyIssued: issued.newlyIssued,
       });
     },
   );
@@ -585,7 +668,9 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
           .code(404)
           .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
       }
-      if (existing.revokedAt !== null) {
+      if (existing.revokedAt !== null || existing.consumedAt !== null) {
+        // D2.2: revocation only blocks UNREDEEMED tickets. A consumed row is
+        // already spent; it must never be stamped revoked by a late command.
         return reply
           .code(409)
           .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
@@ -606,6 +691,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
             examId,
             rosterEntryId: updated.rosterEntryId,
             credentialId,
+            credentialKind: updated.kind,
           },
         });
         return updated;
@@ -709,6 +795,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
             examId,
             sessionId,
             terminatedAdmissionId: terminated?.id ?? null,
+            credentialKind: updated.kind,
           },
         });
         return updated;
@@ -735,6 +822,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
       ],
       schema: {
         params: recoveryRequestParamsSchema,
+        body: AdmissionRecoveryApproveRequestSchema,
         security: cookieAuth,
         "x-role": ["Admin"],
         response: {
@@ -742,6 +830,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
             approved: z.literal(true),
             requestId: z.string().uuid(),
           }),
+          400: ErrorResponseSchema,
           404: ErrorResponseSchema,
           409: ErrorResponseSchema,
         },
@@ -761,57 +850,169 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         examId: string;
         requestId: string;
       };
+      const parsed = AdmissionRecoveryApproveRequestSchema.safeParse(
+        request.body,
+      );
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send(buildValidationErrorResponse(request.id, parsed.error));
+      }
+      const { verificationBasis } = parsed.data;
       const now = fastify.now();
 
       let result: "approved" | "missing" | "conflict";
       try {
-        result = await executeInTransaction(fastify.db, async (tx) => {
-          const recoveryRepo = createAdmissionRecoveryRepo(tx);
-          const pending = await recoveryRepo.findByIdForUpdate(
-            ctx,
-            examId,
-            requestId,
-          );
-          if (!pending) return "missing" as const;
-          if (
-            pending.approvedAt !== null ||
-            pending.consumedAt !== null ||
-            pending.expiresAt.getTime() <= now.getTime()
-          ) {
-            throw new ConflictError("recovery request is no longer approvable");
-          }
-          // C2: revoke the old device's admission authorization(s) in the
-          // same transaction that approves the replacement delivery. The
-          // attempt (if any) is untouched — session revocation is not a
-          // submission.
-          await createAdmissionSessionRepo(tx).revokeActiveForCandidateExam(
-            ctx,
-            examId,
-            pending.candidateProfileId,
-            now,
-          );
-          const approved = await recoveryRepo.approve(ctx, {
-            examId,
-            requestId,
-            approvedBy: ctx.actorId,
-            now,
-          });
-          if (!approved) {
-            throw new ConflictError("recovery request is no longer approvable");
-          }
-          await recordAtomicHttpAudit(tx, request, ctx, {
-            action: AuditAction.AdmissionSessionReissue,
-            targetType: "admission_session",
-            targetId: approved.previousSessionId,
-            metadata: {
+        result = await executeInTransaction(
+          fastify.db,
+          async (tx) => {
+            const recoveryRepo = createAdmissionRecoveryRepo(tx);
+            // Unanchored preview to learn the binding; the resource locks and
+            // the request CAS below re-check every fact (D2.7 step 2).
+            const preview = await recoveryRepo.findByIdUnanchored(requestId);
+            if (
+              !preview ||
+              preview.organizationId !== ctx.organizationId ||
+              preview.examId !== examId
+            ) {
+              return "missing" as const;
+            }
+            // A request row without a bound candidate/session has no session
+            // to revoke or audit, so it is rejected in the SAME conflict
+            // condition (same-shape 409, never a 500) and the nullable
+            // columns narrow to strings below.
+            if (
+              preview.approvedAt !== null ||
+              preview.consumedAt !== null ||
+              preview.expiresAt.getTime() <= now.getTime() ||
+              preview.candidateProfileId === null ||
+              preview.previousSessionId === null
+            ) {
+              throw new ConflictError(
+                "recovery request is no longer approvable",
+              );
+            }
+            const candidateProfileId = preview.candidateProfileId;
+            const previousSessionId = preview.previousSessionId;
+            const isProvisional = preview.rosterEntryId === null;
+
+            const sessionRepo = createAdmissionSessionRepo(tx);
+            if (isProvisional) {
+              // ADR-031 D7 unified order (D2.7 provisional approval):
+              //   exam row -> candidate profile -> session -> request CAS.
+              // The roster reissue is NOT in this table and keeps its as-built
+              // shape (no exam-row lock), avoiding the roster-row reverse edge.
+              const examRow = await createExamRepo(tx).findByIdForUpdate(
+                ctx,
+                examId,
+              );
+              if (!examRow) {
+                throw new ConflictError("exam is no longer available");
+              }
+              const exam = examRow as unknown as Exam;
+              if (exam.status === "canceled" || exam.status === "archived") {
+                throw new ConflictError(
+                  "exam no longer admits provisional entry",
+                );
+              }
+              const profile = await createCandidateRepo(tx).findByIdForUpdate(
+                ctx,
+                candidateProfileId,
+              );
+              if (!profile) {
+                throw new ConflictError(
+                  "candidate profile is no longer available",
+                );
+              }
+              const previous = await sessionRepo.findByIdForUpdate(
+                ctx,
+                previousSessionId,
+              );
+              if (!previous || previous.examId !== examId) {
+                throw new ConflictError(
+                  "previous session does not belong to exam",
+                );
+              }
+              const credential = await createAdmissionCredentialRepo(
+                tx,
+              ).findById(ctx, previous.createdByCredentialId);
+              if (!credential) {
+                throw new ConflictError("granting credential is unavailable");
+              }
+              // D2.7: the request's session must have been granted by a
+              // PROVISIONAL ticket, and enabling roster admission after the
+              // request is a lock-under refusal (never a stale approval).
+              if (credential.rosterEntryId !== null) {
+                throw new ConflictError(
+                  "previous session was not granted by a provisional ticket",
+                );
+              }
+              if (exam.controlFlags.requireRosterAdmission) {
+                throw new ConflictError(
+                  "exam no longer admits provisional reissue",
+                );
+              }
+            }
+
+            // Re-lock the request after the resource locks and re-check it: the
+            // row is the authority for what is being approved.
+            const pending = await recoveryRepo.findByIdForUpdate(
+              ctx,
               examId,
-              recoveryRequestId: requestId,
-              candidateProfileId: approved.candidateProfileId,
-              previousSessionId: approved.previousSessionId,
-            },
-          });
-          return "approved" as const;
-        });
+              requestId,
+            );
+            if (!pending) return "missing" as const;
+            if (
+              pending.approvedAt !== null ||
+              pending.consumedAt !== null ||
+              pending.expiresAt.getTime() <= now.getTime() ||
+              pending.candidateProfileId !== candidateProfileId ||
+              pending.previousSessionId !== previousSessionId
+            ) {
+              throw new ConflictError(
+                "recovery request is no longer approvable",
+              );
+            }
+
+            // C2: revoke the old device's admission authorization(s) in the
+            // same transaction that approves the replacement delivery. The
+            // attempt (if any) is untouched — session revocation is not a
+            // submission. "Revoke first, approve second" (D2.7).
+            await sessionRepo.revokeActiveForCandidateExam(
+              ctx,
+              examId,
+              candidateProfileId,
+              now,
+            );
+            const approved = await recoveryRepo.approve(ctx, {
+              examId,
+              requestId,
+              approvedBy: ctx.actorId,
+              now,
+              verificationBasis,
+            });
+            if (!approved) {
+              throw new ConflictError(
+                "recovery request is no longer approvable",
+              );
+            }
+            await recordAtomicHttpAudit(tx, request, ctx, {
+              action: AuditAction.AdmissionSessionReissue,
+              targetType: "admission_session",
+              targetId: previousSessionId,
+              metadata: {
+                examId,
+                recoveryRequestId: requestId,
+                candidateProfileId,
+                previousSessionId,
+                credentialKind: isProvisional ? "provisional" : "roster",
+                verificationBasis,
+              },
+            });
+            return "approved" as const;
+          },
+          { isolationLevel: "read committed" },
+        );
       } catch (err) {
         if (err instanceof ConflictError) {
           result = "conflict";
@@ -881,56 +1082,72 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
       const { examId } = request.params as { examId: string };
+      const now = fastify.now();
       assertRosterAdmissionCapability();
 
-      const result = await executeInTransaction(fastify.db, async (tx) => {
-        const repo = createExamRepo(tx);
-        const existing = (await repo.findByIdForUpdate(ctx, examId)) as
-          | import("@exam/domain").Exam
-          | null;
-        if (!existing) return null;
+      const result = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const repo = createExamRepo(tx);
+          const existing = (await repo.findByIdForUpdate(ctx, examId)) as
+            | import("@exam/domain").Exam
+            | null;
+          if (!existing) return null;
 
-        const reconciled = await reconcileExamForMutation(
-          createExamRepoAdapter(repo, ctx),
-          examId,
-          fastify.now(),
-        );
-        const exam = reconciled?.exam ?? existing;
-        // A published exam whose window opened reconciles to `open` —
-        // that is still the same frozen paper; roster enablement is legal
-        // on both (the frozen controlFlags/snapshot are identical).
-        if (
-          exam.status !== "published" &&
-          exam.status !== "open" &&
-          exam.status !== "draft"
-        ) {
-          throw new ExamUpdateNotAllowedError();
-        }
-        if (exam.controlFlags.requireRosterAdmission) {
-          return { exam, alreadyEnabled: true };
-        }
-        // Q4-d reverse order: judge the FROZEN snapshot (published) — for a
-        // draft the publish gate owns the material check, but judging here
-        // too keeps the command's contract uniform across statuses. The
-        // offending question ids ride the details channel (the top-level
-        // message is the fixed registry text for the code).
-        const attachmentViolations = findRosterAttachmentViolations(
-          exam.questionSnapshot,
-        );
-        if (attachmentViolations.length > 0) {
-          throw new ValidationError(
-            "roster admission requires an attachment-free paper",
-            { questions: attachmentViolations },
+          const reconciled = await reconcileExamForMutation(
+            createExamRepoAdapter(repo, ctx),
+            examId,
+            fastify.now(),
           );
-        }
-        const updated = (await repo.update(ctx, examId, {
-          controlFlags: {
-            ...exam.controlFlags,
-            requireRosterAdmission: true,
-          },
-        })) as import("@exam/domain").Exam;
-        return { exam: updated, alreadyEnabled: false };
-      });
+          const exam = reconciled?.exam ?? existing;
+          // A published exam whose window opened reconciles to `open` —
+          // that is still the same frozen paper; roster enablement is legal
+          // on both (the frozen controlFlags/snapshot are identical).
+          if (
+            exam.status !== "published" &&
+            exam.status !== "open" &&
+            exam.status !== "draft"
+          ) {
+            throw new ExamUpdateNotAllowedError();
+          }
+          if (exam.controlFlags.requireRosterAdmission) {
+            return { exam, alreadyEnabled: true };
+          }
+          // Q4-d reverse order: judge the FROZEN snapshot (published) — for a
+          // draft the publish gate owns the material check, but judging here
+          // too keeps the command's contract uniform across statuses. The
+          // offending question ids ride the details channel (the top-level
+          // message is the fixed registry text for the code).
+          const attachmentViolations = findRosterAttachmentViolations(
+            exam.questionSnapshot,
+          );
+          if (attachmentViolations.length > 0) {
+            throw new ValidationError(
+              "roster admission requires an attachment-free paper",
+              { questions: attachmentViolations },
+            );
+          }
+          // ADR-031 D2.5: enabling the roster mechanism on a live paper CLEARS
+          // anonymous admission. Any outstanding provisional state would let an
+          // unverified candidate enter (redeemable ticket), continue (active
+          // session/live attempt) or reissue (approved request) after the
+          // declaration; refuse until the operator has cleared it. Naturally
+          // ended sessions and expired/consumed tickets do not block. The
+          // checks run inside the exam row lock taken above; READ COMMITTED is
+          // required so state committed while this transaction waited on that
+          // lock is visible (a REPEATABLE READ snapshot taken before the wait
+          // would miss it).
+          await assertProvisionalAdmissionCleared(tx, ctx, examId, now);
+          const updated = (await repo.update(ctx, examId, {
+            controlFlags: {
+              ...exam.controlFlags,
+              requireRosterAdmission: true,
+            },
+          })) as import("@exam/domain").Exam;
+          return { exam: updated, alreadyEnabled: false };
+        },
+        { isolationLevel: "read committed" },
+      );
       if (!result) {
         return reply
           .code(404)
@@ -1006,6 +1223,8 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         }
       >();
       for (const credential of credentials) {
+        // Unrostered (provisional) rows do not belong to any roster summary.
+        if (credential.rosterEntryId === null) continue;
         const counts = credentialCounts.get(credential.rosterEntryId) ?? {
           total: 0,
           issued: 0,
@@ -1028,6 +1247,9 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         }
       >();
       for (const session of sessions) {
+        // Unrostered (provisional) sessions do not belong to any roster
+        // summary.
+        if (session.rosterEntryId === null) continue;
         const counts = sessionCounts.get(session.rosterEntryId) ?? {
           total: 0,
           active: 0,
@@ -1101,6 +1323,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         rows.map((row) => ({
           credentialId: row.id,
           rosterEntryId: row.rosterEntryId,
+          source: row.kind,
           status: credentialStatus(row, now),
           issuedAt: row.issuedAt.toISOString(),
           expiresAt: row.expiresAt.toISOString(),
@@ -1117,7 +1340,7 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
       preHandler: [
         fastify.authenticateAccount,
         fastify.requireScopedCapability(
-          Permission.ExamAdmissionSessionRevoke,
+          Permission.ExamAdmissionSessionView,
           "exam",
           "examId",
         ),
@@ -1144,16 +1367,24 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         attemptRows.map((row) => [row.attempt.id, row.attempt as ExamAttempt]),
       );
       return AdmissionConsoleSessionListSchema.parse(
-        rows.map((row) => ({
-          sessionId: row.id,
-          rosterEntryId: row.rosterEntryId,
-          candidateProfileId: row.candidateProfileId,
-          boundAttemptId: row.boundAttemptId,
-          status: sessionStatus(row, attemptById, now),
-          issuedAt: row.issuedAt.toISOString(),
-          expiresAt: row.expiresAt.toISOString(),
-          revokedAt: row.revokedAt?.toISOString() ?? null,
-        })),
+        rows.map((row) => {
+          return {
+            sessionId: row.id,
+            rosterEntryId: row.rosterEntryId,
+            candidateProfileId: row.candidateProfileId,
+            source: row.kind,
+            credentialId: row.createdByCredentialId,
+            candidateShortCode: candidateShortCode(
+              row.kind,
+              row.candidateProfileId,
+            ),
+            boundAttemptId: row.boundAttemptId,
+            status: sessionStatus(row, attemptById, now),
+            issuedAt: row.issuedAt.toISOString(),
+            expiresAt: row.expiresAt.toISOString(),
+            revokedAt: row.revokedAt?.toISOString() ?? null,
+          };
+        }),
       );
     },
   );

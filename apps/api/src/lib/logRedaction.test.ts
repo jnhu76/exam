@@ -156,6 +156,7 @@ describe("logRedaction", () => {
     expect(SENSITIVE_LOG_PATHS).toContain("password");
     expect(SENSITIVE_LOG_PATHS).toContain("passwordHash");
     expect(SENSITIVE_LOG_PATHS).toContain("token");
+    expect(SENSITIVE_LOG_PATHS).toContain("req.body.token");
     expect(SENSITIVE_LOG_PATHS).toContain("authorization");
     expect(SENSITIVE_LOG_PATHS).toContain("req.headers.cookie");
     expect(SENSITIVE_LOG_PATHS).toContain("standardAnswer");

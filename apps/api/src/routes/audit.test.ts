@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { hashPassword } from "@exam/auth/password";
 import { signJWT } from "@exam/auth/session";
 import authRoutes from "./auth.js";
@@ -10,6 +10,7 @@ import { schema } from "@exam/db/schema/pg";
 import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { executeInTransaction } from "@exam/db/types";
 import type { RequestContext } from "@exam/domain";
+import { CANDIDATE_DISPLAY_PLACEHOLDER } from "@exam/domain";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 import type { ActiveAuditActionForDurability } from "../audit/auditPolicy.js";
 import { AUDIT_EXPORT_MAX_ROWS } from "@exam/contracts";
@@ -1126,6 +1127,238 @@ describe("audit log baseline (S06-lite)", () => {
       expect(rows.length).toBe(1);
       expect(rows[0]!.metadata).toHaveProperty("requestId");
       expect(rows[0]!.metadata.requestId).toBe(testRequestId);
+    });
+  });
+
+  describe("candidate actor display names (ADR-031 D2.5)", () => {
+    const TARGET_TYPE = "candidate_actor_display";
+    const NOW = new Date("2026-01-01T00:00:00.000Z");
+    let boundProfileId: string;
+    let snapshotProfileId: string;
+    let ambiguousProfileId: string;
+    let examA: string;
+    let examB: string;
+    let courseId: string;
+    let boundUserId: string;
+
+    function actorIdFor(profileId: string): string {
+      return `candidate:${profileId}`;
+    }
+
+    beforeAll(async () => {
+      courseId = crypto.randomUUID();
+      await ctx.db.insert(schema.courses).values({
+        id: courseId,
+        organizationId: orgId,
+        name: "Audit Candidate Display Course",
+        code: `ACD-${courseId.slice(0, 8)}`,
+        description: "",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      const examValues = (id: string, title: string) => ({
+        id,
+        organizationId: orgId,
+        title,
+        description: "",
+        courseId,
+        status: "open" as const,
+        timingMode: "timed_window" as const,
+        durationMinutes: 60,
+        openAt: new Date(NOW.getTime() - 86_400_000),
+        closeAt: new Date(NOW.getTime() + 86_400_000),
+        passingScore: 60,
+        totalScore: 100,
+        questionSelectionMode: "manual" as const,
+        questionIds: [],
+        questionSnapshot: [],
+        controlFlags: {
+          shuffleQuestions: false,
+          shuffleOptions: false,
+          detectTabSwitch: false,
+          disableCopyPaste: false,
+          requireQueue: false,
+          requireRosterAdmission: false,
+          requireSingleActiveDevice: false,
+          batchSize: 10,
+          batchInterval: 3,
+          restrictIp: false,
+          requireLockdown: false,
+          showResultImmediately: true,
+        },
+        retakePolicy: "unlimited" as const,
+        scoreStrategy: "highest" as const,
+        maxAttempts: 1,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      examA = crypto.randomUUID();
+      examB = crypto.randomUUID();
+      await ctx.db
+        .insert(schema.exams)
+        .values([
+          examValues(examA, "Audit Display Exam A"),
+          examValues(examB, "Audit Display Exam B"),
+        ]);
+
+      boundUserId = crypto.randomUUID();
+      await ctx.db.insert(schema.users).values({
+        id: boundUserId,
+        organizationId: orgId,
+        username: `audit-display-${boundUserId}`,
+        passwordHash: "hash",
+        name: "审计绑定账号",
+        role: "Candidate",
+        isActive: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+
+      boundProfileId = crypto.randomUUID();
+      snapshotProfileId = crypto.randomUUID();
+      ambiguousProfileId = crypto.randomUUID();
+      await ctx.db.insert(schema.candidateProfiles).values([
+        {
+          id: boundProfileId,
+          organizationId: orgId,
+          userId: boundUserId,
+          fields: {},
+          source: "account",
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        {
+          id: snapshotProfileId,
+          organizationId: orgId,
+          userId: null,
+          fields: {},
+          source: "roster",
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        {
+          id: ambiguousProfileId,
+          organizationId: orgId,
+          userId: null,
+          fields: {},
+          source: "roster",
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+      ]);
+
+      const rosterEntry = (
+        examId: string,
+        candidateProfileId: string,
+        registrationKey: string,
+        snapshotName: string,
+      ) => ({
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        examId,
+        registrationKey,
+        snapshot: { name: snapshotName },
+        candidateProfileId,
+        status: "claimed" as const,
+        revokedAt: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      await ctx.db
+        .insert(schema.examRosterEntries)
+        .values([
+          rosterEntry(
+            examA,
+            snapshotProfileId,
+            `audit-snapshot-${snapshotProfileId}`,
+            "审计冻结快照",
+          ),
+          rosterEntry(
+            examA,
+            ambiguousProfileId,
+            `audit-ambiguous-a-${ambiguousProfileId}`,
+            "审计歧义快照甲",
+          ),
+          rosterEntry(
+            examB,
+            ambiguousProfileId,
+            `audit-ambiguous-b-${ambiguousProfileId}`,
+            "审计歧义快照乙",
+          ),
+        ]);
+
+      await ctx.db.insert(schema.auditLogs).values(
+        [boundProfileId, snapshotProfileId, ambiguousProfileId].map(
+          (profileId) => ({
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            actorId: actorIdFor(profileId),
+            action: "admission.credential.issue",
+            targetType: TARGET_TYPE,
+            targetId: crypto.randomUUID(),
+            metadata: {},
+            createdAt: NOW,
+          }),
+        ),
+      );
+    });
+
+    afterAll(async () => {
+      await ctx.db
+        .delete(schema.auditLogs)
+        .where(eq(schema.auditLogs.targetType, TARGET_TYPE));
+      await ctx.db
+        .delete(schema.examRosterEntries)
+        .where(
+          and(
+            eq(schema.examRosterEntries.organizationId, orgId),
+            inArray(schema.examRosterEntries.examId, [examA, examB]),
+          ),
+        );
+      await ctx.db
+        .delete(schema.candidateProfiles)
+        .where(
+          inArray(schema.candidateProfiles.id, [
+            boundProfileId,
+            snapshotProfileId,
+            ambiguousProfileId,
+          ]),
+        );
+      await ctx.db
+        .delete(schema.exams)
+        .where(inArray(schema.exams.id, [examA, examB]));
+      await ctx.db
+        .delete(schema.courses)
+        .where(eq(schema.courses.id, courseId));
+      await ctx.db.delete(schema.users).where(eq(schema.users.id, boundUserId));
+    });
+
+    it("hydrates bound actors with the account name, single snapshots with the snapshot, and ambiguity with the placeholder", async () => {
+      const response = await ctx.app.inject({
+        method: "GET",
+        url: `/api/admin/audit-logs?targetType=${TARGET_TYPE}&limit=100`,
+        cookies: { "auth-token": adminToken },
+      });
+      expect(response.statusCode).toBe(200);
+      const items = response.json().items as Array<{
+        actorId: string;
+        actorName: string | null;
+      }>;
+      const byActor = new Map(items.map((item) => [item.actorId, item]));
+
+      const boundItem = byActor.get(actorIdFor(boundProfileId));
+      expect(boundItem).toBeDefined();
+      expect(boundItem!.actorName).toBe("审计绑定账号");
+
+      const snapshotItem = byActor.get(actorIdFor(snapshotProfileId));
+      expect(snapshotItem).toBeDefined();
+      expect(snapshotItem!.actorName).toBe("审计冻结快照");
+
+      const ambiguousItem = byActor.get(actorIdFor(ambiguousProfileId));
+      expect(ambiguousItem).toBeDefined();
+      expect(ambiguousItem!.actorName).toBe(CANDIDATE_DISPLAY_PLACEHOLDER);
+      expect(ambiguousItem!.actorName).not.toBe("审计歧义快照甲");
+      expect(ambiguousItem!.actorName).not.toBe("审计歧义快照乙");
     });
   });
 });

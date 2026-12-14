@@ -40073,6 +40073,7 @@
                               "admission.account",
                               "admission.queue",
                               "admission.roster",
+                              "admission.provisional",
                               "attempt.single_device",
                               "result.publication",
                               "operator.monitoring"
@@ -53626,25 +53627,50 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "rosterEntryId": {
-                    "type": "string",
-                    "format": "uuid"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "rosterEntryId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "minLength": 8,
+                        "maxLength": 128
+                      },
+                      "ttlSeconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 86400
+                      }
+                    },
+                    "required": ["rosterEntryId", "operationId", "ttlSeconds"],
+                    "additionalProperties": false
                   },
-                  "operationId": {
-                    "type": "string",
-                    "minLength": 8,
-                    "maxLength": 128
-                  },
-                  "ttlSeconds": {
-                    "type": "integer",
-                    "minimum": 60,
-                    "maximum": 86400
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["provisional"]
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "minLength": 8,
+                        "maxLength": 128
+                      },
+                      "ttlSeconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 86400
+                      }
+                    },
+                    "required": ["kind", "operationId", "ttlSeconds"],
+                    "additionalProperties": false
                   }
-                },
-                "required": ["rosterEntryId", "operationId", "ttlSeconds"],
-                "additionalProperties": false
+                ]
               }
             }
           }
@@ -53684,7 +53710,8 @@
                     },
                     "rosterEntryId": {
                       "type": "string",
-                      "format": "uuid"
+                      "format": "uuid",
+                      "nullable": true
                     },
                     "expiresAt": {
                       "type": "string",
@@ -53914,7 +53941,12 @@
                       },
                       "rosterEntryId": {
                         "type": "string",
-                        "format": "uuid"
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": ["roster", "provisional"]
                       },
                       "status": {
                         "type": "string",
@@ -53942,6 +53974,7 @@
                     "required": [
                       "credentialId",
                       "rosterEntryId",
+                      "source",
                       "status",
                       "issuedAt",
                       "expiresAt",
@@ -54420,6 +54453,25 @@
     },
     "/api/exams/{examId}/admission-sessions/recovery-requests/{requestId}/approve": {
       "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "verificationBasis": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": ["verificationBasis"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
@@ -54464,6 +54516,43 @@
                     }
                   },
                   "required": ["approved", "requestId"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Stable coarse product-level machine contract (ErrorCode). Clients branch on this, never on message."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Non-authoritative human-readable compatibility text. Clients MUST NOT parse or branch on this value. Wording and fallback language are not stable machine semantics; use code (and details.reason where present) for programmatic handling."
+                        },
+                        "details": {
+                          "description": "Structured context, shape varies by code: reason (open-vocabulary machine contract), fields[] (field violations), params (structured dynamic context — top-level since C1, field-level since C2). Extensibility is inventory-gated; unknown shapes must be tolerated."
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Request id for support correlation"
+                        }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["error"],
                   "additionalProperties": false
                 }
               }
@@ -54849,11 +54938,24 @@
                       },
                       "rosterEntryId": {
                         "type": "string",
-                        "format": "uuid"
+                        "format": "uuid",
+                        "nullable": true
                       },
                       "candidateProfileId": {
                         "type": "string",
                         "format": "uuid"
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": ["roster", "provisional"]
+                      },
+                      "credentialId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "candidateShortCode": {
+                        "type": "string"
                       },
                       "boundAttemptId": {
                         "type": "string",
@@ -54882,6 +54984,9 @@
                       "sessionId",
                       "rosterEntryId",
                       "candidateProfileId",
+                      "source",
+                      "credentialId",
+                      "candidateShortCode",
                       "boundAttemptId",
                       "status",
                       "issuedAt",
@@ -55186,6 +55291,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1000
+                  },
+                  "token": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 512
                   }
                 },
                 "required": ["userId", "basis"],
@@ -55230,7 +55340,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],
@@ -55435,6 +55545,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1000
+                  },
+                  "token": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 512
                   }
                 },
                 "required": ["userId", "basis"],
@@ -55479,7 +55594,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],
@@ -55724,7 +55839,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],
@@ -55977,7 +56092,7 @@
                     },
                     "source": {
                       "type": "string",
-                      "enum": ["account", "roster"]
+                      "enum": ["account", "roster", "provisional", "federated"]
                     }
                   },
                   "required": ["candidateProfileId", "userId", "source"],
@@ -56330,20 +56445,40 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "examId": {
-                    "type": "string",
-                    "format": "uuid"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "examId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "registrationKey": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                      }
+                    },
+                    "required": ["examId", "registrationKey"],
+                    "additionalProperties": false
                   },
-                  "registrationKey": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100
+                  {
+                    "type": "object",
+                    "properties": {
+                      "examId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "token": {
+                        "type": "string",
+                        "minLength": 16,
+                        "maxLength": 512
+                      }
+                    },
+                    "required": ["examId", "token"],
+                    "additionalProperties": false
                   }
-                },
-                "required": ["examId", "registrationKey"],
-                "additionalProperties": false
+                ]
               }
             }
           }

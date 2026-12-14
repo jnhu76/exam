@@ -585,6 +585,42 @@ CI E2E (§6) uses a GitHub Actions Playwright job container plus a PostgreSQL
 service container — the same product contracts as the local runner, without a
 second repository-owned application topology.
 
+### 4.1.1 Admission pilot lane (host + CI)
+
+The admission pilot lane is the ONE lane that runs the capability-gated
+browser journeys (`admission.roster`, single-device answering, and
+`admission.provisional`) against a deployment that actually enabled those
+product capabilities. Its capability prerequisite is the full three-item
+append list:
+
+```text
+PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device,admission.provisional
+E2E_PILOT_LANE=1
+```
+
+- **Host runner.** `scripts/e2e/run.sh` refuses to start when the lane is
+  selected but the append list omits any of the three capabilities, or when no
+  spec is named (fail fast, before any DB/server side effect). After startup
+  it verifies the server's `/api/system/public-config` projection enables all
+  three before Playwright; a missing capability fails with the server log
+  instead of skipping green. The named list is
+  `roster-account-dual-journey roster-device-takeover roster-redemption
+  provisional-admission`.
+- **CI.** `.github/workflows/ci.yml`'s `e2e-pilot` job boots with the same
+  three-item append list, runs the capability-probe unit tests
+  (`pnpm --filter @exam/e2e test`), re-verifies all three capabilities from
+  public-config, then runs the same named specs. The job's timeout is 20
+  minutes (recent CI runs of the pilot lane finish in 2–3 minutes); if the
+  combined measured duration keeps approaching 15 minutes (the job's timeout
+  is 20 minutes), provisional admission moves to its own `e2e-provisional`
+  job rather than stretching the shared lane.
+- **Skip semantics.** The default Standard lane (no append) discovers the
+  pilot specs and may skip them ONLY after a fail-closed public-config probe
+  proves the capability is off (the provisional spec uses
+  `provisionalPilotEnabled`; a probe failure or contract violation throws).
+  The pilot lane runs with the skip-guard reporter, so any skip fails the
+  lane: skipped != covered.
+
 ### 4.2 CI E2E Shard Rules
 
 | Aspect | Rule |

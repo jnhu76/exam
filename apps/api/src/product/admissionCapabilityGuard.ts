@@ -29,3 +29,21 @@ export function assertRosterAdmissionCapability(): void {
     );
   }
 }
+
+/**
+ * ADR-031 D2.3/D11.1: a provisional ticket is a NEW admission commitment
+ * under its own product capability. It is appendable independently of the
+ * roster pair, and a deployment that did not admit it must refuse the
+ * command — registration alone never widens behavior (EXSEM-19).
+ */
+export function assertProvisionalAdmissionCapability(): void {
+  const resolved = getResolvedProductConfiguration();
+  if (!resolved.allows("admission.provisional")) {
+    throw new ValidationError(
+      "provisional admission is not admitted by the deployment product " +
+        "ceiling (admission.provisional; enable via the bootstrap append " +
+        "channel)",
+      { capability: "admission.provisional" },
+    );
+  }
+}

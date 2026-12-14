@@ -1,9 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { LightMyRequestResponse } from "fastify";
+import { Permission } from "@exam/authz";
+import type { RequestContext } from "@exam/domain";
 import { schema } from "@exam/db/schema/pg";
+import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
+import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
+import { ROUTE_PERMISSION_REGISTRY } from "../../authz/routeRegistry.js";
 import type { TestContext } from "../testHelpers.js";
 import { buildTestApp } from "../testHelpers.js";
 import authRoutes from "../auth.js";
@@ -31,6 +38,64 @@ const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
 const SESSION_COOKIE = "admission-session";
 const LEASE_COOKIE = "attempt-lease";
 const RECOVERY_COOKIE = "recovery-device";
+
+interface AuthzGate {
+  authz?: {
+    kind?: string;
+    permission?: string;
+  };
+}
+
+interface CapturedRoute {
+  method: string;
+  url: string;
+  preHandlers: unknown[];
+}
+
+const capturedRoutes: CapturedRoute[] = [];
+
+function captureRoute(routeOptions: {
+  method: unknown;
+  url: unknown;
+  preHandler?: unknown;
+}): void {
+  const method =
+    typeof routeOptions.method === "string" ? routeOptions.method : "UNKNOWN";
+  // Fastify auto-generates one HEAD alias per GET; skip it so the lookup keys
+  // are the primary application routes.
+  if (method === "HEAD") return;
+  const preHandlers = Array.isArray(routeOptions.preHandler)
+    ? routeOptions.preHandler
+    : routeOptions.preHandler
+      ? [routeOptions.preHandler]
+      : [];
+  capturedRoutes.push({
+    method,
+    url: routeOptions.url as string,
+    preHandlers,
+  });
+}
+
+/**
+ * The scoped capability gate actually attached to a registered route. Reading
+ * the real registration (not a second literal) proves the mounted preHandler
+ * carries the declared permission.
+ */
+function scopedGate(method: string, url: string): AuthzGate {
+  const route = capturedRoutes.find(
+    (candidate) => candidate.method === method && candidate.url === url,
+  );
+  expect(route, `${method} ${url} must be registered`).toBeDefined();
+  const gate = route!.preHandlers.find(
+    (preHandler) =>
+      (preHandler as AuthzGate | undefined)?.authz?.kind === "scoped",
+  );
+  expect(
+    gate,
+    `${method} ${url} must carry a scoped capability gate`,
+  ).toBeDefined();
+  return gate as AuthzGate;
+}
 
 let ctx: TestContext;
 let courseId: string;
@@ -171,6 +236,7 @@ async function getJson<T>(
 beforeAll(async () => {
   usePairAppended();
   ctx = await buildTestApp(async (fastify) => {
+    fastify.addHook("onRoute", (routeOptions) => captureRoute(routeOptions));
     await fastify.register(courseRoutes);
     await fastify.register(questionRoutes);
     await fastify.register(examRoutes, { prefix: "" });
@@ -222,6 +288,41 @@ describe("AdmissionConsole access control and redaction", () => {
       });
       expect(unknown.statusCode, path).toBe(404);
     }
+  });
+});
+
+describe("AdmissionConsole session-list read permission (ADR-031 D2.7)", () => {
+  it("gates the session list with the read-only view permission", () => {
+    expect(
+      scopedGate("GET", "/api/exams/:examId/admission-sessions").authz
+        ?.permission,
+    ).toBe(Permission.ExamAdmissionSessionView);
+  });
+
+  it("keeps session revoke and recovery approval on their command permissions", () => {
+    // Separating the read grant must not weaken the commands: the same list's
+    // operators still need their own grants to revoke a session or approve a
+    // recovery request.
+    expect(
+      scopedGate("DELETE", "/api/exams/:examId/admission-sessions/:sessionId")
+        .authz?.permission,
+    ).toBe(Permission.ExamAdmissionSessionRevoke);
+    expect(
+      scopedGate(
+        "POST",
+        "/api/exams/:examId/admission-sessions/recovery-requests/:requestId/approve",
+      ).authz?.permission,
+    ).toBe(Permission.ExamAdmissionSessionReissue);
+  });
+
+  it("declares the same read permission in the route registry", () => {
+    const entry = ROUTE_PERMISSION_REGISTRY.find(
+      (candidate) =>
+        candidate.method === "GET" &&
+        candidate.path === "/exams/:examId/admission-sessions",
+    );
+    expect(entry).toBeDefined();
+    expect(entry?.permission).toBe(Permission.ExamAdmissionSessionView);
   });
 });
 
@@ -356,6 +457,7 @@ describe("No-memory-ID console loop (Acceptance 17)", () => {
     const approved = await ctx.app.inject({
       method: "POST",
       url: `/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/approve`,
+      payload: { verificationBasis: "考务现场核验持票人" },
       ...adminCookies(),
     });
     expect(approved.statusCode, approved.body).toBe(200);
@@ -427,4 +529,174 @@ describe("No-memory-ID console loop (Acceptance 17)", () => {
       credentials.filter((row) => row.rosterEntryId === entry.id),
     ).toHaveLength(2);
   }, 120_000);
+});
+
+describe("AdmissionConsole credential provenance (ADR-031 D13)", () => {
+  it("lists roster and provisional credentials with their derived source", async () => {
+    const examId = await seedRosterExam();
+    const now = new Date();
+    const tenantCtx: RequestContext = {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "console-source",
+      targetOrganizationId: ctx.org.id,
+    };
+    const rosterEntry = await createExamRosterRepo(ctx.db).registerEntry(
+      tenantCtx,
+      {
+        examId,
+        registrationKey: `console-source-${randomUUID()}`,
+        snapshot: { name: "来源考生" },
+        now,
+      },
+    );
+    const credentialRepo = createAdmissionCredentialRepo(ctx.db);
+    const issue = (rosterEntryId: string | null, suffix: string) =>
+      credentialRepo.issue(tenantCtx, {
+        examId,
+        rosterEntryId,
+        tokenDigest: randomUUID().replace(/-/g, "").repeat(2),
+        issuedAt: now,
+        expiresAt: new Date(now.getTime() + 3_600_000),
+        issuedBy: ctx.admin.id,
+        operationId: `op-source-${suffix}-${randomUUID()}`,
+      });
+    await issue(rosterEntry.id, "roster");
+    await issue(null, "provisional");
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/exams/${examId}/admission-credentials`,
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const rows = res.json() as Array<{
+      credentialId: string;
+      rosterEntryId: string | null;
+      source: string;
+    }>;
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.find((row) => row.rosterEntryId === rosterEntry.id),
+    ).toMatchObject({ source: "roster" });
+    expect(rows.find((row) => row.rosterEntryId === null)).toMatchObject({
+      source: "provisional",
+    });
+  });
+});
+
+describe("AdmissionConsole session provenance (ADR-031 D2.5/D13)", () => {
+  it("lists roster and provisional sessions with source, credential id and short code", async () => {
+    const examId = await seedRosterExam();
+    const now = new Date();
+    const future = new Date(now.getTime() + 86_400_000);
+    const tenantCtx: RequestContext = {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "console-session-source",
+      targetOrganizationId: ctx.org.id,
+    };
+    const digest = () => randomUUID().replace(/-/g, "").repeat(2);
+
+    const rosterProfileId = randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: rosterProfileId,
+      organizationId: ctx.org.id,
+      userId: null,
+      fields: {},
+      source: "roster",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const rosterEntryId = randomUUID();
+    await ctx.db.insert(schema.examRosterEntries).values({
+      id: rosterEntryId,
+      organizationId: ctx.org.id,
+      examId,
+      registrationKey: `console-session-${randomUUID()}`,
+      snapshot: { name: "控制台名册考生" },
+      candidateProfileId: rosterProfileId,
+      status: "claimed",
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const credentialRepo = createAdmissionCredentialRepo(ctx.db);
+    const sessionRepo = createAdmissionSessionRepo(ctx.db);
+    const issue = (rosterEntry: string | null) =>
+      credentialRepo.issue(tenantCtx, {
+        examId,
+        rosterEntryId: rosterEntry,
+        tokenDigest: digest(),
+        issuedAt: now,
+        expiresAt: future,
+        issuedBy: ctx.admin.id,
+        operationId: `op-console-session-${randomUUID()}`,
+      });
+
+    const rosterCredential = await issue(rosterEntryId);
+    const rosterSession = await sessionRepo.create(tenantCtx, {
+      examId,
+      rosterEntryId,
+      candidateProfileId: rosterProfileId,
+      tokenDigest: digest(),
+      issuedAt: now,
+      expiresAt: future,
+      createdByCredentialId: rosterCredential.row.id,
+    });
+
+    const provisionalProfile = await createCandidateRepo(
+      ctx.db,
+    ).createUnboundProfile(tenantCtx, { source: "provisional", now });
+    const provisionalCredential = await issue(null);
+    const provisionalSession = await sessionRepo.create(tenantCtx, {
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: provisionalProfile.id,
+      tokenDigest: digest(),
+      issuedAt: now,
+      expiresAt: future,
+      createdByCredentialId: provisionalCredential.row.id,
+    });
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/exams/${examId}/admission-sessions`,
+      ...adminCookies(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const rows = res.json() as Array<{
+      sessionId: string;
+      rosterEntryId: string | null;
+      candidateProfileId: string;
+      source: string;
+      credentialId: string | null;
+      candidateShortCode: string;
+    }>;
+    expect(rows).toHaveLength(2);
+
+    expect(
+      rows.find((row) => row.sessionId === rosterSession.id),
+    ).toMatchObject({
+      rosterEntryId,
+      candidateProfileId: rosterProfileId,
+      source: "roster",
+      credentialId: rosterCredential.row.id,
+      candidateShortCode: `roster-${rosterProfileId.slice(0, 8)}`,
+    });
+    expect(
+      rows.find((row) => row.sessionId === provisionalSession.id),
+    ).toMatchObject({
+      rosterEntryId: null,
+      candidateProfileId: provisionalProfile.id,
+      source: "provisional",
+      credentialId: provisionalCredential.row.id,
+      candidateShortCode: `provisional-${provisionalProfile.id.slice(0, 8)}`,
+    });
+  });
 });

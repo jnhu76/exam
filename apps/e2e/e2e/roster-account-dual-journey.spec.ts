@@ -29,7 +29,7 @@ import {
  *
  * Deployment shape: `scripts/e2e/run.sh` is the only E2E env authority; the
  * PILOT lane passes PRODUCT_PRESET=standard and
- * PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device. On the
+ * PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device,admission.provisional. On the
  * default/CI Standard lane (no append) the spec SKIPS after checking the
  * deployed public-config, so the lane stays green without silently claiming
  * pilot coverage.
@@ -77,7 +77,7 @@ test.describe("roster + account dual-browser journey (#645 W4-c)", () => {
     if (!(await rosterPilotEnabled(request))) {
       test.skip(
         true,
-        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane runs with the append pair and skips nothing",
+        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane appends admission.roster, attempt.single_device and admission.provisional and skips nothing",
       );
       return;
     }

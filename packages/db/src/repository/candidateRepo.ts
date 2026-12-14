@@ -3,6 +3,7 @@ import {
   candidateProfiles,
   examEnrollments,
   exams,
+  examRosterEntries,
   users,
 } from "../schema/pg.js";
 import {
@@ -31,6 +32,51 @@ export interface CandidateListFilters {
   courseIds?: string[];
 }
 
+/**
+ * ADR-031 D2.5 ambiguity rule for a candidate's frozen roster snapshots: an
+ * unbound candidate is rendered with its roster snapshot name only when its
+ * roster rows agree on ONE non-empty name. Zero names or multiple DIFFERENT
+ * names resolve to `null` so the caller falls back to the explicit
+ * placeholder — never one arbitrary row.
+ */
+export function selectUnambiguousSnapshotName(
+  snapshotNames: readonly string[],
+): string | null {
+  const distinct = new Set<string>();
+  let first: string | null = null;
+  for (const name of snapshotNames) {
+    const trimmed = name.trim();
+    if (trimmed === "") continue;
+    first ??= name;
+    distinct.add(trimmed);
+    if (distinct.size > 1) return null;
+  }
+  return distinct.size === 1 ? first : null;
+}
+
+/** One candidate profile joined to its same-org account and roster rows. */
+export interface CandidateDisplayIdentityRow {
+  candidateProfileId: string;
+  userId: string | null;
+  /** Provenance of the profile (D2.5: the caller maps the placeholder). */
+  source: (typeof candidateProfiles.$inferSelect)["source"];
+  /** Same-org `users.name`; null for an unbound profile. */
+  accountName: string | null;
+  /** `exam_roster_entries.exam_id`; null when the profile has no roster row. */
+  examId: string | null;
+  /** Frozen `exam_roster_entries.snapshot.name`; null when absent/blank. */
+  rosterSnapshotName: string | null;
+}
+
+/** One profile's display identity with the D2.5 ambiguity rule applied. */
+export interface CandidateDisplayIdentity {
+  candidateProfileId: string;
+  userId: string | null;
+  source: (typeof candidateProfiles.$inferSelect)["source"];
+  accountName: string | null;
+  rosterSnapshotName: string | null;
+}
+
 /** Creates a tenant-scoped CRUD repository for `candidateProfiles` with user lookup. */
 export function createCandidateRepo(db: Database) {
   const repo = createAsyncTenantCrudRepo(db, candidateProfiles);
@@ -56,6 +102,145 @@ export function createCandidateRepo(db: Database) {
         ),
       );
     return rows as (typeof candidateProfiles.$inferSelect)[];
+  }
+
+  /**
+   * Batch-loads the display identity of candidate profiles: the same-org
+   * account name plus every frozen roster snapshot row. One row per
+   * (profile, roster entry); a profile without a roster row appears once
+   * with null exam/snapshot fields. Callers apply the D2.5 ambiguity rule
+   * ({@link selectUnambiguousSnapshotName}) with their own scope: the audit
+   * surface over the whole profile, {@link findDisplayIdentityById} over the
+   * exam it filters for.
+   */
+  async function listDisplayIdentities(
+    ctx: TenantContext | RequestContext,
+    candidateIds: string[],
+  ): Promise<CandidateDisplayIdentityRow[]> {
+    if (candidateIds.length === 0) return [];
+    const orgId = resolveOptionalOrganizationId(ctx);
+    const rows = await db
+      .select({
+        candidateProfileId: candidateProfiles.id,
+        userId: candidateProfiles.userId,
+        source: candidateProfiles.source,
+        accountName: users.name,
+        examId: examRosterEntries.examId,
+        snapshot: examRosterEntries.snapshot,
+      })
+      .from(candidateProfiles)
+      .leftJoin(
+        users,
+        and(
+          eq(users.id, candidateProfiles.userId),
+          eq(users.organizationId, orgId),
+        ),
+      )
+      .leftJoin(
+        examRosterEntries,
+        and(
+          eq(examRosterEntries.candidateProfileId, candidateProfiles.id),
+          eq(examRosterEntries.organizationId, orgId),
+        ),
+      )
+      .where(
+        and(
+          eq(candidateProfiles.organizationId, orgId),
+          inArray(candidateProfiles.id, candidateIds),
+        ),
+      );
+    return rows.map((row) => {
+      const name = row.snapshot?.name;
+      return {
+        candidateProfileId: row.candidateProfileId,
+        userId: row.userId,
+        source: row.source,
+        accountName: row.accountName,
+        examId: row.examId,
+        rosterSnapshotName:
+          typeof name === "string" && name.trim() !== "" ? name : null,
+      };
+    });
+  }
+
+  /**
+   * Single-profile display identity for the D2.5 read surfaces. Applies the
+   * ambiguity rule: the frozen roster snapshot is returned only when the
+   * profile's rows (scoped to `examId` when given) agree on ONE name;
+   * otherwise null so the caller renders the source-specific placeholder.
+   */
+  async function findDisplayIdentityById(
+    ctx: TenantContext | RequestContext,
+    candidateProfileId: string,
+    examId?: string,
+  ): Promise<CandidateDisplayIdentity | null> {
+    const rows = await listDisplayIdentities(ctx, [candidateProfileId]);
+    const first = rows[0];
+    if (!first) return null;
+    const snapshotNames = rows
+      .filter((row) => examId === undefined || row.examId === examId)
+      .map((row) => row.rosterSnapshotName)
+      .filter((name): name is string => name !== null);
+    return {
+      candidateProfileId: first.candidateProfileId,
+      userId: first.userId,
+      source: first.source,
+      accountName: first.accountName,
+      rosterSnapshotName: selectUnambiguousSnapshotName(snapshotNames),
+    };
+  }
+
+  /**
+   * Positive unbound-profile insert (D2.1): the provisional redemption path
+   * creates a REAL candidate profile with `user_id = NULL`, an explicit
+   * provenance value and empty fields — never a NULL candidateId and never a
+   * second identity table.
+   */
+  async function createUnboundProfile(
+    ctx: TenantContext | RequestContext,
+    input: {
+      source: "provisional";
+      now: Date;
+    },
+  ): Promise<typeof candidateProfiles.$inferSelect> {
+    const orgId = resolveOptionalOrganizationId(ctx);
+    const inserted = await db
+      .insert(candidateProfiles)
+      .values({
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        userId: null,
+        fields: {},
+        source: input.source,
+        createdAt: input.now,
+        updatedAt: input.now,
+      })
+      .returning();
+    return inserted[0]!;
+  }
+
+  /**
+   * Tenant-scoped `FOR UPDATE` profile lock for the D2.7 lock order
+   * (exam row → profile → session) and the D2.6 bind verification.
+   */
+  async function findByIdForUpdate(
+    ctx: TenantContext | RequestContext,
+    candidateProfileId: string,
+  ): Promise<typeof candidateProfiles.$inferSelect | null> {
+    const orgId = resolveOptionalOrganizationId(ctx);
+    const rows = await db
+      .select()
+      .from(candidateProfiles)
+      .for("update")
+      .where(
+        and(
+          eq(candidateProfiles.organizationId, orgId),
+          eq(candidateProfiles.id, candidateProfileId),
+        ),
+      );
+    return (
+      (rows[0] as typeof candidateProfiles.$inferSelect | undefined) ?? null
+    );
   }
 
   /**
@@ -145,6 +330,10 @@ export function createCandidateRepo(db: Database) {
   return {
     ...repo,
     findByIds,
+    listDisplayIdentities,
+    findDisplayIdentityById,
+    createUnboundProfile,
+    findByIdForUpdate,
     bindUser,
     unbindUser,
     rebindUser,

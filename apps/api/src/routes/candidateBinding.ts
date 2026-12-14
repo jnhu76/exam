@@ -13,7 +13,10 @@ import {
   ErrorResponseSchema,
 } from "@exam/contracts";
 import { Permission, AuditAction } from "@exam/authz";
+import { hashToken } from "@exam/auth/tokens";
 import { executeInTransaction, hasPostgresErrorCode } from "@exam/db/types";
+import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
+import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createUserRepo } from "@exam/db/repository/userRepo";
 import {
@@ -21,6 +24,7 @@ import {
   ConflictError,
   NotFoundError,
   PermissionDeniedError,
+  ValidationError,
   planCandidateBindingTransition,
 } from "@exam/domain";
 import { loadAssignmentAuthority } from "../authz/assignmentAuthority.js";
@@ -50,6 +54,9 @@ import { ensureTargetOrg, getRequestContext } from "./helpers.js";
  *   unique index) — no auto-unbind, no merge.
  * - D2: rebind is a privileged correction and requires a reviewer DISTINCT
  *   from the operator.
+ * - ADR-031 D2.6: a provisional (anonymous, account-less) profile's FIRST
+ *   account binding requires the holder's consumed admission ticket; the
+ *   ticket plaintext is body-only and the audit records its credential id.
  *
  * First round is Admin-only (permission grants); claim is the roster-source
  * profile path; bind is the general unbound path. These routes are NOT
@@ -76,6 +83,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
     targetUserId: string | null,
     basis: string,
     reviewerId?: string,
+    ticketToken?: string,
   ): Promise<unknown> {
     const ctx = ensureTargetOrg(getRequestContext(request));
     const { id: profileId } = request.params as { id: string };
@@ -129,6 +137,40 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
       return reply
         .code(404)
         .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+    }
+
+    // ADR-031 D2.6: a provisional profile has no account, no roster row and
+    // no other identity material. Its FIRST account binding must therefore
+    // be backed by the holder's CONSUMED ticket: the digest must resolve, the
+    // ticket must be consumed, and the session the ticket created must belong
+    // to THIS profile. The plaintext travels only in the request body and is
+    // never written to the audit ledger. Every mismatch is the same 409 and
+    // no binding is written.
+    let ticketCredentialId: string | undefined;
+    if (command === "bind" && profile.source === "provisional") {
+      if (!ticketToken) {
+        throw new ValidationError(
+          "binding a provisional profile requires the holder's consumed ticket",
+        );
+      }
+      const credential = await createAdmissionCredentialRepo(
+        fastify.db,
+      ).findByTokenDigest(hashToken(ticketToken));
+      const session =
+        credential && credential.consumedAt !== null
+          ? await createAdmissionSessionRepo(
+              fastify.db,
+            ).findLatestByCredentialId(ctx, credential.id)
+          : null;
+      if (
+        !credential ||
+        credential.consumedAt === null ||
+        !session ||
+        session.candidateProfileId !== profileId
+      ) {
+        throw new ConflictError("admission ticket is invalid or unavailable");
+      }
+      ticketCredentialId = credential.id;
     }
 
     // The ONE state authority: every precondition is judged here, never
@@ -199,6 +241,10 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
                 candidateProfileId: profileId,
                 userId: transition.nextUserId!,
                 basis,
+                source: profile.source,
+                ...(ticketCredentialId === undefined
+                  ? {}
+                  : { credentialId: ticketCredentialId }),
               },
             });
             break;
@@ -211,6 +257,7 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
                 candidateProfileId: profileId,
                 userId: transition.nextUserId!,
                 basis,
+                source: profile.source,
               },
             });
             break;
@@ -314,6 +361,8 @@ const candidateBindingRoutes: FastifyPluginAsync = async (fastify) => {
         "bind",
         parsed.data.userId,
         parsed.data.basis,
+        undefined,
+        parsed.data.token,
       );
     },
   );

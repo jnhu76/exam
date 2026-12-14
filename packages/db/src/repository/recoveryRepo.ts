@@ -4,6 +4,7 @@ import type {
   RequestContext,
 } from "@exam/domain";
 import { AuthzUnavailableError } from "@exam/domain";
+import { projectCandidateDisplay } from "@exam/domain";
 import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import {
   attemptTimeAdjustments,
@@ -17,10 +18,12 @@ import {
   examIncidents,
   examProctorAssignments,
   exams,
+  examRosterEntries,
   users,
 } from "../schema/pg.js";
 import type { Database, TenantContext } from "../types.js";
 import { resolveOrganizationId } from "./baseRepo.js";
+import { selectUnambiguousSnapshotName } from "./candidateRepo.js";
 import {
   incidentScopeViolation,
   validateIncidentRelationshipGraph,
@@ -939,6 +942,7 @@ export function createRecoveryRepo(db: Database) {
             .select({
               id: candidateProfiles.id,
               userId: candidateProfiles.userId,
+              source: candidateProfiles.source,
               displayName: users.name,
             })
             .from(candidateProfiles)
@@ -957,10 +961,17 @@ export function createRecoveryRepo(db: Database) {
             )
             .orderBy(asc(users.name), asc(candidateProfiles.id));
           // user_id is nullable (ADR-030 D2): NULL is an EXPECTED unbound
-          // roster profile and projects with the established placeholder. A
-          // BOUND profile whose same-org User is gone/foreign-org is
-          // tenant-graph corruption and still fails closed — the distinction
-          // is whether the profile claims a user at all.
+          // roster profile and projects with the exam's frozen snapshot (or
+          // the explicit placeholder when none is unambiguous). A BOUND
+          // profile whose same-org User is gone/foreign-org is tenant-graph
+          // corruption and still fails closed — the distinction is whether
+          // the profile claims a user at all.
+          const rosterSnapshotNames = await loadRosterSnapshotNames(
+            tx,
+            orgId,
+            [...candidateIds],
+            [incident.examId],
+          );
           const resolved = new Set<string>();
           candidateSummaries = candRows.map((c) => {
             if (c.userId !== null && c.displayName == null) {
@@ -969,7 +980,17 @@ export function createRecoveryRepo(db: Database) {
               );
             }
             resolved.add(c.id);
-            return { id: c.id, displayName: c.displayName ?? "-" };
+            return {
+              id: c.id,
+              displayName: projectCandidateDisplay({
+                profileSource: c.source,
+                accountName: c.displayName,
+                rosterSnapshotName:
+                  rosterSnapshotNames.get(
+                    candidateExamSnapshotKey(incident.examId, c.id),
+                  ) ?? null,
+              }).name,
+            };
           });
           for (const cid of candidateIds) {
             if (!resolved.has(cid)) {
@@ -1454,13 +1475,15 @@ export function createRecoveryRepo(db: Database) {
 
         // Candidate identity — same-org CandidateProfile joined to an
         // optional same-org User. A NULL user_id is an expected unbound
-        // roster profile (ADR-030 D2) and projects with the placeholder; a
-        // BOUND profile whose same-org User is gone/foreign-org is
-        // tenant-graph corruption and fails closed.
+        // roster profile (ADR-030 D2) and projects with the attempt exam's
+        // frozen snapshot (or the explicit placeholder when none is
+        // unambiguous); a BOUND profile whose same-org User is gone or
+        // foreign-org is tenant-graph corruption and fails closed.
         const candRows = await tx
           .select({
             id: candidateProfiles.id,
             userId: candidateProfiles.userId,
+            source: candidateProfiles.source,
             displayName: users.name,
           })
           .from(candidateProfiles)
@@ -1489,6 +1512,20 @@ export function createRecoveryRepo(db: Database) {
             `RECOVERY_OP_CANDIDATE_USER_BROKEN: attempt ${attemptId} candidate ${attempt.candidateId}`,
           );
         }
+        const rosterSnapshotNames = await loadRosterSnapshotNames(
+          tx,
+          orgId,
+          [candRow.id],
+          [attempt.examId],
+        );
+        const candidateDisplayName = projectCandidateDisplay({
+          profileSource: candRow.source,
+          accountName: candRow.displayName,
+          rosterSnapshotName:
+            rosterSnapshotNames.get(
+              candidateExamSnapshotKey(attempt.examId, candRow.id),
+            ) ?? null,
+        }).name;
 
         // Interruption episodes: batch-read the attempt's interruptions and ALL
         // of its events in two queries (never N+1), then group events under
@@ -1974,7 +2011,7 @@ export function createRecoveryRepo(db: Database) {
           },
           candidateSummary: {
             id: candRow.id,
-            displayName: candRow.displayName ?? "-",
+            displayName: candidateDisplayName,
           },
           interruptionEpisodes,
           timeAdjustments,
@@ -2315,6 +2352,72 @@ export function deriveAttemptStatusActionCandidates(
 
 export type RecoveryRepo = ReturnType<typeof createRecoveryRepo>;
 
+function snapshotDisplayName(snapshot: Record<string, unknown>): string | null {
+  const name = snapshot["name"];
+  return typeof name === "string" && name.trim() !== "" ? name : null;
+}
+
+function candidateExamSnapshotKey(
+  examId: string,
+  candidateProfileId: string,
+): string {
+  return `${examId}\u0000${candidateProfileId}`;
+}
+
+/**
+ * Hydrates the frozen roster snapshot name for each (exam, candidate) pair
+ * under the ADR-031 D2.5 ambiguity rule: exactly one distinct non-empty name
+ * → that name; zero names or multiple DIFFERENT names → no snapshot, so the
+ * caller's projection falls back to the explicit placeholder. The read never
+ * picks an arbitrary roster row.
+ *
+ * One batch query for the whole call site (never per row). Callers pass the
+ * exam scope of their surface: incident/attempt reads pass the single exam
+ * they project; the cross-exam queue passes every snapshot-bearing exam of
+ * the page and each row resolves against its own exam.
+ */
+async function loadRosterSnapshotNames(
+  db: Database,
+  orgId: string,
+  candidateProfileIds: readonly string[],
+  examIds: readonly string[],
+): Promise<Map<string, string>> {
+  const selected = new Map<string, string>();
+  if (candidateProfileIds.length === 0 || examIds.length === 0) return selected;
+  const rows = await db
+    .select({
+      candidateProfileId: examRosterEntries.candidateProfileId,
+      examId: examRosterEntries.examId,
+      snapshot: examRosterEntries.snapshot,
+    })
+    .from(examRosterEntries)
+    .where(
+      and(
+        eq(examRosterEntries.organizationId, orgId),
+        inArray(examRosterEntries.candidateProfileId, [...candidateProfileIds]),
+        inArray(examRosterEntries.examId, [...examIds]),
+      ),
+    );
+  const namesByKey = new Map<string, string[]>();
+  for (const row of rows) {
+    if (row.candidateProfileId === null) continue;
+    const name = snapshotDisplayName(row.snapshot);
+    if (name === null) continue;
+    const key = candidateExamSnapshotKey(row.examId, row.candidateProfileId);
+    const names = namesByKey.get(key);
+    if (names) {
+      names.push(name);
+    } else {
+      namesByKey.set(key, [name]);
+    }
+  }
+  for (const [key, names] of namesByKey) {
+    const name = selectUnambiguousSnapshotName(names);
+    if (name !== null) selected.set(key, name);
+  }
+  return selected;
+}
+
 /**
  * Enriches a whole queue page with a FIXED number of SQL queries (contract
  * §5.1 "NO N+1 architecture"): base incidents + exams + memberships +
@@ -2435,6 +2538,7 @@ async function enrichPage(
           .select({
             id: candidateProfiles.id,
             userId: candidateProfiles.userId,
+            source: candidateProfiles.source,
             displayName: users.name,
           })
           .from(candidateProfiles)
@@ -2457,10 +2561,17 @@ async function enrichPage(
           )
       : [];
   // user_id is nullable (ADR-030 D2): NULL is an EXPECTED unbound roster
-  // profile and projects with the established placeholder. A BOUND profile
-  // whose same-org User is unresolvable is tenant-graph corruption and fails
+  // profile and projects with the exam's frozen snapshot (or the explicit
+  // placeholder when no snapshot is unambiguous). A BOUND profile whose
+  // same-org User is unresolvable is tenant-graph corruption and fails
   // closed (same contract as the anchor checks below), never an empty-name
   // stub.
+  const rosterSnapshotNames = await loadRosterSnapshotNames(
+    db,
+    orgId,
+    [...candidateIds],
+    examIds,
+  );
   const candidateById = new Map(
     candRows.map((c) => {
       if (c.userId !== null && c.displayName === null) {
@@ -2468,7 +2579,7 @@ async function enrichPage(
           `RECOVERY_QUEUE_CANDIDATE_BROKEN: candidate ${c.id} user link unresolved`,
         );
       }
-      return [c.id, { displayName: c.displayName ?? "-" }];
+      return [c.id, { accountName: c.displayName, source: c.source }];
     }),
   );
 
@@ -2579,7 +2690,17 @@ async function enrichPage(
       incident.candidateId && candidateById.has(incident.candidateId)
         ? {
             id: incident.candidateId,
-            displayName: candidateById.get(incident.candidateId)!.displayName,
+            displayName: projectCandidateDisplay({
+              profileSource: candidateById.get(incident.candidateId)!.source,
+              accountName: candidateById.get(incident.candidateId)!.accountName,
+              rosterSnapshotName:
+                rosterSnapshotNames.get(
+                  candidateExamSnapshotKey(
+                    incident.examId,
+                    incident.candidateId,
+                  ),
+                ) ?? null,
+            }).name,
           }
         : null;
 

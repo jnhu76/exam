@@ -643,8 +643,8 @@ function productPresetLeaf(): SettingLeaf<"standard" | "minimal"> {
  * explicit configuration channel beside PRODUCT_PRESET (ADR-022 D4 bounded
  * explicit configuration). The leaf carries just the raw trimmed string
  * (the TRUSTED_PROXY_CIDRS discipline): the catalog vocabulary, the
- * first-round appendable pair and the declare-both-or-neither rule are owned
- * by the domain resolver module (`resolveBootstrapCapabilityAppendix`), so
+ * appendable groups and the per-group pairing rule are owned by the domain
+ * resolver module (`resolveBootstrapCapabilityAppendix`), so
  * settings never becomes a second semantic source; an invalid entry fails
  * startup with the offending value named. Bootstrap-only: a change takes
  * effect on restart and there is no runtime write path (Phase 4 introduces

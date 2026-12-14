@@ -654,6 +654,7 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     const approve = await ctx.app.inject({
       method: "POST",
       url: `/api/exams/${examId}/admission-sessions/recovery-requests/${request.json().requestId}/approve`,
+      payload: { verificationBasis: "考务现场核验持票人" },
       ...adminCookies(),
     });
     expect(approve.statusCode, approve.body).toBe(200);
@@ -862,6 +863,7 @@ describe("N-03 — revocation immediacy, three audit actions, terminal state unt
     const approve = await ctx.app.inject({
       method: "POST",
       url: `/api/exams/${examId}/admission-sessions/recovery-requests/${request.json().requestId}/approve`,
+      payload: { verificationBasis: "考务现场核验持票人" },
       ...adminCookies(),
     });
     expect(approve.statusCode, approve.body).toBe(200);

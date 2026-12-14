@@ -79,11 +79,33 @@ export const AdmissionCredentialTtlSecondsSchema = z
   .min(60)
   .max(86_400);
 
-export const IssueAdmissionCredentialRequestSchema = z.object({
-  rosterEntryId: z.string().uuid(),
-  operationId: AdmissionCredentialOperationIdSchema,
-  ttlSeconds: AdmissionCredentialTtlSecondsSchema,
-});
+/**
+ * Issue command has two provenance branches on the SAME exam-scoped endpoint
+ * (ADR-031 D2.3): the roster branch keeps its original three-field wire
+ * shape; the provisional branch is discriminated by `kind = 'provisional'`.
+ * `kind` selects the validation branch only and is never a database column
+ * (ADR-031 D2.2/SI6).
+ */
+export const RosterAdmissionCredentialIssueSchema = z
+  .object({
+    rosterEntryId: z.string().uuid(),
+    operationId: AdmissionCredentialOperationIdSchema,
+    ttlSeconds: AdmissionCredentialTtlSecondsSchema,
+  })
+  .strict();
+
+export const ProvisionalAdmissionCredentialIssueSchema = z
+  .object({
+    kind: z.literal("provisional"),
+    operationId: AdmissionCredentialOperationIdSchema,
+    ttlSeconds: AdmissionCredentialTtlSecondsSchema,
+  })
+  .strict();
+
+export const IssueAdmissionCredentialRequestSchema = z.union([
+  RosterAdmissionCredentialIssueSchema,
+  ProvisionalAdmissionCredentialIssueSchema,
+]);
 
 export type IssueAdmissionCredentialRequest = z.infer<
   typeof IssueAdmissionCredentialRequestSchema
@@ -92,7 +114,8 @@ export type IssueAdmissionCredentialRequest = z.infer<
 export const IssuedAdmissionCredentialSchema = z.object({
   credentialId: z.string().uuid(),
   examId: z.string().uuid(),
-  rosterEntryId: z.string().uuid(),
+  /** Null for a provisional (unrostered) ticket (ADR-031 D13). */
+  rosterEntryId: z.string().uuid().nullable(),
   expiresAt: z.string().datetime(),
   /**
    * The raw high-entropy token, returned EXACTLY ONCE by the operation that
@@ -126,6 +149,13 @@ export const CandidateBindingBasisSchema = z.string().min(1).max(1_000);
 export const CandidateBindingTargetSchema = z.object({
   userId: z.string().uuid(),
   basis: CandidateBindingBasisSchema,
+  /**
+   * ADR-031 D2.6: the holder's CONSUMED admission ticket (plaintext, body
+   * only) proves that an anonymous provisional profile belongs to the person
+   * being bound. Roster bind and claim do not use it; the command verifies
+   * the digest, the consumed timestamp, and the session→profile link.
+   */
+  token: z.string().min(16).max(512).optional(),
 });
 
 export const CandidateBindingUnbindSchema = z.object({
@@ -147,24 +177,63 @@ export const CandidateBindingResponseSchema = z.object({
   candidateProfileId: z.string().uuid(),
   /** The live binding after the command (null after unbind). */
   userId: z.string().uuid().nullable(),
-  source: z.enum(["account", "roster"]),
+  /** The profile's provenance (ADR-031 D13): the enum stays closed. */
+  source: z.enum(["account", "roster", "provisional", "federated"]),
 });
 
 // ── Admission session recovery (request / approve / claim, ADR-030 D3) ──
 
 /**
- * Unauthenticated recovery selector: the candidate knows the exam and the
- * roster registration key (a LOCATOR, never a secret). The response shape is
- * IDENTICAL for known, unknown, and already-consumed selectors — no existence
- * oracle. The request id is a non-bearer locator for the operator; the proof
- * of delivery is the HttpOnly `recovery-device` cookie set on this browser.
+ * Unauthenticated recovery selector (ADR-031 D2.7): the roster branch keeps
+ * the registration key (a LOCATOR, never a secret); the provisional branch
+ * uses the ticket that created the session (`{ examId, token }`, body only).
+ * The response shape is IDENTICAL for known, unknown, and already-consumed
+ * selectors — no existence oracle. The request id is a non-bearer locator for
+ * the operator; the proof of delivery is the HttpOnly `recovery-device`
+ * cookie set on this browser.
  */
-export const AdmissionRecoveryRequestSchema = z
+export const AdmissionRosterRecoveryRequestSchema = z
   .object({
     examId: z.string().uuid(),
     registrationKey: RosterRegistrationKeySchema,
   })
   .strict();
+
+export const ProvisionalRecoveryRequestSchema = z
+  .object({
+    examId: z.string().uuid(),
+    token: z.string().min(16).max(512),
+  })
+  .strict();
+
+export const AdmissionRecoveryRequestSchema = z.union([
+  AdmissionRosterRecoveryRequestSchema,
+  ProvisionalRecoveryRequestSchema,
+]);
+
+export type AdmissionRecoveryRequest = z.infer<
+  typeof AdmissionRecoveryRequestSchema
+>;
+
+/**
+ * Staff approval body (ADR-031 D2.7 step 2): the operator states the
+ * verification basis and nothing else. The session is taken from the request
+ * row, so `sessionId` is deliberately unrepresentable (a strict-object 400).
+ *
+ * `.max(1_000)` counts UTF-16 code units, which bounds a passing value at
+ * 3_000 UTF-8 bytes (three bytes per BMP unit) — inside the audit writer's
+ * 4_096-byte metadata envelope even with the opaque ids, so no extra byte
+ * check is needed.
+ */
+export const AdmissionRecoveryApproveRequestSchema = z
+  .object({
+    verificationBasis: z.string().trim().min(1).max(1_000),
+  })
+  .strict();
+
+export type AdmissionRecoveryApproveRequest = z.infer<
+  typeof AdmissionRecoveryApproveRequestSchema
+>;
 
 export const AdmissionRecoveryRequestResponseSchema = z
   .object({
@@ -245,9 +314,17 @@ export const AdmissionCredentialStatusEnum = z.enum([
   "expired",
 ]);
 
+export const AdmissionConsoleCredentialKindEnum = z.enum([
+  "roster",
+  "provisional",
+]);
+
 export const AdmissionConsoleCredentialSchema = z.object({
   credentialId: z.string().uuid(),
-  rosterEntryId: z.string().uuid(),
+  /** Null for a provisional (unrostered) ticket (ADR-031 D13). */
+  rosterEntryId: z.string().uuid().nullable(),
+  /** Derived from `roster_entry_id` at read time (ADR-031 SI6). */
+  source: AdmissionConsoleCredentialKindEnum,
   /** Derived at read time: revoked > consumed > expired > issued. */
   status: AdmissionCredentialStatusEnum,
   issuedAt: z.string().datetime(),
@@ -269,8 +346,15 @@ export const AdmissionSessionStatusEnum = z.enum([
 
 export const AdmissionConsoleSessionSchema = z.object({
   sessionId: z.string().uuid(),
-  rosterEntryId: z.string().uuid(),
+  /** Null for a provisional (unrostered) session (ADR-031 D13). */
+  rosterEntryId: z.string().uuid().nullable(),
   candidateProfileId: z.string().uuid(),
+  /** Derived from `roster_entry_id` at read time (ADR-031 SI6). */
+  source: AdmissionConsoleCredentialKindEnum,
+  /** The granting credential: roster/provisional sessions point at theirs. */
+  credentialId: z.string().uuid().nullable(),
+  /** Display-only short code (ADR-031 D2.5); never an admission selector. */
+  candidateShortCode: z.string(),
   boundAttemptId: z.string().uuid().nullable(),
   /** Derived with ExamSessionPolicy: in-flight continuity beats expiresAt. */
   status: AdmissionSessionStatusEnum,

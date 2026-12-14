@@ -28,7 +28,7 @@ import {
  * second browser device (browser-level identity credential + page behavior).
  *
  * Deployment shape: `scripts/e2e/run.sh` is the E2E env authority; the PILOT
- * lane passes PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device.
+ * lane passes PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device,admission.provisional.
  * On the default/CI Standard lane (no append) the spec SKIPS after checking
  * the deployed public-config (fail-closed probe; the pilot lane skips
  * nothing).
@@ -246,7 +246,7 @@ test.describe("roster candidate browser-level device takeover (#645 W5-c)", () =
     if (!(await rosterPilotEnabled(request))) {
       test.skip(
         true,
-        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane runs with the append pair and skips nothing",
+        "verified: the deployment public config explicitly disables both admission.roster and attempt.single_device (default lane); the pilot lane appends admission.roster, attempt.single_device and admission.provisional and skips nothing",
       );
       return;
     }

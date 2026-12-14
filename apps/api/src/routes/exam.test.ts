@@ -124,6 +124,141 @@ describe("exam routes", () => {
     expect(res.json().title).toBe("Detail Exam");
   });
 
+  it("GET /api/exams/:id renders account, roster and provisional participants by source", async () => {
+    const createRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/exams",
+      payload: {
+        title: "Participant Display Exam",
+        courseId,
+        durationMinutes: 30,
+        openAt: new Date().toISOString(),
+        closeAt: new Date(Date.now() + 86400000).toISOString(),
+        passingScore: 50,
+        totalScore: 100,
+        questionIds: [questionId],
+      },
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(createRes.statusCode, createRes.body).toBe(201);
+    const examId = createRes.json().id as string;
+    const now = new Date();
+
+    const accountUserId = randomUUID();
+    await ctx.db.insert(schema.users).values({
+      id: accountUserId,
+      organizationId: ctx.org.id,
+      username: `participant-account-${accountUserId}`,
+      passwordHash: "hash",
+      name: "参与账号姓名",
+      role: "Candidate",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const accountProfileId = randomUUID();
+    const rosterProfileId = randomUUID();
+    const provisionalProfileId = randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values([
+      {
+        id: accountProfileId,
+        organizationId: ctx.org.id,
+        userId: accountUserId,
+        fields: {},
+        source: "account",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: rosterProfileId,
+        organizationId: ctx.org.id,
+        userId: null,
+        fields: {},
+        source: "roster",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: provisionalProfileId,
+        organizationId: ctx.org.id,
+        userId: null,
+        fields: {},
+        source: "provisional",
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    await ctx.db.insert(schema.examRosterEntries).values({
+      id: randomUUID(),
+      organizationId: ctx.org.id,
+      examId,
+      registrationKey: `participant-${randomUUID()}`,
+      snapshot: { name: "参与名册快照" },
+      candidateProfileId: rosterProfileId,
+      status: "claimed",
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert(schema.examEnrollments).values(
+      [accountProfileId, rosterProfileId, provisionalProfileId].map(
+        (candidateId) => ({
+          id: randomUUID(),
+          organizationId: ctx.org.id,
+          examId,
+          candidateId,
+          status: "assigned" as const,
+          attemptCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      ),
+    );
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/exams/${examId}`,
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const nameByCandidate = new Map(
+      (
+        res.json().participants as Array<{
+          candidateId: string;
+          name: string;
+        }>
+      ).map((participant) => [participant.candidateId, participant.name]),
+    );
+    expect(nameByCandidate.get(accountProfileId)).toBe("参与账号姓名");
+    expect(nameByCandidate.get(rosterProfileId)).toBe("参与名册快照");
+    expect(nameByCandidate.get(provisionalProfileId)).toBe("临时考生");
+    for (const name of nameByCandidate.values()) {
+      expect(name).not.toBe("-");
+    }
+
+    const addedProfileId = randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: addedProfileId,
+      organizationId: ctx.org.id,
+      userId: null,
+      fields: {},
+      source: "provisional",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const added = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/enrollments`,
+      payload: { candidateIds: [addedProfileId] },
+      cookies: { "auth-token": ctx.adminToken },
+    });
+    expect(added.statusCode, added.body).toBe(200);
+    expect(added.json().enrollments[0]).toMatchObject({
+      candidateId: addedProfileId,
+      candidateDisplayName: "临时考生",
+    });
+  });
+
   it("PATCH /api/exams/:id updates a draft exam", async () => {
     const createRes = await ctx.app.inject({
       method: "POST",

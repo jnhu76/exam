@@ -30,6 +30,9 @@ export const SENSITIVE_LOG_PATHS = [
   "req.body.newPassword",
   "req.body.currentPassword",
   "req.body.smtpPassword",
+  // ADR-031 D2.6/D12: binding and rebind-review commands carry the holder's
+  // consumed admission ticket as plaintext in the request body only.
+  "req.body.token",
 ] as const;
 
 /**

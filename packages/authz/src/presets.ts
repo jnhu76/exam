@@ -149,17 +149,19 @@ const ADMIN_PERMISSIONS: readonly PermissionKey[] = [
   Permission.ExamGraderAssignmentManage,
   // Roster admission + candidate binding (ADR-030 D2/D3, #645) —
   // first-round grants are Admin-ONLY: roster register/update/revoke,
-  // credential issue/revoke, session revoke, and the binding commands
-  // (bind/claim share CandidateBindingBind; unbind = Q5.1 ruling; rebind =
-  // privileged correction). Teacher's ExamEnrollmentManage still covers
-  // account-profile enrollment only; Proctor/Grader/Candidate get nothing
-  // here. Session REISSUE gates only the staff approval half of the recovery
-  // flow (ADR-030 D3): the candidate's request/claim halves are
-  // unauthenticated by design and carry no capability (EXSEM-19).
+  // credential issue/revoke, session revoke, the read-only session list
+  // (ADR-031 D2.7), and the binding commands (bind/claim share
+  // CandidateBindingBind; unbind = Q5.1 ruling; rebind = privileged
+  // correction). Teacher's ExamEnrollmentManage still covers account-profile
+  // enrollment only; Proctor/Grader/Candidate get nothing here. Session
+  // REISSUE gates only the staff approval half of the recovery flow
+  // (ADR-030 D3): the candidate's request/claim halves are unauthenticated by
+  // design and carry no capability (EXSEM-19).
   Permission.ExamRosterManage,
   Permission.ExamAdmissionCredentialIssue,
   Permission.ExamAdmissionCredentialRevoke,
   Permission.ExamAdmissionSessionRevoke,
+  Permission.ExamAdmissionSessionView,
   Permission.ExamAdmissionSessionReissue,
   Permission.CandidateBindingBind,
   Permission.CandidateBindingUnbind,

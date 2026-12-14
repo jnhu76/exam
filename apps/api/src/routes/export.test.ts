@@ -1042,4 +1042,86 @@ describe("CSV export integration", () => {
     expect(body).toContain(`LargeCandidate${RECORD_COUNT - 1}`);
     expect(elapsed).toBeLessThan(30000);
   });
+
+  // ADR-031 D2.8: provisional candidates are part of the delivery export and
+  // render the source-specific placeholder — never a fabricated natural name
+  // and never the legacy "-". The publication gate itself is untouched.
+  it("exports a provisional candidate with the source placeholder, not a fabricated name", async () => {
+    const provisionalExamId = await createExamViaApi(ctx.app, ctx.adminToken, {
+      examTitle: "Provisional Export Exam",
+      courseCode: "PROV201",
+      courseName: "Provisional Export Course",
+      questionContent: "Is the provisional row included?",
+      questionAnswer: true,
+      questionScore: 100,
+      durationMinutes: 60,
+      passingScore: 60,
+      totalScore: 100,
+    });
+    await publishExamViaApi(ctx.app, ctx.adminToken, provisionalExamId);
+
+    const now = new Date();
+    const candidateProfileId = randomUUID();
+    await ctx.db.insert(schema.candidateProfiles).values({
+      id: candidateProfileId,
+      organizationId: ctx.org.id,
+      userId: null,
+      fields: {},
+      source: "provisional",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const enrollmentId = randomUUID();
+    await ctx.db.insert(schema.examEnrollments).values({
+      id: enrollmentId,
+      organizationId: ctx.org.id,
+      examId: provisionalExamId,
+      candidateId: candidateProfileId,
+      status: "completed",
+      attemptCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert(schema.examAttempts).values({
+      id: randomUUID(),
+      organizationId: ctx.org.id,
+      examId: provisionalExamId,
+      enrollmentId,
+      candidateId: candidateProfileId,
+      attemptNo: 1,
+      status: "graded",
+      questionSnapshot: [],
+      answers: [],
+      gradingResult: [],
+      score: 88,
+      passed: true,
+      startedAt: now,
+      deadlineAt: new Date(now.getTime() + 86_400_000),
+      submittedAt: now,
+      gradedAt: now,
+      lastActivityAt: now,
+      gradingStatus: "auto_graded",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // ADR-005: the delivery export still requires an ended exam.
+    await markExamEnded(provisionalExamId);
+
+    const { body } = await exportResultsCsvAsAdmin(
+      ctx.app,
+      ctx.adminToken,
+      provisionalExamId,
+    );
+    const lines = body
+      .replace(/^\uFEFF/, "")
+      .split("\n")
+      .filter((line: string) => line.length > 0);
+    expect(lines).toHaveLength(2);
+    expect(body).toContain("临时考生");
+    expect(body).not.toContain("名册考生");
+    // A "-" placeholder is a dangerous CSV prefix, so the exporter emits
+    // "'-"; assert the escaped form or a regression would slip through.
+    expect(body).not.toContain("'-");
+  });
 });

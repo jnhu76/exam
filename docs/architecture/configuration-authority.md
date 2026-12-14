@@ -207,7 +207,7 @@ flowchart TD
 | 23. CAPACITY_RESEARCH | `lib/capacityResearch::isCapacityResearchEnabled`（N-01 P4 例外） | DB plugin instrumentation、capacityResearch route、route registration |
 | 24. SEED_* values | API seed entrypoint 的 admission + DB seed mechanism 自有默认 | dev/E2E seed CLIs、seed orchestrator |
 | 25. DEPLOYMENT_PRODUCT_PRESET（#678 Phase 3 新增） | settings `PRODUCT_PRESET` leaf（standard/minimal 枚举）+ runtimeConfig `product.preset` | 组合根（唯一消费者）→ 唯一 resolver；`GET /system/public-config` 投影、server 启动 preflight（切换检查） |
-| 26. DEPLOYMENT_PRODUCT_CAPABILITIES_APPEND（#645 / ADR-030 D7 新增） | settings `PRODUCT_CAPABILITIES_APPEND` leaf（原始逗号清单字符串；词表/配对校验归 domain，不在此处）+ runtimeConfig `product.appendCapabilities` | 组合根（唯一消费者）：domain `resolveBootstrapCapabilityAppendix` 校验追加清单（首轮仅 `admission.roster`+`attempt.single_device` 配对、必须同时声明；单项/未知/未开放追加/重复 fail-closed 报出具体项）→ 合并进 canonical 配置 → 唯一 resolver 校验最终组合；public-config 投影与启动 preflight 读同一实例；重启生效，无运行时写入通道 |
+| 26. DEPLOYMENT_PRODUCT_CAPABILITIES_APPEND（#645 / ADR-030 D7 新增） | settings `PRODUCT_CAPABILITIES_APPEND` leaf（原始逗号清单字符串；词表/配对校验归 domain，不在此处）+ runtimeConfig `product.appendCapabilities` | 组合根（唯一消费者）：domain `resolveBootstrapCapabilityAppendix` 校验追加清单（`admission.roster`+`attempt.single_device` 为名册组，只在其中一项出现时要求另一项同时声明；`admission.provisional` 可单独追加；未知/未开放追加/重复 fail-closed 报出具体项）→ 合并进 canonical 配置 → 唯一 resolver 校验最终组合；public-config 投影与启动 preflight 读同一实例；重启生效，无运行时写入通道 |
 
 第 24 行属于 seed mechanism 的独立配置事实，不与其他行共享 resolver。原第 25 行（evidence CLI 的 `ALLOW_UNSAFE_EVIDENCE_TEST_DB`）已随 backup-evidence 子系统移除，与 seed mechanism 的差异不再构成运行时事实。原始资料的“24”计数与 25 行表格的不一致在证据 issue 内未统一，属历史记录，不因本次移除而改写。此外 `NODE_ENV` 的宽松 `AppEnv` 展示投影，与 authoritative `RUNTIME_MODE` 也是不同事实，不能误合并。
 
@@ -224,7 +224,7 @@ flowchart TD
 | `NODE_ENV` | settings 的 lenient AppEnv → `env`；mode fallback **另由 parseAppMode 拥有** | build/fallback 展示投影；不得用它取代 RUNTIME_MODE |
 | `DEPLOYMENT_MODE` | settings（仅 `singleTenant`）→ `mode/tenancy` | 租户运行边界、public config；`multiTenant` 不可运行 |
 | `PRODUCT_PRESET` | settings 枚举 leaf（`standard` 默认 / `minimal`）→ `product.preset` | **组合根唯一消费**：映射 canonical 配置后经唯一 resolver 解析；投影进 public-config，启动期 preflight 读同一实例；Phase 4 前仅 bootstrap 读取（ADR-022 §8） |
-| `PRODUCT_CAPABILITIES_APPEND` | settings trimmed-string leaf（原始逗号清单，默认空）→ `runtimeConfig.parseProductCapabilitiesAppend` → `product.appendCapabilities` | **组合根唯一消费**：domain `resolveBootstrapCapabilityAppendix` 校验（词表、首轮 `admission.roster`+`attempt.single_device` 配对、必须同时声明；单项/未知/未开放追加/重复 fail-closed）后合并进 canonical 配置，经唯一 resolver 校验最终组合；词表不进 settings（无第二语义源）；重启生效，无运行时写入通道 |
+| `PRODUCT_CAPABILITIES_APPEND` | settings trimmed-string leaf（原始逗号清单，默认空）→ `runtimeConfig.parseProductCapabilitiesAppend` → `product.appendCapabilities` | **组合根唯一消费**：domain `resolveBootstrapCapabilityAppendix` 校验（词表；`admission.roster`+`attempt.single_device` 为名册组，只在其中一项出现时要求另一项同时声明；`admission.provisional` 可单独追加；未知/未开放追加/重复 fail-closed）后合并进 canonical 配置，经唯一 resolver 校验最终组合；词表不进 settings（无第二语义源）；重启生效，无运行时写入通道 |
 | `HOST` | settings → `host` | `server.ts app.listen` |
 | `APP_PORT` | settings TCP port leaf → `resolveApiBindPort` → `port` | `server.ts app.listen`，prod/test-like owner |
 | `DEV_API_PORT` | settings TCP port leaf → `resolveApiBindPort` → `port` | development API bind / test-like backup fallback；Web Vite proxy **另有 tooling 读取** |

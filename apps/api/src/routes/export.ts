@@ -166,6 +166,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
             examId,
             r.attempt.candidateId,
             r.candidateUser?.name,
+            r.candidateProfile.source,
           ),
           ...fieldPairs.reduce(
             (acc, fp) => {

@@ -1,5 +1,5 @@
 import type { RequestContext } from "@exam/domain";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { admissionSessionRecoveryRequests } from "../schema/pg.js";
 import type { Database, TenantContext } from "../types.js";
 import { resolveOrganizationId } from "./baseRepo.js";
@@ -11,15 +11,16 @@ export interface AdmissionRecoveryRequestRow {
   id: string;
   organizationId: string;
   examId: string;
-  rosterEntryId: string;
-  candidateProfileId: string;
-  previousSessionId: string;
+  rosterEntryId: string | null;
+  candidateProfileId: string | null;
+  previousSessionId: string | null;
   deviceTokenDigest: string;
   expiresAt: Date;
   approvedAt: Date | null;
   approvedBy: string | null;
   consumedAt: Date | null;
   newSessionId: string | null;
+  verificationBasis: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -38,6 +39,7 @@ function toRow(row: RecoverySelect): AdmissionRecoveryRequestRow {
     approvedBy: row.approvedBy,
     consumedAt: row.consumedAt,
     newSessionId: row.newSessionId,
+    verificationBasis: row.verificationBasis,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -72,9 +74,10 @@ export function createAdmissionRecoveryRepo(db: Database) {
       input: {
         id: string;
         examId: string;
-        rosterEntryId: string;
-        candidateProfileId: string;
-        previousSessionId: string;
+        /** NULL for a provisional request (D13-4 null pattern). */
+        rosterEntryId: string | null;
+        candidateProfileId: string | null;
+        previousSessionId: string | null;
         deviceTokenDigest: string;
         now: Date;
         expiresAt: Date;
@@ -194,6 +197,8 @@ export function createAdmissionRecoveryRepo(db: Database) {
         requestId: string;
         approvedBy: string;
         now: Date;
+        /** D2.7 approval evidence; nullable for rows that predate the column. */
+        verificationBasis?: string | null;
       },
     ): Promise<AdmissionRecoveryRequestRow | null> {
       const rows = await db
@@ -201,6 +206,7 @@ export function createAdmissionRecoveryRepo(db: Database) {
         .set({
           approvedAt: input.now,
           approvedBy: input.approvedBy,
+          verificationBasis: input.verificationBasis ?? null,
           updatedAt: input.now,
         })
         .where(
@@ -215,6 +221,33 @@ export function createAdmissionRecoveryRepo(db: Database) {
         )
         .returning();
       return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * True when the exam has an APPROVED, unclaimed, unexpired provisional
+     * recovery request (D2.5 enable-clearance). Roster-shaped requests belong
+     * to the roster path and never block the provisional clearance.
+     */
+    async hasPendingUnrosteredByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      now: Date,
+    ): Promise<boolean> {
+      const rows = await db
+        .select({ id: admissionSessionRecoveryRequests.id })
+        .from(admissionSessionRecoveryRequests)
+        .where(
+          and(
+            eq(admissionSessionRecoveryRequests.organizationId, orgId(ctx)),
+            eq(admissionSessionRecoveryRequests.examId, examId),
+            isNull(admissionSessionRecoveryRequests.rosterEntryId),
+            isNotNull(admissionSessionRecoveryRequests.approvedAt),
+            isNull(admissionSessionRecoveryRequests.consumedAt),
+            gt(admissionSessionRecoveryRequests.expiresAt, now),
+          ),
+        )
+        .limit(1);
+      return rows.length > 0;
     },
 
     /**

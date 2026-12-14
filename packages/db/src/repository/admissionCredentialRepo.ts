@@ -7,12 +7,19 @@ import { resolveOrganizationId } from "./baseRepo.js";
 
 type CredentialSelect = typeof admissionCredentials.$inferSelect;
 
+/**
+ * Derived admission mode of a credential row (SI6): the mode is read from
+ * `roster_entry_id` and never stored as a second discriminator column.
+ */
+export type AdmissionCredentialKind = "roster" | "provisional";
+
 /** Plain admission-credential row (framework-free). */
 export interface AdmissionCredentialRow {
   id: string;
   organizationId: string;
   examId: string;
-  rosterEntryId: string;
+  rosterEntryId: string | null;
+  kind: AdmissionCredentialKind;
   tokenDigest: string;
   issuedAt: Date;
   expiresAt: Date;
@@ -30,6 +37,7 @@ function toRow(row: CredentialSelect): AdmissionCredentialRow {
     organizationId: row.organizationId,
     examId: row.examId,
     rosterEntryId: row.rosterEntryId,
+    kind: row.rosterEntryId === null ? "provisional" : "roster",
     tokenDigest: row.tokenDigest,
     issuedAt: row.issuedAt,
     expiresAt: row.expiresAt,
@@ -72,7 +80,8 @@ export function createAdmissionCredentialRepo(db: Database) {
       ctx: TenantContext | RequestContext,
       input: {
         examId: string;
-        rosterEntryId: string;
+        /** NULL issues a provisional ticket (D2.2). */
+        rosterEntryId: string | null;
         tokenDigest: string;
         issuedAt: Date;
         expiresAt: Date;
@@ -210,10 +219,13 @@ export function createAdmissionCredentialRepo(db: Database) {
     },
 
     /**
-     * Revokes a not-yet-consumed credential (CAS on `revoked_at IS NULL`):
-     * revocation blocks NEW redemption only (C2 dichotomy — it never touches
-     * sessions or attempts). Revocation stays available when the deployment
-     * ceiling has roster admission disabled (R2 keeps the shutdown path).
+     * Revokes a not-yet-consumed credential (CAS on `consumed_at IS NULL AND
+     * revoked_at IS NULL`): revocation blocks NEW redemption only (C2
+     * dichotomy — it never touches sessions or attempts). D2.2/D13 require
+     * the `consumed_at IS NULL` premise so a consumed row is never stamped
+     * revoked; the caller maps null to the same-shape 409. Revocation stays
+     * available when the deployment ceiling has roster admission disabled
+     * (R2 keeps the shutdown path).
      */
     async revokeById(
       ctx: TenantContext | RequestContext,
@@ -227,11 +239,38 @@ export function createAdmissionCredentialRepo(db: Database) {
           and(
             eq(admissionCredentials.organizationId, orgId(ctx)),
             eq(admissionCredentials.id, credentialId),
+            isNull(admissionCredentials.consumedAt),
             isNull(admissionCredentials.revokedAt),
           ),
         )
         .returning();
       return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
+     * True when the exam still has a redeemable provisional ticket (D2.5
+     * enable-clearance): unrostered, unconsumed, unrevoked and unexpired.
+     */
+    async hasRedeemableUnrosteredByExam(
+      ctx: TenantContext | RequestContext,
+      examId: string,
+      now: Date,
+    ): Promise<boolean> {
+      const rows = await db
+        .select({ id: admissionCredentials.id })
+        .from(admissionCredentials)
+        .where(
+          and(
+            eq(admissionCredentials.organizationId, orgId(ctx)),
+            eq(admissionCredentials.examId, examId),
+            isNull(admissionCredentials.rosterEntryId),
+            isNull(admissionCredentials.consumedAt),
+            isNull(admissionCredentials.revokedAt),
+            gt(admissionCredentials.expiresAt, now),
+          ),
+        )
+        .limit(1);
+      return rows.length > 0;
     },
   };
 }

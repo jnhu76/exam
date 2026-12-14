@@ -359,10 +359,9 @@ export function parseTrustedProxyCidrs(raw: string | undefined): string[] {
  * Parse `PRODUCT_CAPABILITIES_APPEND` (#645 / ADR-030 D7) into the raw
  * bootstrap append list: comma-separated entries, trimmed, empty entries
  * skipped (the TRUSTED_PROXY_CIDRS parsing discipline). Vocabulary, the
- * first-round appendable pair, the declare-both-or-neither rule and
- * duplicates are deliberately NOT judged here — the domain resolver module
- * owns that single authority and fails closed at startup, naming the
- * offending entry.
+ * appendable groups, the per-group pairing rule and duplicates are
+ * deliberately NOT judged here — the domain resolver module owns that single
+ * authority and fails closed at startup, naming the offending entry.
  */
 export function parseProductCapabilitiesAppend(
   raw: string | undefined,

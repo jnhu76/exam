@@ -84,6 +84,18 @@ describe("catalog — closed-union integrity", () => {
     // set — a duplicate value inside ONE set would already fail above.
   });
 
+  it("declares the read-only admission-session view without a per-mode permission", () => {
+    // ADR-031 D2.7: the exam-scoped session list is gated by its own
+    // read-only permission. Provisional admission reuses the existing
+    // admission command permissions, so no provisional-specific permission
+    // key may appear in the closed catalog.
+    expect(Permission.ExamAdmissionSessionView).toBe(
+      "exam.admission.session.view",
+    );
+    const values: readonly string[] = Object.values(Permission);
+    expect(values.filter((value) => value.includes("provisional"))).toEqual([]);
+  });
+
   it("the @exam/domain Role mirror agrees with this catalog (derived guard)", () => {
     // WHY: the role vocabulary has two literal declarations by necessity —
     // ADR-010 names this catalog the authorization authority, and the package

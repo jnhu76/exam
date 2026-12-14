@@ -195,26 +195,23 @@ const ROSTER_PILOT_CAPABILITIES = [
   "attempt.single_device",
 ] as const;
 
+/** Provisional admission is INDEPENDENTLY appendable (ADR-031 D11.1). */
+const PROVISIONAL_PILOT_CAPABILITY = "admission.provisional";
+
 export type RosterPilotDeploymentState = "enabled" | "disabled";
+export type ProvisionalPilotDeploymentState = "enabled" | "disabled";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * Classifies the deployed `/system/public-config` projection for the roster
- * pilot pair. FAIL-CLOSED:
- *   - a response outside the public-config contract throws (missing/invalid
- *     `product`, revision != 1, unknown presentation, non-string `enabled`);
- *   - exactly ONE pilot capability enabled throws (the resolver admits the
- *     pair only together, so a half-pair projection is a corrupted
- *     deployment, not a reason to skip);
- *   - both enabled → "enabled"; both disabled → "disabled" (the ONLY state
- *     that authorizes a skip in the default lane).
+ * Contract-validates the deployed `/system/public-config` projection and
+ * returns its enabled capability list. A response outside the public-config
+ * contract throws (missing/invalid `product`, revision != 1, unknown
+ * presentation, non-string `enabled`).
  */
-export function classifyRosterPilotDeployment(
-  body: unknown,
-): RosterPilotDeploymentState {
+function parsePublicConfigProjection(body: unknown): string[] {
   if (!isRecord(body) || !isRecord(body.product)) {
     throw new Error(
       "public-config response is not the contract shape: missing `product` object",
@@ -242,7 +239,23 @@ export function classifyRosterPilotDeployment(
       "public-config contract violation: product.enabled must be a string array",
     );
   }
-  const enabled = product.enabled as string[];
+  return product.enabled as string[];
+}
+
+/**
+ * Classifies the deployed projection for the roster pilot pair. FAIL-CLOSED:
+ *   - an out-of-contract response throws (see
+ *     {@link parsePublicConfigProjection});
+ *   - exactly ONE pilot capability enabled throws (the resolver admits the
+ *     pair only together, so a half-pair projection is a corrupted
+ *     deployment, not a reason to skip);
+ *   - both enabled → "enabled"; both disabled → "disabled" (the ONLY state
+ *     that authorizes a skip in the default lane).
+ */
+export function classifyRosterPilotDeployment(
+  body: unknown,
+): RosterPilotDeploymentState {
+  const enabled = parsePublicConfigProjection(body);
   const hasRoster = enabled.includes(ROSTER_PILOT_CAPABILITIES[0]);
   const hasSingleDevice = enabled.includes(ROSTER_PILOT_CAPABILITIES[1]);
   if (hasRoster !== hasSingleDevice) {
@@ -252,6 +265,54 @@ export function classifyRosterPilotDeployment(
     );
   }
   return hasRoster ? "enabled" : "disabled";
+}
+
+/**
+ * Classifies the deployed projection for provisional admission. The
+ * capability is a single-member append group, so it is judged on its own:
+ * a valid projection with the roster pair but WITHOUT `admission.provisional`
+ * is a real disabled deployment (the default Standard lane), not a
+ * corrupted one. Out-of-contract responses still throw.
+ */
+export function classifyProvisionalDeployment(
+  body: unknown,
+): ProvisionalPilotDeploymentState {
+  const enabled = parsePublicConfigProjection(body);
+  return enabled.includes(PROVISIONAL_PILOT_CAPABILITY)
+    ? "enabled"
+    : "disabled";
+}
+
+/**
+ * Fetches and parses `/system/public-config`. FAIL-CLOSED: a failed request,
+ * non-2xx response or invalid JSON THROWS with the probe label in the
+ * message; it never degrades to a guessed projection.
+ */
+async function probePublicConfig(
+  request: APIRequestContext,
+  baseUrl: string,
+  label: string,
+): Promise<unknown> {
+  let response: APIResponse;
+  try {
+    response = await request.get(`${baseUrl}/api/system/public-config`);
+  } catch (error) {
+    throw new Error(
+      `${label} config probe failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!response.ok()) {
+    throw new Error(
+      `${label} config probe expected 200, got ${response.status()}: ${await response.text()}`,
+    );
+  }
+  try {
+    return await response.json();
+  } catch (error) {
+    throw new Error(
+      `${label} config probe returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 /**
@@ -271,28 +332,25 @@ export async function rosterPilotEnabled(
   request: APIRequestContext,
   baseUrl = BASE_URL,
 ): Promise<boolean> {
-  let response: APIResponse;
-  try {
-    response = await request.get(`${baseUrl}/api/system/public-config`);
-  } catch (error) {
-    throw new Error(
-      `roster pilot config probe failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  if (!response.ok()) {
-    throw new Error(
-      `roster pilot config probe expected 200, got ${response.status()}: ${await response.text()}`,
-    );
-  }
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch (error) {
-    throw new Error(
-      `roster pilot config probe returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+  const body = await probePublicConfig(request, baseUrl, "roster pilot");
   return classifyRosterPilotDeployment(body) === "enabled";
+}
+
+/**
+ * Whether the E2E deployment appended `admission.provisional` (ADR-031
+ * D11.1). Same FAIL-CLOSED contract as {@link rosterPilotEnabled}: only a
+ * valid 200 projection that explicitly omits the capability returns `false`;
+ * probe failures and contract violations throw. The default Standard lane
+ * therefore skips the provisional spec only after a verified negative
+ * projection, while the pilot lane (which appends the capability) runs it
+ * and the guard reporter forbids skips.
+ */
+export async function provisionalPilotEnabled(
+  request: APIRequestContext,
+  baseUrl = BASE_URL,
+): Promise<boolean> {
+  const body = await probePublicConfig(request, baseUrl, "provisional pilot");
+  return classifyProvisionalDeployment(body) === "enabled";
 }
 
 /**
