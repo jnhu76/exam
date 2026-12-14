@@ -71,9 +71,6 @@ import { assertProvisionalAdmissionCleared } from "../lib/admissionClearance.js"
  * (recovery-request approval — the candidate-side request/claim delivery
  * lives in admissionRecovery.ts). Registration materializes the account-less
  * candidate profile and backfills `candidate_profile_id` on the roster row.
- * A roster credential is redeemed by the candidate through
- * admissionRedemption.ts; a provisional ticket carries no roster locator and
- * is not redeemable through that roster-only path.
  *
  * Whether a DEPLOYMENT exposes an admission mode is decided by the product
  * ceiling (R2), not by this module: the capability ids are REGISTERED

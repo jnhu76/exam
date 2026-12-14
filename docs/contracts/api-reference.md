@@ -781,7 +781,7 @@
 
 草稿可完整编辑；已发布考试仅允许调整 `openAt` / `closeAt`（发布后控制标志与题目快照冻结）。
 
-**响应** (200): 更新后的考试对象（同 `GET /exams/:id`）。
+**响应** (200): 更新后的考试对象（`ExamSchema`；不含 `GET /exams/:id` 的 `stats` / `participants` 扩展字段）。
 
 **响应** (409): 草稿 PATCH 将合并后的 `controlFlags.requireRosterAdmission` 由 `false` 置为 `true`，但该考试仍有可兑换的临时票据、仍活跃的临时/联邦会话、处于 `in_progress`/`disrupted` 的临时/联邦 attempt，或已批准未领取的临时/联邦恢复请求。该检查与 `POST /exams/:examId/roster-admission/enable` 使用同一实现，在同一考试行锁下以 READ COMMITTED 运行，返回同形 `RESOURCE_CONFLICT`（ADR-031 D2.5）。
 
