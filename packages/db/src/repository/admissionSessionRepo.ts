@@ -28,10 +28,13 @@ import { resolveOrganizationId } from "./baseRepo.js";
 type SessionSelect = typeof admissionSessions.$inferSelect;
 
 /**
- * Derived admission mode of a session row (SI6): read from
- * `roster_entry_id`, never stored as a second discriminator column.
+ * Derived admission mode of a session row (SI6): read from the grant-origin
+ * columns, never stored as a second discriminator column. The federated
+ * value is consumed only by the admission module's own read faces and the
+ * proctoring console — it must never reach CandidateActor or
+ * candidate-runtime.
  */
-export type AdmissionSessionKind = "roster" | "provisional";
+export type AdmissionSessionKind = "roster" | "provisional" | "federated";
 
 /** Plain admission-session row (framework-free). */
 export interface AdmissionSessionRow {
@@ -50,6 +53,9 @@ export interface AdmissionSessionRow {
   // instead of a granting credential; every credential-origin writer in this
   // slice still sets it.
   createdByCredentialId: string | null;
+  // Nullable (ADR-031 D1): the federated origin — exactly one of the three
+  // grant origins is set (admission_sessions_grant_origin).
+  launchGrantId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -60,7 +66,12 @@ function toRow(row: SessionSelect): AdmissionSessionRow {
     organizationId: row.organizationId,
     examId: row.examId,
     rosterEntryId: row.rosterEntryId,
-    kind: row.rosterEntryId === null ? "provisional" : "roster",
+    kind:
+      row.rosterEntryId !== null
+        ? "roster"
+        : row.launchGrantId !== null
+          ? "federated"
+          : "provisional",
     candidateProfileId: row.candidateProfileId,
     tokenDigest: row.tokenDigest,
     issuedAt: row.issuedAt,
@@ -68,6 +79,7 @@ function toRow(row: SessionSelect): AdmissionSessionRow {
     revokedAt: row.revokedAt,
     boundAttemptId: row.boundAttemptId,
     createdByCredentialId: row.createdByCredentialId,
+    launchGrantId: row.launchGrantId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -96,21 +108,28 @@ export function createAdmissionSessionRepo(db: Database) {
 
   return {
     /**
-     * Creates one session row inside the redemption transaction. The caller
-     * owns the CAS consumption of `createdByCredentialId` in the SAME
-     * transaction; `candidateProfileId` is the S4-c materialized profile.
+     * Creates one session row inside the redemption/launch transaction. The
+     * caller owns the grant origin (ADR-031 D1): a credential origin
+     * consumes `createdByCredentialId` in the SAME transaction, a federated
+     * origin passes `launchGrantId` alone — exactly one of the three
+     * `admission_sessions_grant_origin` branches is satisfiable, the rest
+     * are CHECK rejections. `candidateProfileId` is the materialized
+     * profile (roster/provisional materialization or the JIT creation).
      */
     async create(
       ctx: TenantContext | RequestContext,
       input: {
         examId: string;
-        /** NULL creates a provisional session (createdByCredentialId stays set). */
+        /** NULL for a provisional/federated session (D1 null pattern). */
         rosterEntryId: string | null;
         candidateProfileId: string;
         tokenDigest: string;
         issuedAt: Date;
         expiresAt: Date;
-        createdByCredentialId: string;
+        /** Credential origin; NULL for the federated origin. */
+        createdByCredentialId?: string | null;
+        /** Federated origin (D7): the consumed launch grant. */
+        launchGrantId?: string | null;
         /** Reissue path: the attempt this session resumes (null for pre-attempt). */
         boundAttemptId?: string | null;
       },
@@ -126,7 +145,8 @@ export function createAdmissionSessionRepo(db: Database) {
           tokenDigest: input.tokenDigest,
           issuedAt: input.issuedAt,
           expiresAt: input.expiresAt,
-          createdByCredentialId: input.createdByCredentialId,
+          createdByCredentialId: input.createdByCredentialId ?? null,
+          launchGrantId: input.launchGrantId ?? null,
           boundAttemptId: input.boundAttemptId ?? null,
           createdAt: input.issuedAt,
           updatedAt: input.issuedAt,

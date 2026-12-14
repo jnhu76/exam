@@ -191,15 +191,16 @@ export function createCandidateRepo(db: Database) {
   }
 
   /**
-   * Positive unbound-profile insert (D2.1): the provisional redemption path
-   * creates a REAL candidate profile with `user_id = NULL`, an explicit
-   * provenance value and empty fields — never a NULL candidateId and never a
-   * second identity table.
+   * Positive unbound-profile insert (D2.1 / ADR-031 D6): the provisional
+   * redemption path and the federated JIT provisioning create a REAL
+   * candidate profile with `user_id = NULL`, an explicit provenance value
+   * and empty fields — never a NULL candidateId and never a second identity
+   * table. Both sources walk this same repository write path.
    */
   async function createUnboundProfile(
     ctx: TenantContext | RequestContext,
     input: {
-      source: "provisional";
+      source: "provisional" | "federated";
       now: Date;
     },
   ): Promise<typeof candidateProfiles.$inferSelect> {

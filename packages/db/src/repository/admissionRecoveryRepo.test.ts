@@ -414,3 +414,156 @@ describe("admissionRecoveryRepo provisional requests (0055)", () => {
     ).resolves.toBe(false);
   }, 20_000);
 });
+
+describe("admissionRecoveryRepo federated handoff (0056)", () => {
+  /**
+   * D7.1 proposal row (staff proposes a federated handoff): roster locator
+   * empty, candidate + previous session bound, `requested_by` records the
+   * proposer, the one-time handoff code exists only as its digest, and the
+   * device digest stays empty until the candidate's new device initiates.
+   */
+  async function createHandoffProposal(input: {
+    examId: string;
+    candidateProfileId: string;
+    previousSessionId: string;
+    handoffCodeDigest: string;
+    expiresAt?: Date;
+  }): Promise<string> {
+    const now = new Date();
+    const row = await repo().create(ctx, {
+      id: randomUUID(),
+      examId: input.examId,
+      rosterEntryId: null,
+      candidateProfileId: input.candidateProfileId,
+      previousSessionId: input.previousSessionId,
+      requestedBy: issuedBy,
+      handoffCodeDigest: input.handoffCodeDigest,
+      deviceTokenDigest: null,
+      now,
+      expiresAt: input.expiresAt ?? new Date(now.getTime() + 300_000),
+    });
+    return row.id;
+  }
+
+  it("creates a federated handoff proposal with requested_by and the handoff digest, device digest pending", async () => {
+    const examId = await createExam();
+    const profileId = await createProfile("provisional");
+    const credentialId = await createCredential(examId, null);
+    const previousSessionId = await createSession({
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: profileId,
+      createdByCredentialId: credentialId,
+    });
+    const handoffCodeDigest = digest();
+
+    const requestId = await createHandoffProposal({
+      examId,
+      candidateProfileId: profileId,
+      previousSessionId,
+      handoffCodeDigest,
+    });
+
+    const row = await repo().findByIdUnanchored(requestId);
+    expect(row?.requestedBy).toBe(issuedBy);
+    expect(row?.handoffCodeDigest).toBe(handoffCodeDigest);
+    expect(row?.deviceTokenDigest).toBeNull();
+    expect(row?.approvedAt).toBeNull();
+    expect(row?.consumedAt).toBeNull();
+  });
+
+  it("findPendingByHandoffCodeDigest resolves only the unexpired, unapproved, unconsumed proposal", async () => {
+    const examId = await createExam();
+    const profileId = await createProfile("provisional");
+    const credentialId = await createCredential(examId, null);
+    const previousSessionId = await createSession({
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: profileId,
+      createdByCredentialId: credentialId,
+    });
+    const now = new Date();
+
+    const pendingDigest = digest();
+    const consumedDigest = digest();
+    const expiredDigest = digest();
+
+    const insertProposal = (handoffCodeDigest: string) =>
+      db
+        .insert(schema.admissionSessionRecoveryRequests)
+        .values({
+          id: randomUUID(),
+          organizationId: orgId,
+          examId,
+          rosterEntryId: null,
+          candidateProfileId: profileId,
+          previousSessionId,
+          requestedBy: issuedBy,
+          handoffCodeDigest,
+          deviceTokenDigest: null,
+          expiresAt: new Date(now.getTime() + 300_000),
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+    const consumed = (await insertProposal(consumedDigest))[0]!;
+    const claimedSessionId = await createSession({
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: profileId,
+      createdByCredentialId: credentialId,
+    });
+    await db
+      .update(schema.admissionSessionRecoveryRequests)
+      .set({
+        approvedAt: now,
+        approvedBy: issuedBy,
+        consumedAt: now,
+        newSessionId: claimedSessionId,
+        updatedAt: now,
+      })
+      .where(eq(schema.admissionSessionRecoveryRequests.id, consumed.id));
+
+    const expired = (await insertProposal(expiredDigest))[0]!;
+    // The table CHECK pins expires_at >= created_at, so age BOTH columns
+    // together (same approach as the provisional clearance test above).
+    await db
+      .update(schema.admissionSessionRecoveryRequests)
+      .set({
+        createdAt: new Date(now.getTime() - 7_200_000),
+        updatedAt: new Date(now.getTime() - 7_200_000),
+        expiresAt: new Date(now.getTime() - 3_600_000),
+      })
+      .where(eq(schema.admissionSessionRecoveryRequests.id, expired.id));
+
+    await insertProposal(pendingDigest);
+
+    const pending = await repo().findPendingByHandoffCodeDigest({
+      handoffCodeDigest: pendingDigest,
+      now,
+    });
+    expect(pending?.handoffCodeDigest).toBe(pendingDigest);
+    expect(pending?.approvedAt).toBeNull();
+    expect(pending?.consumedAt).toBeNull();
+
+    expect(
+      await repo().findPendingByHandoffCodeDigest({
+        handoffCodeDigest: consumedDigest,
+        now,
+      }),
+    ).toBeNull();
+    expect(
+      await repo().findPendingByHandoffCodeDigest({
+        handoffCodeDigest: expiredDigest,
+        now,
+      }),
+    ).toBeNull();
+    expect(
+      await repo().findPendingByHandoffCodeDigest({
+        handoffCodeDigest: digest(),
+        now,
+      }),
+    ).toBeNull();
+  });
+});

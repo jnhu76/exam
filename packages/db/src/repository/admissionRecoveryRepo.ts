@@ -17,6 +17,12 @@ export interface AdmissionRecoveryRequestRow {
   // Nullable (ADR-031 D7.1/D13-4): empty for a federated handoff proposal,
   // written back when the candidate's new device initiates.
   deviceTokenDigest: string | null;
+  // Nullable (ADR-031 D7.1): the staff proposer of a federated handoff;
+  // NULL for device-initiated roster/provisional requests.
+  requestedBy: string | null;
+  // Nullable (ADR-031 D7.1): SHA-256 hex of the one-time handoff code only
+  // (UNIQUE); NULL outside the federated handoff shape.
+  handoffCodeDigest: string | null;
   expiresAt: Date;
   approvedAt: Date | null;
   approvedBy: string | null;
@@ -36,6 +42,8 @@ function toRow(row: RecoverySelect): AdmissionRecoveryRequestRow {
     candidateProfileId: row.candidateProfileId,
     previousSessionId: row.previousSessionId,
     deviceTokenDigest: row.deviceTokenDigest,
+    requestedBy: row.requestedBy,
+    handoffCodeDigest: row.handoffCodeDigest,
     expiresAt: row.expiresAt,
     approvedAt: row.approvedAt,
     approvedBy: row.approvedBy,
@@ -76,11 +84,16 @@ export function createAdmissionRecoveryRepo(db: Database) {
       input: {
         id: string;
         examId: string;
-        /** NULL for a provisional request (D13-4 null pattern). */
+        /** NULL for a provisional/federated request (D13-4 null pattern). */
         rosterEntryId: string | null;
         candidateProfileId: string | null;
         previousSessionId: string | null;
-        deviceTokenDigest: string;
+        /** Nullable (D7.1): empty until the candidate's new device initiates. */
+        deviceTokenDigest: string | null;
+        /** D7.1: the staff proposer of a federated handoff; NULL otherwise. */
+        requestedBy?: string | null;
+        /** D7.1: digest of the one-time handoff code; NULL otherwise. */
+        handoffCodeDigest?: string | null;
         now: Date;
         expiresAt: Date;
       },
@@ -95,6 +108,8 @@ export function createAdmissionRecoveryRepo(db: Database) {
           candidateProfileId: input.candidateProfileId,
           previousSessionId: input.previousSessionId,
           deviceTokenDigest: input.deviceTokenDigest,
+          requestedBy: input.requestedBy ?? null,
+          handoffCodeDigest: input.handoffCodeDigest ?? null,
           expiresAt: input.expiresAt,
           createdAt: input.now,
           updatedAt: input.now,
@@ -177,6 +192,41 @@ export function createAdmissionRecoveryRepo(db: Database) {
             ),
             isNull(admissionSessionRecoveryRequests.consumedAt),
             sql`${admissionSessionRecoveryRequests.expiresAt} > ${input.now.toISOString()}::timestamptz`,
+          ),
+        )
+        .orderBy(
+          desc(admissionSessionRecoveryRequests.createdAt),
+          desc(admissionSessionRecoveryRequests.id),
+        )
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Federated handoff initiation lookup (D7.1 step 2): the candidate's new
+     * device posts the one-time handoff code, whose digest addresses the
+     * request row. UNANCHORED — the digest is the SHA-256 of a high-entropy
+     * code and UNIQUE across the deployment; the returned org anchors the
+     * caller's subsequent writes (same pattern as the claim path). Only an
+     * unexpired, unapproved, unconsumed proposal matches; everything else
+     * returns null (no oracle).
+     */
+    async findPendingByHandoffCodeDigest(input: {
+      handoffCodeDigest: string;
+      now: Date;
+    }): Promise<AdmissionRecoveryRequestRow | null> {
+      const rows = await db
+        .select()
+        .from(admissionSessionRecoveryRequests)
+        .where(
+          and(
+            eq(
+              admissionSessionRecoveryRequests.handoffCodeDigest,
+              input.handoffCodeDigest,
+            ),
+            isNull(admissionSessionRecoveryRequests.approvedAt),
+            isNull(admissionSessionRecoveryRequests.consumedAt),
+            gt(admissionSessionRecoveryRequests.expiresAt, input.now),
           ),
         )
         .orderBy(
