@@ -200,7 +200,7 @@ unrelated ADR cleanup.
 | [ADR-018](ADR-018-operational-observability-window.md) | Read-only operational observability contract | ACCEPTED; backup/restore-readiness/ops-policy window content superseded by ADR-023 |
 | [ADR-023](ADR-023-remove-backup-evidence-subsystem.md) | Backup-evidence subsystem removal (Host owns operational evidence) | ACCEPTED |
 | [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) | Candidate identity (stable candidateId + optional account binding), single-exam admission credential, and answer-lease device takeover | ACCEPTED, amended (2026-12-12: expired-lease hygiene cleanup boundary, #1096) |
-| [ADR-031](ADR-031-provisional-and-federated-admission.md) | Provisional (Mode C) and federated (Mode D) admission, external issuer trust + LaunchGrant, and external result integration | ACCEPTED (2026-12-12) |
+| [ADR-031](ADR-031-provisional-and-federated-admission.md) | Provisional (Mode C) and federated (Mode D) admission, external issuer trust + LaunchGrant, and external result integration | ACCEPTED, amended (2026-12-14: Mode C landing status + PR-3 R1–R7 dispositions, #1099) |
 
 ### E. Application, client & content evolution
 
@@ -308,7 +308,7 @@ ADR numbers are stable lookup identifiers; grouping does not renumber files.
 | [ADR-028](ADR-028-opentelemetry-technical-telemetry.md) | OpenTelemetry Technical Telemetry Standard (default Off, bounded opt-in) | REJECTED (2026-11-16) | none (the prospective narrowing of ADR-018's anti-goal window and the #921 NO_GO ruling never took effect — it was conditional on acceptance) | none (successor direction: ADR-029, PROPOSED) |
 | [ADR-029](ADR-029-exam-native-observability.md) | Exam Native Observability: Incremental Enhancement of Existing Facilities | PROPOSED | none | none |
 | [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) | Candidate Identity, Admission Binding and Answer-Lease Device Takeover | ACCEPTED, amended (2026-12-12: expired-lease hygiene cleanup boundary, #1096) | none | none |
-| [ADR-031](ADR-031-provisional-and-federated-admission.md) | Provisional Admission, Federated Launch and External Result Integration | ACCEPTED (2026-12-12) | none | none |
+| [ADR-031](ADR-031-provisional-and-federated-admission.md) | Provisional Admission, Federated Launch and External Result Integration | ACCEPTED, amended (2026-12-14: Mode C landing status + PR-3 R1–R7 dispositions, #1099) | none | none |
 
 ## Numbering
 
