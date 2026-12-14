@@ -27,10 +27,14 @@ const importSpecifiers = [...examSource.matchAll(/from\s+["']([^"']+)["']/g)]
   .filter((specifier): specifier is string => typeof specifier === "string")
   .map((specifier) => specifier.replace(/\.js$/, ""));
 
+// Mirrors ROSTER_ADMISSION_IMPORT in config/architecture-policy.mjs — the
+// lint:arch authority this source-level pin cannot rely on for lib/ hops.
 const FORBIDDEN_IMPORT_SPECIFIERS = [
   "@exam/db/repository/admissionCredentialRepo",
   "@exam/db/repository/admissionSessionRepo",
   "@exam/db/repository/admissionRecoveryRepo",
+  "@exam/db/repository/examRosterRepo",
+  "@exam/db/repository/candidateBindingRepo",
   "@exam/db/schema/pg",
   "../lib/admissionClearance",
   "./admissionRoster",
