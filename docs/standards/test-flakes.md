@@ -3924,6 +3924,151 @@ NEXT_DIAGNOSTIC_ACTION = 该 occurrence 保持 OPEN；此后任何全量运行�
   保全完整输出与 JSON 报告并登记身份
 ```
 
+### OBS-2026-12-14-001 — PR-3 全量门禁第 1 轮 `pnpm verify` 的 `@exam/api#coverage` 失败：3 例固定预算超时（2× testTimeout 5s + 1× hookTimeout 10s）+ 1 例超时连带 `candidate_profiles_org_user_fk` 23503；同 SHA 后续两次权威 gate run 全绿
+
+```text
+OBSERVATION_ID = OBS-2026-12-14-001
+OBSERVED_AT = 2026-12-14T05:02:04+08:00（失败 run 的 vitest "Start at 05:02:04"；
+  per-task 日志 mtime 2026-12-14 05:06:12 +0800；精确起止时刻 UNKNOWN）
+GIT_SHA = 876db45cc9e09644967ebf10807ed9811d420d5d（修正者核对时 HEAD 仍为该
+  提交、git status --porcelain 为空；失败 run 时点的工作树状态 UNKNOWN）
+BRANCH = feat/645-mode-c-provisional-admission（PR-3 of #645；基线 2a19bfb9）
+LANE = 全量门禁（pnpm verify 的 coverage lane，失败任务 @exam/api#coverage）
+COMMAND = pnpm verify（权威 run = 全量门禁第 1 轮；同一轮 lint:arch、
+  api:openapi:check、pnpm docs:build 均 exit 0，失败只在 coverage 阶段）
+EXECUTION_TOPOLOGY = turbo 任务 @exam/api#coverage：apps/api 内
+  `vitest run --coverage`（v8 插桩；保全日志首行为 "RUN v4.1.7
+  /home/hoo/Source/exam/apps/api"，随后 "Coverage enabled with v8"）；315 个
+  测试文件（308 passed / 3 failed / 4 skipped）。同 lane 既定 env 为
+  TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4
+  （docs/standards/testing.md:87、:892）；本 run 的 env 取值未随保全日志
+  留存，具体 worker 数 = UNKNOWN
+FAILED_FILE = src/routes/examPolicyValidation.test.ts（suite 级，整文件
+  12010ms，21 tests | 5 skipped）、src/lib/capacityResearch.neutrality.test.ts
+  （整文件 8260ms，4 tests | 1 failed）、
+  src/routes/attempts/admin-misconduct.test.ts（整文件 16824ms，
+  14 tests | 2 failed）
+FAILED_TEST = 4 个失败单元，全部无断言失败：
+  ① "exam policy validation — authoring + publish" suite beforeAll
+     buildTestApp（src/routes/examPolicyValidation.test.ts:34）
+     Hook timed out in 10000ms
+  ② "baseline postgres.js: an unawaited unsafe() query has NOT executed
+     (lazy)"（src/lib/capacityResearch.neutrality.test.ts:73）
+     Test timed out in 5000ms
+  ③ "rejects a cross-attempt operationId reuse with 409
+     IDEMPOTENCY_CONFLICT (attempt B untouched)"
+     （src/routes/attempts/admin-misconduct.test.ts:389）
+     Test timed out in 5000ms
+  ④ "allows the same operationId independently across two organizations"：
+     beforeEach cleanup（admin-misconduct.test.ts:115 →
+     packages/db/src/testCleanup.ts:26 删 users）PG 23503
+     candidate_profiles_org_user_fk；被引用 key (organization_id, id)=
+     (6dbf2111-bb48-40cd-ad97-51e729668b78,
+     9fb45af5-743b-4b24-a22a-44af5979012d)
+FAILURE_PHASE = 测试相位：it 体 ×2、beforeAll hook ×1、beforeEach cleanup ×1；
+  非 bootstrap / 序列化相位
+FAILURE_CLASS = 固定预算超时 ×3（testTimeout 5000ms ×2、hookTimeout 10000ms
+  ×1）+ 超时连带 FK 违规 ×1。④ 的机制描述（超时测试的在途写入落在
+  testCleanup.ts:12 的 candidate_profiles 删除与 :26 的 users 删除之间）与
+  OBS-2026-11-24-002 的同型描述一致，但只是 PROVISIONAL 聚合线索，未建立与
+  受害用例的归属链
+ERROR = Test Files 3 failed | 308 passed | 4 skipped (315)；
+  Tests 3 failed | 3505 passed | 16 skipped (3524)；
+  Start at 05:02:04；Duration 241.87s (transform 8.78s, setup 0ms,
+  import 111.19s, tests 687.45s, environment 28ms)；
+  turbo "ERROR @exam/api#coverage: command (/home/hoo/Source/exam/apps/api)
+  … pnpm run coverage exited (1)"
+ASSERTION_FAILURE = NO
+AUTHORITATIVE_RUN_RESULT = FAIL（全量门禁第 1 轮，GIT_SHA 876db45c。该 run 的
+  per-task 日志在重跑之前已按原样保全：
+  .zcode/flake-evidence/full-1/apps-api-turbo-coverage.log（9058 行，
+  gitignored、宿主本地），本条的测试级身份、行号、Start at、Duration 与汇总
+  数字均取自该文件）
+DIAGNOSTIC = 修正者提供的诊断运行（STEP 3：隔离 / 包内直跑改变了执行拓扑，
+  只能作为诊断证据，不构成结论）：
+  ① 聚焦 3 文件：TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4
+     pnpm --filter @exam/api exec vitest run --coverage
+     src/lib/capacityResearch.neutrality.test.ts
+     src/routes/attempts/admin-misconduct.test.ts
+     src/routes/examPolicyValidation.test.ts → Test Files 3 passed (3) /
+     Tests 39 passed (39)；三文件 1847ms / 2946ms / 3631ms；进程 exit 1 仅因
+     子集运行的全局覆盖率阈值不达标，不是测试失败
+  ② 包级同 lane 直跑：同 env `pnpm --filter @exam/api coverage`（与 gate 的
+     @exam/api#coverage 步骤同命令，仅不经 turbo）→ EXIT=0；Test Files
+     311 passed | 4 skipped (315)，Tests 3513 passed | 11 skipped (3524)，
+     Duration 184.89s；其中 admin-misconduct 5064ms、capacityResearch
+     4273ms、examPolicyValidation 2301ms（/tmp/api-coverage-diagnostic.log
+     为一次性见证，宿主本地，不持久）
+MODIFIER_ASSESSMENT = 修正者分类结论 (b)（环境 / 时序）；未改代码、未新增 /
+  折叠提交；工作树干净（git status --porcelain 为空），HEAD 仍为 876db45c，
+  `git log --format='%s' 2a19bfb9..HEAD` 的 9 个首行未变。该分类是修正者对
+  门禁流程的处置分类，不是登记册的结论；按 STEP 3，重跑 / 诊断不构成因果排除
+AUTHORITATIVE_RERUN = 同 SHA 876db45c 上并存的两次新权威 gate run，结果均为
+  PASS（按 STEP 4 追加记录，不追溯改写第 1 轮 FAIL）：
+  ① 全量门禁第 2 轮：pnpm verify EXIT=0；lint:arch EXIT=0；
+     api:openapi:check EXIT=0；docs:build EXIT=0
+  ② 最终提交上的权威 run A（门禁历史标签；按事实来源与第 1 轮同为
+     GIT_SHA 876db45c）：pnpm verify EXIT=0；lint:arch EXIT=0；
+     api:openapi:check EXIT=0；docs:build EXIT=0
+  两次 run 的 build 任务均 cache hit 回放；其 coverage 任务的实际耗时未留存，
+  不推测
+NONDETERMINISM_CONFIRMED = YES（同 SHA 876db45c：权威 gate 第 1 轮 FAIL +
+  同 SHA 两次新权威 gate run PASS）
+TRACE_AVAILABLE = YES（失败 run 的 per-task 日志完整保全，含 4 个失败单元的
+  测试级身份与汇总；无 Playwright trace，也没有把受害用例连到具体 PG
+  backend / session 的归属证据）
+PG_FORENSICS = `docker logs exam-dev-db-1 --since 2026-12-14T05:00:00 --until
+  2026-12-14T05:10:00`（容器日志时间戳 CST）实测 ERROR 251 行；其中
+  deadlock detected 9 次、40001 could not serialize access 54 次；
+  05:03:19.842 有 40001（CONTEXT 为对 user_role_assignments 的 DELETE
+  语句）、05:03:20.665 有 23503 candidate_profiles_org_user_fk（被引用 key
+  org 6dbf2111…/user 9fb45af5…）；FATAL 2 行（05:01:12.277 "terminating
+  connection due to administrator command"；05:02:01.269 database
+  "exam_test_bootstrap_missing_v95o53" does not exist）；无 too-many-clients、
+  无 PG 侧 OOM。受害用例何时开始等待 UNKNOWN——没有 backend / session 归属
+  证据把任一用例与某次 deadlock 或序列化失败连起来
+HOST_OR_RUNNER_CONTEXT = 本地 WSL2 宿主（登记时刻查询 nproc=20、
+  MemTotal=16244588 kB；失败 run 时点的 load average / 可用内存 UNKNOWN，
+  未留存）；PostgreSQL 是同宿主容器 exam-dev-db-1
+RELEVANT_CONCURRENCY = 同轮 gate 的 lint:arch / api:openapi:check /
+  docs:build 均 exit 0；它们与 coverage 步骤是串行还是并发 UNKNOWN（门禁
+  历史未记录调度）。修正者提示：重跑 gate 若与其它重负载步骤（如
+  docs:build）并发或宿主有其它 agent 会话争用，同 lane 固定预算超时可能
+  复发；该提示属 gate 调度 / 宿主负载方向，未建立受害用例归属
+NONDETERMINISM_NOTE = 同代码 FAIL + 同代码 PASS 仅确立 NONDETERMINISM_CONFIRMED
+  = YES；按 STEP 3 不随之得出无害、不得出改动因果排除、不得出宿主负载根因
+CURRENT_CHANGE_CAUSALITY = UNKNOWN（STEP 7：三个受害文件与
+  packages/db/src/testCleanup.ts 在本分支 2a19bfb9..876db45c 零改动
+  （git log 与 git diff --stat 均为空），仅支撑 PLAUSIBLY_UNRELATED；本分支
+  改变这条 lane 的文件数与 worker 占用，且本分支就是候选改动，(a) VACUOUS
+  与 (b) CONTROLLED_EXCLUSION 均不满足）
+ROOT_CAUSE_CONFIDENCE = UNKNOWN
+ROOT_CAUSE_HYPOTHESIS = 方向性观察：受害身份是「buildTestApp beforeAll +
+  路由级数据构造 / 跨组织构造 + postgres.js 惰性执行探针」类用例，命中固定
+  预算（testTimeout 5000ms / hookTimeout 10000ms），与 CASE-2026-11-03 机制
+  家族「固定预算 < lane 负载下的固有成本」同属方向性观察；没有与受害用例
+  建立归属链。修正者把 ④ 的超时连带 FK 23503 联系到 OBS-2026-11-24-002
+  （同 lane、同 5s/10s 固定预算、同型 candidate_profiles FK 23503），只是
+  PROVISIONAL 的聚合线索，不表示已聚合或机制已确立
+FIRST_CAUSAL_DIVERGENCE = UNKNOWN
+CASE_ID = UNASSIGNED（AGGREGATION_BASIS = NONE：与 OBS-2026-11-24-002 仅
+  lane、超时预算与 23503 签名相似，机制未建立；按 STEP 5 保持 occurrence
+  独立）
+AGGREGATION_REVIEW = 同 lane「固定预算超时、无断言失败、同 SHA 重跑全绿」
+  相似签名的累计次数又增加了一次（OBS-2026-10-25-001、OBS-2026-11-24-002、
+  OBS-2026-12-11-001、本条），按 STEP 8 仍是
+  MUST REVIEW AGGREGATION BASIS；机制未建立，本条不并入任何 case
+NEXT_DIAGNOSTIC_ACTION = 该 occurrence 保持 OPEN；复发时先保全 per-task 日志
+  （apps/*/.turbo、packages/*/.turbo）与完整 stdout，再执行任何重跑，并登记
+  受害身份与宿主 / PG 窗口证据。结构加固（路由级用例预算与数据构造成本的
+  所有权收窄）未获授权，不得以扩 timeout / 降断言 / 降并发制造绿灯
+```
+
+上下文补充（登记时刻事实）：这次脚本在重跑之前保全了失败日志（没有重蹈
+OBS-2026-12-11-001 / OBS-2026-11-24-001 覆写日志的教训），所以权威 run 自身
+就带测试级身份；本条由编排工作流在 PR-3 分支上以独立的 docs 提交写入，未并入
+任何 case。
+
 ---
 
 ## Non-Flake / Misclassification Lessons（非 Flake / 误分类教训）
