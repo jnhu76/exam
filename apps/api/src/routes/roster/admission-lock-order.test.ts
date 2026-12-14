@@ -1,8 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { generateToken, hashToken } from "@exam/auth/tokens";
+import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo";
+import { createExternalExamBindingRepo } from "@exam/db/repository/externalExamBindingRepo";
+import { createExternalIdentityBindingRepo } from "@exam/db/repository/externalIdentityBindingRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { schema } from "@exam/db/schema/pg";
 import { createDatabase } from "@exam/db/database";
 import { setupIsolatedTestDb } from "@exam/db/testIsolation";
@@ -43,6 +47,7 @@ import attemptRoutes from "../attempts.js";
 import admissionRosterRoutes from "../admissionRoster.js";
 import admissionRedemptionRoutes from "../admissionRedemption.js";
 import admissionRecoveryRoutes from "../admissionRecovery.js";
+import federationRoutes from "../federation.js";
 import { createDeferred, type Deferred } from "../../testing/barrier.js";
 
 /**
@@ -68,6 +73,7 @@ import { createDeferred, type Deferred } from "../../testing/barrier.js";
 
 const ORIGINAL_PRESET = process.env.PRODUCT_PRESET;
 const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
+const ORIGINAL_AUDIENCE = process.env.FEDERATION_AUDIENCE;
 
 /**
  * Bounded failure horizon for the negative "does not wait on the exam row"
@@ -97,11 +103,13 @@ const routePlugin: FastifyPluginAsync = async (fastify) => {
   await fastify.register(admissionRosterRoutes);
   await fastify.register(admissionRedemptionRoutes);
   await fastify.register(admissionRecoveryRoutes);
+  await fastify.register(federationRoutes);
 };
 
 function useAdmissionCeiling(): void {
   process.env.PRODUCT_CAPABILITIES_APPEND =
-    "admission.roster,attempt.single_device,admission.provisional";
+    "admission.roster,attempt.single_device,admission.provisional,admission.federated";
+  process.env.FEDERATION_AUDIENCE = "launch-lock-order.exam.internal";
   resetRuntimeConfigForTest();
   resetResolvedProductConfigurationForTest();
 }
@@ -541,6 +549,11 @@ afterAll(async () => {
     delete process.env.PRODUCT_CAPABILITIES_APPEND;
   } else {
     process.env.PRODUCT_CAPABILITIES_APPEND = ORIGINAL_APPEND;
+  }
+  if (ORIGINAL_AUDIENCE === undefined) {
+    delete process.env.FEDERATION_AUDIENCE;
+  } else {
+    process.env.FEDERATION_AUDIENCE = ORIGINAL_AUDIENCE;
   }
   resetRuntimeConfigForTest();
   resetResolvedProductConfigurationForTest();
@@ -1821,6 +1834,296 @@ describe("D2.7 claim × engine paths (Acceptance 25)", () => {
       });
       expect(result.engineResult).toBe(true);
       await expectClaimConverged(fixture.examId, requestId, result);
+    },
+  );
+});
+
+// ── D7 launch lock-order pairs (ADR-031 D14 :2115-2119, #645 C4.4) ──────
+//
+// The federated launch is the third exam-row writer beside clearance and the
+// D2.7 commands: the launch transaction locks 考试行 → 签发方 → 考试绑定 →
+// 身份绑定/考生档案 → 会话 (D7 :1342-1343). These pairs force the two
+// serialization points the matrix names for this slice:
+//
+//   launch × clearance — the exam row serializes a launch against a
+//   roster-enable clearance;
+//   launch × launch — the candidate-profile row serializes two launches for
+//   the same candidate (even across issuers);
+//   clearance × provisional redemption — the Mode C pair the matrix lists
+//   that this file previously lacked.
+
+const LAUNCH_KEY_PAIR = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const LAUNCH_PRIVATE = LAUNCH_KEY_PAIR.privateKey.export({
+  type: "pkcs8",
+  format: "pem",
+}) as string;
+const LAUNCH_PUBLIC = LAUNCH_KEY_PAIR.publicKey.export({
+  type: "spki",
+  format: "pem",
+}) as string;
+
+interface LaunchFixture {
+  examId: string;
+  issuerId: string;
+  issuerKey: string;
+  subject: string;
+  externalExamKey: string;
+  profileId: string;
+  grantToken: string;
+}
+
+async function prepareLaunchCandidate(): Promise<LaunchFixture> {
+  const examId = await seedExam();
+  const issuerKey = `lock-launch-${randomUUID().slice(0, 10)}`;
+  const issuer = await createExternalIssuerRepo(ctx.db).create(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    {
+      issuerKey,
+      displayName: "Lock Order Upstream",
+      algorithm: "RS256",
+      publicKey: LAUNCH_PUBLIC,
+      keyFingerprint: hashToken(LAUNCH_PUBLIC),
+    },
+  );
+  const subject = `lock-launch-subject-${randomUUID().slice(0, 8)}`;
+  const profile = await createCandidateRepo(ctx.db).createUnboundProfile(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    { source: "federated", now: ctx.app.now() },
+  );
+  const binding = await createExternalIdentityBindingRepo(ctx.db).create(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    {
+      issuerId: issuer.id,
+      externalSubject: subject,
+      candidateProfileId: profile.id,
+      origin: "staff",
+      createdBy: ctx.admin.id,
+    },
+  );
+  await createEnrollmentRepo(ctx.db).ensureAssigned(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    { examId, candidateId: profile.id, now: ctx.app.now() },
+  );
+  const examBinding = await createExternalExamBindingRepo(ctx.db).create(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    {
+      issuerId: issuer.id,
+      externalExamKey: `lock-exam-key-${randomUUID().slice(0, 8)}`,
+      examId,
+      allowJitEnrollment: false,
+      createdBy: ctx.admin.id,
+    },
+  );
+
+  const nowSec = Math.floor(ctx.app.now().getTime() / 1000);
+  const payload = {
+    iss: issuerKey,
+    sub: subject,
+    aud: "launch-lock-order.exam.internal",
+    iat: nowSec,
+    exp: nowSec + 120,
+    jti: `jti-${randomUUID().replace(/-/g, "")}`,
+    exam_key: examBinding.externalExamKey,
+  };
+  const signingInput = `${Buffer.from(JSON.stringify({ alg: "RS256", typ: "exam-launch+jwt" })).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(signingInput);
+  const grantToken = `${signingInput}.${Buffer.from(signer.sign(LAUNCH_PRIVATE)).toString("base64url")}`;
+  return {
+    examId,
+    issuerId: issuer.id,
+    issuerKey,
+    subject,
+    externalExamKey: examBinding.externalExamKey,
+    profileId: binding.candidateProfileId,
+    grantToken,
+  };
+}
+
+function launchFederated(grantToken: string) {
+  return ctx.app.inject({
+    method: "POST",
+    url: "/api/federation/launch",
+    payload: { grant: grantToken },
+  });
+}
+
+interface HeldRowLock {
+  locked: Deferred<void>;
+  release: () => void;
+  done: Promise<unknown>;
+}
+
+/** Parks a dedicated connection holding a candidate_profiles row FOR UPDATE. */
+function holdProfileRow(profileId: string): HeldRowLock {
+  const locked = createDeferred<void>("profile row locked");
+  const releaseGate = createDeferred<void>("profile row released");
+  const run = async () => {
+    await sideConn.db.transaction(async (tx) => {
+      await tx.execute(
+        sql.raw(
+          `select id from candidate_profiles where id = '${profileId}' for update`,
+        ),
+      );
+      locked.resolve();
+      await releaseGate.promise;
+    });
+  };
+  const done = run();
+  done.catch(() => undefined);
+  return {
+    locked,
+    release: () => releaseGate.resolve(),
+    done,
+  };
+}
+
+/**
+ * requireExamLockWait generalized to any lock needle: `command` must be
+ * observed WAITING on a row matching `needle` before the holder releases.
+ */
+async function requireRowLockWait(
+  command: Promise<{ statusCode: number; body: string }>,
+  holder: HeldRowLock,
+  needle: string,
+): Promise<{ statusCode: number; body: string }> {
+  await holder.locked.promise;
+  const settled = command.then((response) => ({
+    kind: "done" as const,
+    response,
+  }));
+  const waiting = waitForLockWait(needle).then(() => ({
+    kind: "wait" as const,
+  }));
+  try {
+    const outcome = await Promise.race([settled, waiting]);
+    expect(
+      outcome.kind,
+      `command must wait on the held ${needle} row (D7 unified lock order)`,
+    ).toBe("wait");
+  } finally {
+    holder.release();
+  }
+  return command;
+}
+
+describe("D7 launch lock-order pairs (ADR-031 D14 :2115-2119, C4.4)", () => {
+  it(
+    "clearance × provisional redemption: the waiting redemption converges behind the clearance",
+    { timeout: 20_000 },
+    async () => {
+      const examId = await seedExam();
+      const issue = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${examId}/admission-credentials`,
+        payload: {
+          kind: "provisional",
+          operationId: `op-${randomUUID()}`,
+          ttlSeconds: 3_600,
+        },
+        ...adminCookies(),
+      });
+      expect(issue.statusCode, issue.body).toBe(201);
+      const token = issue.json().token as string;
+
+      const holder = holdExamRow({ examId, mode: "no key update" });
+      try {
+        const response = await requireExamLockWait(
+          ctx.app.inject({
+            method: "POST",
+            url: "/api/admission-sessions/redeem",
+            payload: { token },
+          }),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        expect(await sessionRows(examId)).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "launch × clearance: the launch waits on the exam row held by the clearance",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const holder = holdExamRow({
+        examId: fixture.examId,
+        mode: "no key update",
+      });
+      try {
+        const response = await requireExamLockWait(
+          launchFederated(fixture.grantToken),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        const sessions = await sessionRows(fixture.examId);
+        expect(sessions).toHaveLength(1);
+        expect(sessions[0]!.launchGrantId).not.toBeNull();
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "launch × launch: the second launch for the same candidate waits on the profile row",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const holder = holdProfileRow(fixture.profileId);
+      try {
+        const response = await requireRowLockWait(
+          launchFederated(fixture.grantToken),
+          holder,
+          'from "candidate_profiles"',
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        const sessions = await sessionRows(fixture.examId);
+        expect(sessions).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
     },
   );
 });

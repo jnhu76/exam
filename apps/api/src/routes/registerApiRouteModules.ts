@@ -31,6 +31,7 @@ import admissionRosterRoutes from "./admissionRoster.js";
 import candidateBindingRoutes from "./candidateBinding.js";
 import admissionRedemptionRoutes from "./admissionRedemption.js";
 import admissionRecoveryRoutes from "./admissionRecovery.js";
+import federationRoutes from "./federation.js";
 import { registerCapacityResearchRoutes } from "./capacityResearch.js";
 
 /**
@@ -86,6 +87,10 @@ export async function registerApiRouteModules(
   // Candidate-side admission-session recovery delivery (ADR-030 D3, #645):
   // unauthenticated selector request + recovery-device cookie claim.
   await api.register(admissionRecoveryRoutes);
+  // Federated launch (ADR-031 D7, #645 PR-4): the public LaunchGrant
+  // redemption entry — same anonymous-entry discipline as the credential
+  // redemption above (one-time bearer proof, cookie-only session delivery).
+  await api.register(federationRoutes);
 
   // RESEARCH ONLY (#550): mounts nothing unless CAPACITY_RESEARCH=1.
   registerCapacityResearchRoutes(api);

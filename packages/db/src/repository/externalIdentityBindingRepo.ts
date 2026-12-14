@@ -6,6 +6,35 @@ import {
 } from "../schema/pg.js";
 import type { Database, TenantContext } from "../types.js";
 import { resolveOrganizationId } from "./baseRepo.js";
+import { createCandidateRepo } from "./candidateRepo.js";
+
+/**
+ * Walks the wrapped pg error chain for exactly ONE constraint — the
+ * (organization, issuer, external_subject) active partial unique — the JIT
+ * first-entry convergence arbiter (D6 :1216). Every other 23505 must
+ * surface raw.
+ */
+function isSubjectActiveUniqueConflict(err: unknown): boolean {
+  let current: unknown = err;
+  while (current && typeof current === "object") {
+    const candidate = current as {
+      code?: string;
+      constraint?: string;
+      constraint_name?: string;
+      cause?: unknown;
+    };
+    const constraint = candidate.constraint ?? candidate.constraint_name;
+    if (
+      candidate.code === "23505" &&
+      constraint ===
+        "external_identity_bindings_org_issuer_subject_active_unique"
+    ) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
+}
 
 type BindingSelect = typeof externalIdentityBindings.$inferSelect;
 type RebindSelect = typeof externalIdentityRebindRequests.$inferSelect;
@@ -124,6 +153,83 @@ export function createExternalIdentityBindingRepo(db: Database) {
         })
         .returning();
       return toRow(inserted[0]!);
+    },
+
+    /**
+     * JIT provisioning composite (ADR-031 D6/D7 step 6): the speculative
+     * federated profile + binding(origin='jit') pair inside ONE savepoint.
+     * Returns `null` when the (organization, issuer, external_subject)
+     * active partial unique conflicts — the JIT-race loser's convergence
+     * signal. The savepoint rolls ONLY the speculative rows back, so the
+     * loser (under READ COMMITTED) can re-read the winner's committed
+     * binding and converge on the same candidate with no 23505 reaching
+     * the route (D6 :1216). Every other error propagates.
+     */
+    async provisionForLaunch(
+      ctx: TenantContext | RequestContext,
+      input: { issuerId: string; externalSubject: string; now: Date },
+    ): Promise<{ profileId: string; bindingId: string } | null> {
+      try {
+        return await db.transaction(async (tx) => {
+          const candidateRepo = createCandidateRepo(tx);
+          const profile = await candidateRepo.createUnboundProfile(ctx, {
+            source: "federated",
+            now: input.now,
+          });
+          const binding = await createExternalIdentityBindingRepo(tx).create(
+            ctx,
+            {
+              issuerId: input.issuerId,
+              externalSubject: input.externalSubject,
+              candidateProfileId: profile.id,
+              origin: "jit",
+              createdBy: null,
+            },
+          );
+          return { profileId: profile.id, bindingId: binding.id };
+        });
+      } catch (err) {
+        if (isSubjectActiveUniqueConflict(err)) return null;
+        throw err;
+      }
+    },
+
+    /**
+     * Launch identity resolution face (ADR-031 D7 step 5 / D6 conflict
+     * table): reads ALL binding rows for (issuer, external_subject) and
+     * splits them into the active row (at most one, by the partial unique)
+     * and the mere existence of revoked rows. The distinction is the D6
+     * :1218 rule's data face — a revoked-only identity is a hard reject
+     * even under double JIT authorization, while a never-bound identity may
+     * JIT-provision. status-agnostic on purpose; callers judge via
+     * planFederatedAdmission.
+     */
+    async resolveForLaunch(
+      ctx: TenantContext | RequestContext,
+      issuerId: string,
+      externalSubject: string,
+    ): Promise<{
+      active: ExternalIdentityBindingRow | null;
+      revokedExists: boolean;
+    }> {
+      const rows = await db
+        .select()
+        .from(externalIdentityBindings)
+        .where(
+          and(
+            eq(externalIdentityBindings.organizationId, orgId(ctx)),
+            eq(externalIdentityBindings.issuerId, issuerId),
+            eq(externalIdentityBindings.externalSubject, externalSubject),
+          ),
+        );
+      let active: ExternalIdentityBindingRow | null = null;
+      let revokedExists = false;
+      for (const row of rows) {
+        const mapped = toRow(row);
+        if (mapped.status === "active") active = mapped;
+        else revokedExists = true;
+      }
+      return { active, revokedExists };
     },
 
     /**

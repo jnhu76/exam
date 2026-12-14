@@ -2032,6 +2032,14 @@ export const SESSION_SURFACE_ROUTES: readonly SessionSurfaceRoute[] = [
     path: "/admission-sessions/recovery-claim",
     principalScope: "public",
   },
+  {
+    // ADR-031 D7 :1252 / D13 :2048-2053 (#645): the federated LaunchGrant
+    // redemption authenticates the one-time grant, exactly like the
+    // credential entries — no capability declaration.
+    method: "POST",
+    path: "/federation/launch",
+    principalScope: "public",
+  },
   { method: "GET", path: "/auth/me", principalScope: "session_lifecycle" },
   { method: "POST", path: "/auth/logout", principalScope: "session_lifecycle" },
 ];

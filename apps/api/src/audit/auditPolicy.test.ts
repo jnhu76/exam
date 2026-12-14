@@ -744,15 +744,25 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
 
   it("registers every Mode D action as atomic with the reserved-until-emitter lifecycle (D12 :1921-1922)", () => {
     expectModeDActionsRegistered();
+    // C4.4 (#645) ships the launch transaction, so exactly these two actions
+    // now have a production emitter and flip to `active` (the
+    // auditArchitecture guard grounds `active` in the recursive production
+    // emitter inventory). The management/restore slices keep theirs reserved
+    // until C4.5-C4.7 land their emitters.
+    const EMITTED_BY_LAUNCH = new Set([
+      "integration.launch.redeem",
+      "integration.jit.provision",
+    ]);
     for (const action of MODE_D_ACTIONS) {
       const definition = AUDIT_ACTION_DEFINITIONS[action as AuditActionKey];
       expect(definition, `${action} definition`).toBeDefined();
       // D12 pins the ATOMIC durability contract (same-transaction actor).
-      // Lifecycle stays "reserved" in this registration commit — the
-      // auditArchitecture guard grounds `active` in the recursive
-      // production emitter inventory, and the emitting routes land with
-      // their own slices (C4.4-C4.7), which flip their actions to active.
-      expect(definition?.lifecycle, `${action} lifecycle`).toBe("reserved");
+      const expectedLifecycle = EMITTED_BY_LAUNCH.has(action)
+        ? "active"
+        : "reserved";
+      expect(definition?.lifecycle, `${action} lifecycle`).toBe(
+        expectedLifecycle,
+      );
       expect(definition?.durability, `${action} durability`).toBe("atomic");
     }
   });
@@ -970,5 +980,81 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
         `${action} belongs to the PR-5 slice and must stay unregistered here`,
       ).toBe(false);
     }
+  });
+});
+
+describe("auditPolicy — federated credential kind (ADR-031 SI6/D12, #645 C4.4)", () => {
+  // A federated admission session derives kind = 'federated' from its grant
+  // origin (admissionSessionRepo.ts AdmissionSessionKind). The logout
+  // (auth.ts) and the console revocation (admissionRoster.ts) write
+  // `session.kind` into this enum; a missing 'federated' value would fail
+  // the audit payload validation and turn logout/revoke into 503/500. The
+  // five credential-family actions share the enum.
+
+  it("accepts credentialKind 'federated' on all five credential-family payloads", () => {
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialIssue, {
+        examId: EXAM_ID,
+        rosterEntryId: null,
+        credentialId: "cred-fed-1",
+        operationId: "op-fed-1",
+        newlyIssued: true,
+        credentialKind: "federated",
+      }),
+    ).toMatchObject({ credentialKind: "federated" });
+
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRevoke, {
+        examId: EXAM_ID,
+        rosterEntryId: null,
+        credentialId: "cred-fed-1",
+        credentialKind: "federated",
+      }),
+    ).toMatchObject({ credentialKind: "federated" });
+
+    expect(
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        credentialId: "cred-fed-1",
+        rosterEntryId: null,
+        examId: EXAM_ID,
+        sessionId: "session-fed-1",
+        credentialKind: "federated",
+      }),
+    ).toMatchObject({
+      credentialKind: "federated",
+      sessionId: "session-fed-1",
+    });
+
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionRevoke, {
+        examId: EXAM_ID,
+        sessionId: "session-fed-1",
+        terminatedAdmissionId: null,
+        credentialKind: "federated",
+      }),
+    ).toMatchObject({ credentialKind: "federated" });
+
+    expect(
+      validateAuditPayload(AuditAction.AdmissionSessionReissue, {
+        examId: EXAM_ID,
+        recoveryRequestId: "request-fed-1",
+        candidateProfileId: "profile-fed-1",
+        previousSessionId: "session-fed-0",
+        credentialKind: "federated",
+        verificationBasis: "考务现场核验",
+      }),
+    ).toMatchObject({ credentialKind: "federated" });
+  });
+
+  it("keeps the enum closed: 'account' is not an admission credential kind", () => {
+    expect(() =>
+      validateAuditPayload(AuditAction.AdmissionCredentialRedeem, {
+        credentialId: "cred-fed-1",
+        rosterEntryId: null,
+        examId: EXAM_ID,
+        sessionId: "session-fed-1",
+        credentialKind: "account",
+      }),
+    ).toThrow();
   });
 });

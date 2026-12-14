@@ -227,6 +227,7 @@
   "POST /api/exams/:id/publish",
   "POST /api/exams/:id/publish-results",
   "POST /api/exams/:id/unpublish",
+  "POST /api/federation/launch",
   "POST /api/invitations",
   "POST /api/launchpad/bootstrap",
   "POST /api/notifications/:id/read",

@@ -289,6 +289,8 @@ const zhCN = {
       admissionSessionEnded: "本次会话已结束，请重新入场或联系考务",
       accountSessionActive: "当前浏览器已登录账号，请先退出账号",
       admissionSessionActive: "当前浏览器已有进行中的会话，请先退出当前会话",
+      launchGrantInvalid: "启动链接无效或已过期，请回到发起系统重新进入",
+      externalIdentityConflict: "外部身份已绑定到其他考生档案",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -2341,6 +2343,7 @@ const zhCN = {
       source: {
         roster: "名册",
         provisional: "临时",
+        federated: "联邦",
       },
       provisional: {
         title: "临时票据",

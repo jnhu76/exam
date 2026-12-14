@@ -317,6 +317,7 @@ export const AdmissionCredentialStatusEnum = z.enum([
 export const AdmissionConsoleCredentialKindEnum = z.enum([
   "roster",
   "provisional",
+  "federated",
 ]);
 
 export const AdmissionConsoleCredentialSchema = z.object({

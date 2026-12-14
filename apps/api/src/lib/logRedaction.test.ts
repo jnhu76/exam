@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import Fastify, {
   type FastifyInstance,
+  type FastifyRequest,
   type LightMyRequestResponse,
 } from "fastify";
 import { z } from "zod";
@@ -157,9 +158,66 @@ describe("logRedaction", () => {
     expect(SENSITIVE_LOG_PATHS).toContain("passwordHash");
     expect(SENSITIVE_LOG_PATHS).toContain("token");
     expect(SENSITIVE_LOG_PATHS).toContain("req.body.token");
+    // ADR-031 D7/D12 (#645 C4.4): the federated launch credential travels in
+    // the request body only and is remove-redacted from every log line.
+    expect(SENSITIVE_LOG_PATHS).toContain("req.body.grant");
     expect(SENSITIVE_LOG_PATHS).toContain("authorization");
     expect(SENSITIVE_LOG_PATHS).toContain("req.headers.cookie");
     expect(SENSITIVE_LOG_PATHS).toContain("standardAnswer");
+  });
+
+  it("removes the LaunchGrant request-body field from real log output (D12 :1943-1951)", async () => {
+    const GRANT_MARKER = "SECRET-launch-grant-3compact-segments";
+    // Fastify's DEFAULT req serializer collapses any ad-hoc `{ req: … }`
+    // entry to {} (method/url only), which would make the assertion below
+    // vacuously green. This harness pins an IDENTITY req serializer so the
+    // logged object keeps the req.body.grant shape the redaction path
+    // targets — the assertion then proves the DECLARED path strips the
+    // grant, not that a serializer dropped it.
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        lines.push(chunk.toString());
+        callback();
+      },
+    });
+    const app = Fastify({
+      logger: {
+        level: "info",
+        redact: REDACT_CONFIG,
+        serializers: {
+          err: serializeErrorForLog,
+          req: (value: FastifyRequest) =>
+            value as unknown as Record<string, unknown>,
+        },
+        stream,
+      },
+    });
+    try {
+      app.post("/log-launch", async (request) => {
+        app.log.info({
+          req: { body: request.body },
+          requestId: "control-launch",
+        });
+        return { ok: true };
+      });
+      await app.ready();
+      const res = await app.inject({
+        method: "POST",
+        url: "/log-launch",
+        payload: { grant: GRANT_MARKER },
+      });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+
+    const logged = lines.find((line) => line.includes("control-launch"));
+    expect(logged, "request log line captured").toBeDefined();
+    expect(logged, "the raw grant must never reach the log").not.toContain(
+      GRANT_MARKER,
+    );
+    expect(logged).toContain("control-launch");
   });
 
   it("has no duplicate paths", () => {

@@ -358,6 +358,12 @@ describe("whole-application authorization route regression lock", () => {
       // session. Both fail closed with one generic shape and are rate-limited.
       ["POST", "/api/admission-sessions/recovery-request"],
       ["POST", "/api/admission-sessions/recovery-claim"],
+      // ADR-031 D7/D13 (#645 C4.4): federated launch. The one-time
+      // LaunchGrant IS the proof — the same closed-set rationale as the
+      // credential entries: one opaque 401 for every verification or
+      // transaction refusal, two discriminable Cookie 409s, and the route is
+      // rate-limited per client IP (30/min).
+      ["POST", "/api/federation/launch"],
     ];
     return set.some(([m, u]) => m === method && u === url);
   }
@@ -380,7 +386,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 166 primary routes (142 protected + 24 non-protected)", () => {
+  it("the full composition reconciles to 167 primary routes (142 protected + 25 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -392,14 +398,16 @@ describe("whole-application authorization route regression lock", () => {
     // owner). If a route is added/removed the counts move and the
     // failure message names the delta so the regression is triaged, not
     // silently swallowed.
+    // C4.4 (#645): POST /federation/launch is a PUBLIC entry (the one-time
+    // LaunchGrant is the proof) — it moves the non-protected count to 25.
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
     ).toBe(142);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
-      24,
+      25,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(166);
+    expect(capturedRoutes.length, "total primary routes").toBe(167);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {

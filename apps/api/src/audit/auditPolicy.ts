@@ -47,7 +47,11 @@ const freeText = z.string().max(1_000);
  * `roster_entry_id` at read time (ADR-031 D2.2/SI6) — never stored as a
  * second discriminator column.
  */
-const admissionCredentialKindSchema = z.enum(["roster", "provisional"]);
+const admissionCredentialKindSchema = z.enum([
+  "roster",
+  "provisional",
+  "federated",
+]);
 const emptyPayload: AuditPayloadSchema = z.object({}).strict();
 
 // Canonical Incident domain values (ADR-014) — single source: @exam/domain
@@ -1565,7 +1569,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationLaunchRedeem]: definition(
-    "reserved",
+    "active",
     "atomic",
     "credential",
     "low",
@@ -1582,7 +1586,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationJitProvision]: definition(
-    "reserved",
+    "active",
     "atomic",
     "credential",
     "low",

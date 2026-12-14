@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AdmissionConsoleCredentialKindEnum,
   AdmissionConsoleCredentialSchema,
   AdmissionConsoleSessionSchema,
   AdmissionRecoveryApproveRequestSchema,
@@ -348,6 +349,30 @@ describe("AdmissionRecoveryApproveRequestSchema (ADR-031 D2.7)", () => {
         verificationBasis: "考务现场核验",
         sessionId: "99999999-9999-4999-8999-999999999999",
       }).success,
+    ).toBe(false);
+  });
+});
+
+describe("AdmissionConsoleCredentialKindEnum (ADR-031 D2.5/D3.2 :894, #645 C4.4)", () => {
+  // The proctoring console list projects `admission_sessions` rows for ALL
+  // three grant origins; a federated session row derives `kind =
+  // 'federated'` (ADR-031 SI6), so the read-model enum must carry the value
+  // or the console list 500s on the first federated admission.
+  it("accepts the federated source alongside roster and provisional", () => {
+    expect(
+      AdmissionConsoleCredentialKindEnum.safeParse("federated").success,
+    ).toBe(true);
+    expect(AdmissionConsoleCredentialKindEnum.options).toContain("federated");
+  });
+
+  it("keeps the enum closed over the three admission origins", () => {
+    expect([...AdmissionConsoleCredentialKindEnum.options].sort()).toEqual([
+      "federated",
+      "provisional",
+      "roster",
+    ]);
+    expect(
+      AdmissionConsoleCredentialKindEnum.safeParse("account").success,
     ).toBe(false);
   });
 });

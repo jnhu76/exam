@@ -108,6 +108,29 @@ export function createExternalExamBindingRepo(db: Database) {
     },
 
     /**
+     * Tenant-scoped row lock for the D7 launch transaction's step-3
+     * re-check (ADR-031 :1313): the binding is re-read FOR UPDATE after the
+     * exam and issuer locks so a concurrent revocation (D5.2) that
+     * committed first is observed here. Foreign-org ids return null.
+     */
+    async findByIdForUpdate(
+      ctx: TenantContext | RequestContext,
+      examBindingId: string,
+    ): Promise<ExternalExamBindingRow | null> {
+      const rows = await db
+        .select()
+        .from(externalExamBindings)
+        .for("update")
+        .where(
+          and(
+            eq(externalExamBindings.organizationId, orgId(ctx)),
+            eq(externalExamBindings.id, examBindingId),
+          ),
+        );
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
      * Exam-namespaced active bindings — the data face of the
      * roster-enable clearance predicate "no active federated exam binding"
      * (D2.5): every issuer's live binding on ONE exam, revoked rows

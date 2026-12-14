@@ -76,6 +76,10 @@ describe("route registry principal scope (ADR-030 D9.3)", () => {
       "POST /admission-sessions/redeem",
       "POST /admission-sessions/recovery-request",
       "POST /admission-sessions/recovery-claim",
+      // ADR-031 D7 :1252/D13 :2048-2053 (#645 C4.4): the federated launch
+      // entry authenticates the one-time LaunchGrant, exactly like the
+      // credential entries below — no capability declaration.
+      "POST /federation/launch",
     ]);
     const lifecycle = SESSION_SURFACE_ROUTES.filter(
       (route) => route.principalScope === "session_lifecycle",
