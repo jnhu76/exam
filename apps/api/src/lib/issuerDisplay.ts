@@ -1,6 +1,7 @@
 import type { Database, TenantContext } from "@exam/db/types";
 import type { RequestContext } from "@exam/domain";
 import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo";
+import { ISSUER_ACTOR_PREFIX } from "@exam/authz";
 
 /**
  * Issuer display projection loader (ADR-031 D12 :1907-1910, #645).
@@ -12,8 +13,6 @@ import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo
  * dropped because its actor name is unresolved, and the raw internal UUID
  * is never exposed as a display name.
  */
-
-export const ISSUER_ACTOR_PREFIX = "issuer:";
 
 /** i18n-copy-allow: audit display placeholder — issuer row no longer resolvable. */
 export const ISSUER_DISPLAY_PLACEHOLDER = "已删除签发方";

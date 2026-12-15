@@ -2038,10 +2038,11 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
     //    rebind review routes declare the Candidate scope of D3.2 but their
     //    URL resource is the request ROW — the from/to candidates are
     //    resolved and checked in-handler (server-resolved reviewer,
-    //    D3.2 :901-903). Creating an issuer / exam binding and provisioning
-    //    a federated candidate are the ceiling-gated new commitments; the
-    //    read-only deployment surface carries NO audit action (只读无审计,
-    //    D3.2 :896).
+    //    D3.2 :901-903). Creating/enabling an issuer and creating an exam
+    //    binding are the ceiling-gated new commitments; provisioning a
+    //    federated candidate is Admin-gated and audited, intentionally
+    //    not ceiling-gated (D3.2 :911-915). The read-only deployment
+    //    surface carries NO audit action (只读无审计, D3.2 :896).
     {
       method: "POST",
       path: "/integration/issuers",

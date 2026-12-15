@@ -53,12 +53,16 @@ import { ensureTargetOrg, getRequestContext } from "./helpers.js";
  *  - Failures map per D3.2 :921-923: cross-org/missing targets 404, state
  *    and unique conflicts 409, validation 400, ceiling refusals through the
  *    same guard as the other new federated commitments.
- *  - Creating an issuer, creating an exam binding and provisioning a
- *    federated candidate are NEW commitments under `admission.federated`;
- *    updates, JIT grants, revocations, unbinds and corrections are not
- *    ceiling-gated (D3.2 :912-915, R2 discipline). Configuring a webhook
- *    endpoint is validated here (D3.2 :916-920); its
- *    `integration.external_result` ceiling slot lands with the PR-5 slice.
+ *  - Creating or enabling an issuer and creating an exam binding are the
+ *    NEW commitments under `admission.federated` on this surface (D3.2
+ *    :912-915, R2 discipline); updates, JIT grants, revocations, unbinds
+ *    and corrections are not ceiling-gated. Provisioning a federated
+ *    candidate is INTENTIONALLY not a ceiling commitment either — its
+ *    abuse boundary is the Admin-only capability gate plus the
+ *    same-transaction audit (D3.2 :911), matching the D3.2 ceiling list.
+ *    Configuring a webhook endpoint is validated here (D3.2 :916-920);
+ *    its `integration.external_result` ceiling slot lands with the PR-5
+ *    slice.
  */
 
 const cookieAuth = [{ cookieAuth: [] }] as const;
