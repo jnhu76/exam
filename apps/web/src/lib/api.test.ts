@@ -229,6 +229,43 @@ describe("api client", () => {
       }
     });
 
+    it("does not redirect a 401 raised on the federated launch entry itself (ADR-031 D7 :1252)", async () => {
+      // /launch is an anonymous legal path (ADR-031 D7 :1252): the launch
+      // POST's 401 LAUNCH_GRANT_INVALID is the DESIGNED main failure
+      // (D4.2 :1026-1030) whose single pinned copy the page renders — a
+      // redirect to /login would make that controlled state unreachable.
+      // The session-restore probe 401s by design here too.
+      window.history.replaceState({}, "", "/launch");
+      const navigateMock = vi.fn();
+      setNavigate(navigateMock);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: "LAUNCH_GRANT_INVALID",
+                message: "启动链接无效或已过期，请回到发起系统重新进入",
+              },
+            }),
+            { status: 401, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+      );
+
+      try {
+        const error = await api
+          .post("/api/federation/launch", { grant: "g" })
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ApiError);
+        expect((error as ApiError).code).toBe("LAUNCH_GRANT_INVALID");
+        // The anonymous candidate stays on /launch; the page owns the error.
+        expect(navigateMock).not.toHaveBeenCalled();
+      } finally {
+        window.history.replaceState({}, "", "/");
+      }
+    });
+
     it("does not redirect when the caller superseded the request (aborted signal)", async () => {
       const navigateMock = vi.fn();
       setNavigate(navigateMock);

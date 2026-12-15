@@ -23,6 +23,7 @@ import { ForgotPasswordPage } from "@/pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
 import { AdmissionSessionEndedPage } from "@/pages/AdmissionSessionEndedPage";
 import { AdmissionRedeemPage } from "@/pages/AdmissionRedeemPage";
+import { FederatedLaunchPage } from "@/pages/FederatedLaunchPage";
 import { PlaceholderPage } from "@/pages/PlaceholderPage";
 import { SettingsPage } from "@/pages/admin/SettingsPage";
 import { CandidateFieldsPage } from "@/pages/admin/CandidateFieldsPage";
@@ -88,6 +89,7 @@ export function AppRoutes() {
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/admission/ended" element={<AdmissionSessionEndedPage />} />
       <Route path="/admission/redeem" element={<AdmissionRedeemPage />} />
+      <Route path="/launch" element={<FederatedLaunchPage />} />
       <Route path="/admin" element={<AdminLayout />}>
         <Route index element={<AdminIndexRoute />} />
         <Route path="dashboard" element={<DashboardPage />} />

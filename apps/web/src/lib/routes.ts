@@ -13,6 +13,9 @@ export const routes = {
   // Public credential redemption entry (ADR-030 D3): the credential is the
   // proof, so the page never sits behind an account session.
   admissionRedeem: "/admission/redeem",
+  // Public federated launch entry (ADR-031 D7 :1247-1252): the LaunchGrant is
+  // the proof, so the page never sits behind an account session.
+  federatedLaunch: "/launch",
   admin: {
     root: "/admin",
     dashboard: "/admin/dashboard",

@@ -3466,6 +3466,20 @@ const zhCN = {
       networkError: "网络连接失败，请稍后重试",
       failed: "兑换失败，请稍后重试",
     },
+    /**
+     * Public federated launch entry (ADR-031 D7 :1247-1252). The upstream
+     * system lands the candidate here with #grant=<grant>; the page submits
+     * the grant in the request body and navigates on the response examId.
+     */
+    federatedLaunch: {
+      title: "正在进入考试",
+      description: "正在通过发起系统进入考试，请稍候。",
+      // ADR-031 D4.2 :1029-1030: the ONE opaque launch-failure state — every
+      // verification step and in-transaction refusal renders this copy.
+      grantInvalid: "启动链接无效或已过期，请回到发起系统重新进入",
+      networkError: "网络连接失败，请稍后重试",
+      failed: "进入失败，请稍后重试",
+    },
     /** AuthContext fallback messages (used only when no error.message). */
     errors: {
       loginFailed: "登录失败",
@@ -3607,6 +3621,7 @@ const zhCN = {
       resetPassword: "重置密码",
       admissionEnded: "考试会话已结束",
       admissionRedeem: "准考凭证兑换",
+      federatedLaunch: "考试启动",
       dashboard: "仪表盘",
       users: "用户管理",
       candidates: "考生管理",

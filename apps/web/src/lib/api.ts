@@ -76,6 +76,7 @@ export const API_STATIC_SEGMENTS = new Set([
   "exams",
   "export",
   "extend",
+  "federation",
   "force-submit",
   "grade-question",
   "grading-details",
@@ -86,6 +87,7 @@ export const API_STATIC_SEGMENTS = new Set([
   "import-logs",
   "incidents",
   "invitations",
+  "launch",
   "launchpad",
   "lease",
   "login",
@@ -187,6 +189,11 @@ const ANONYMOUS_LEGAL_PATHS = new Set<string>([
   routes.admissionSessionEnded,
   // Credential redemption is anonymous too: the credential IS the proof.
   routes.admissionRedeem,
+  // Federated launch is anonymous too (ADR-031 D7 :1252): the LaunchGrant IS
+  // the proof, and its 401 LAUNCH_GRANT_INVALID is the designed main failure
+  // whose single pinned copy the page renders (D4.2 :1026-1030) — a redirect
+  // to /login would make that controlled state unreachable.
+  routes.federatedLaunch,
 ]);
 
 /**
