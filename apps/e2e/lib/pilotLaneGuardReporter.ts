@@ -1,9 +1,9 @@
 import type { Reporter, TestCase, TestResult } from "@playwright/test/reporter";
 
 /**
- * Admission pilot lane guard (roster + single-device + provisional).
+ * Admission pilot lane guard (roster + single-device + provisional + federated).
  *
- * The pilot lane runs with `PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device,admission.provisional`
+ * The pilot lane runs with `PRODUCT_CAPABILITIES_APPEND=admission.roster,attempt.single_device,admission.provisional,admission.federated`
  * and names the pilot specs explicitly. A skipped pilot test means the lane
  * did not actually exercise what it claims (e.g. the public-config probe
  * returned "disabled", or a spec opted out) — that must FAIL the lane, never

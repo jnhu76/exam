@@ -593,7 +593,13 @@ jobs:
       DEADLINE_SCAN_INTERVAL_MS: "5000"
       # The pilot lane's ONE topology difference: the startup append list.
       PRODUCT_PRESET: standard
-      PRODUCT_CAPABILITIES_APPEND: admission.roster,attempt.single_device,admission.provisional
+      PRODUCT_CAPABILITIES_APPEND: admission.roster,attempt.single_device,admission.provisional,admission.federated
+      # Federated launch's deployment prerequisite (ADR-031 D3.1 :868-869):
+      # FEDERATION_AUDIENCE is what the API process boots with;
+      # E2E_FEDERATION_AUDIENCE is the same value for the test-side grant
+      # signer (federated-launch.spec.ts's fixture).
+      FEDERATION_AUDIENCE: exam-e2e-pilot
+      E2E_FEDERATION_AUDIENCE: exam-e2e-pilot
       # Activates the Playwright skip-guard reporter (any skip fails the lane).
       E2E_PILOT_LANE: "1"
 
@@ -638,17 +644,17 @@ jobs:
           done
           curl -sf http://localhost:3000/api/health || (echo "API failed to start" && cat server.log && exit 1)
 
-      # Node unit tests for the pilot lane's own infrastructure: the roster
-      # and provisional capability probes (fail-closed classifiers + HTTP
-      # probes over a local node:http server) moved down from Playwright specs
-      # to Vitest (audit W3). Runs in the pilot job because it is pilot-lane
-      # machinery; the server-side resolver tests do not substitute for this
-      # caller-side error handling.
+      # Node unit tests for the pilot lane's own infrastructure: the roster,
+      # provisional and federated capability probes (fail-closed classifiers
+      # + HTTP probes over a local node:http server) moved down from Playwright
+      # specs to Vitest (audit W3). Runs in the pilot job because it is
+      # pilot-lane machinery; the server-side resolver tests do not substitute
+      # for this caller-side error handling.
       - name: Pilot config probe unit tests
         run: pnpm --filter @exam/e2e test
 
       # Startup verification, same public-config projection the browser layer
-      # consumes: all three appended capabilities must be LIVE before a single
+      # consumes: all four appended capabilities must be LIVE before a single
       # spec runs, so a silent fallback fails here instead of skipping green.
       # Container jobs run under `sh -e` — keep this snippet POSIX (no herestrings).
       - name: Verify pilot capabilities are enabled on the server
@@ -665,7 +671,10 @@ jobs:
           if ! printf '%s' "$cfg" | grep -q '"admission.provisional"'; then
             echo "server did not enable admission.provisional" && cat server.log && exit 1
           fi
-          echo "pilot capabilities verified: admission.roster + attempt.single_device + admission.provisional"
+          if ! printf '%s' "$cfg" | grep -q '"admission.federated"'; then
+            echo "server did not enable admission.federated" && cat server.log && exit 1
+          fi
+          echo "pilot capabilities verified: admission.roster + attempt.single_device + admission.provisional + admission.federated"
 
       # Named list matches the host admission pilot lane for this PR
       # (scripts/e2e/run.sh with E2E_PILOT_LANE=1 and these specs): dropping
@@ -674,7 +683,7 @@ jobs:
       # above; the queue journey's browser behaviors live in the dual-journey
       # spec (audit W3); the provisional main-path journey is C3.3.
       - name: Run admission pilot E2E (named specs; any skip fails)
-        run: pnpm --filter @exam/e2e exec playwright test roster-account-dual-journey roster-device-takeover roster-redemption provisional-admission
+        run: pnpm --filter @exam/e2e exec playwright test roster-account-dual-journey roster-device-takeover roster-redemption provisional-admission federated-launch
 
       - name: Stop server
         if: always()
