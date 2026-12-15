@@ -437,6 +437,7 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
       "apps/api/src/routes/candidateBinding.ts",
       "apps/api/src/routes/auth.ts",
       "apps/api/src/routes/federation.ts",
+      "apps/api/src/routes/integrationAdmin.ts",
     ]),
     patterns: Object.freeze([
       Object.freeze([

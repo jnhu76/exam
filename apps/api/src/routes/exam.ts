@@ -35,7 +35,7 @@ import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createUserRepo } from "@exam/db/repository/userRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
-import { executeInTransaction } from "@exam/db/types";
+import { executeInTransaction, hasPostgresErrorCode } from "@exam/db/types";
 import type { Database } from "@exam/db/types";
 import {
   archiveExam,
@@ -62,6 +62,7 @@ import {
   ExamAlreadyPublishedError,
   ExamNotDraftError,
   ValidationError,
+  ConflictError,
   ExamCloseNotAllowedError,
   ExamArchiveNotAllowedError,
   ExamUnpublishNotAllowedError,
@@ -2139,22 +2140,36 @@ const examRoutes: FastifyPluginAsync = async (fastify) => {
     async (request: FastifyRequest, reply: FastifyReply) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
       const { id } = request.params as { id: string };
-      const deleted = await executeInTransaction(fastify.db, async (tx) => {
-        const txRepo = createExamRepo(tx);
-        const exam = (await txRepo.findByIdForUpdate(ctx, id)) as Exam | null;
-        if (!exam) return false;
-        if (exam.status !== "draft") throw new ExamNotDraftError();
-        // Grader episodes die with the exam (composite FK would otherwise
-        // block deletion); the compliance record lives in audit_logs.
-        await createGraderExamAssignmentRepo(tx).deleteByExam(ctx, id);
-        if (!(await txRepo.delete(ctx, id))) return false;
-        await recordAtomicHttpAudit(tx, request, ctx, {
-          action: "exam.delete",
-          targetType: "exam",
-          targetId: id,
+      let deleted: boolean;
+      try {
+        deleted = await executeInTransaction(fastify.db, async (tx) => {
+          const txRepo = createExamRepo(tx);
+          const exam = (await txRepo.findByIdForUpdate(ctx, id)) as Exam | null;
+          if (!exam) return false;
+          if (exam.status !== "draft") throw new ExamNotDraftError();
+          // Grader episodes die with the exam (composite FK would otherwise
+          // block deletion); the compliance record lives in audit_logs.
+          await createGraderExamAssignmentRepo(tx).deleteByExam(ctx, id);
+          if (!(await txRepo.delete(ctx, id))) return false;
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: "exam.delete",
+            targetType: "exam",
+            targetId: id,
+          });
+          return true;
         });
-        return true;
-      });
+      } catch (err) {
+        // D5.2 :1180-1183: a draft exam still referenced by admission
+        // integration evidence (external_exam_bindings / launch_grants)
+        // cannot be deleted — the composite FK is the protection and this
+        // mapping is its contract; such an exam can only be archived.
+        if (hasPostgresErrorCode(err, "23503")) {
+          throw new ConflictError(
+            "exam is still referenced by admission integration records",
+          );
+        }
+        throw err;
+      }
       if (!deleted) {
         return reply
           .code(404)

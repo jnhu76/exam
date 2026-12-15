@@ -747,19 +747,36 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
     // C4.4 (#645) ships the launch transaction, so exactly these two actions
     // now have a production emitter and flip to `active` (the
     // auditArchitecture guard grounds `active` in the recursive production
-    // emitter inventory). The management/restore slices keep theirs reserved
-    // until C4.5-C4.7 land their emitters.
+    // emitter inventory). C4.5 (#645) ships the operator commands, so the
+    // issuer/exam-binding/identity-binding/provision emitters flip with it.
+    // The issuer lifecycle commands (C4.6) and the recovery handoff pair
+    // (C4.7) keep theirs reserved until their slices land.
     const EMITTED_BY_LAUNCH = new Set([
       "integration.launch.redeem",
       "integration.jit.provision",
+    ]);
+    const EMITTED_BY_MANAGEMENT = new Set([
+      "integration.issuer.create",
+      "integration.issuer.update",
+      "integration.candidate.provision",
+      "integration.exam_binding.create",
+      "integration.exam_binding.update",
+      "integration.exam_binding.revoke",
+      "integration.identity_binding.bind",
+      "integration.identity_binding.unbind",
+      "integration.identity_binding.rebind.request",
+      "integration.identity_binding.rebind.cancel",
+      "integration.identity_binding.rebind.approve",
+      "integration.identity_binding.rebind",
     ]);
     for (const action of MODE_D_ACTIONS) {
       const definition = AUDIT_ACTION_DEFINITIONS[action as AuditActionKey];
       expect(definition, `${action} definition`).toBeDefined();
       // D12 pins the ATOMIC durability contract (same-transaction actor).
-      const expectedLifecycle = EMITTED_BY_LAUNCH.has(action)
-        ? "active"
-        : "reserved";
+      const expectedLifecycle =
+        EMITTED_BY_LAUNCH.has(action) || EMITTED_BY_MANAGEMENT.has(action)
+          ? "active"
+          : "reserved";
       expect(definition?.lifecycle, `${action} lifecycle`).toBe(
         expectedLifecycle,
       );

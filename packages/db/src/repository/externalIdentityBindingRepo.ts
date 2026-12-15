@@ -258,6 +258,53 @@ export function createExternalIdentityBindingRepo(db: Database) {
     },
 
     /**
+     * The mirror image of the subject lookup for the bind command's second
+     * partial unique (D5.1 :1060): one candidate holds at most one external
+     * identity PER ISSUER while active.
+     */
+    async findActiveByIssuerAndProfile(
+      ctx: TenantContext | RequestContext,
+      issuerId: string,
+      candidateProfileId: string,
+    ): Promise<ExternalIdentityBindingRow | null> {
+      const rows = await db
+        .select()
+        .from(externalIdentityBindings)
+        .where(
+          and(
+            eq(externalIdentityBindings.organizationId, orgId(ctx)),
+            eq(externalIdentityBindings.issuerId, issuerId),
+            eq(externalIdentityBindings.candidateProfileId, candidateProfileId),
+            eq(externalIdentityBindings.status, "active"),
+          ),
+        )
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Expiry CAS (D5.1 :1137-1138): a review of an expired request marks the
+     * row `expired` on its way out — there is no background loop.
+     */
+    async expireRebindRequest(
+      ctx: TenantContext | RequestContext,
+      input: { requestId: string; now: Date },
+    ): Promise<ExternalIdentityRebindRequestRow | null> {
+      const updated = await db
+        .update(externalIdentityRebindRequests)
+        .set({ status: "expired", updatedAt: input.now })
+        .where(
+          and(
+            eq(externalIdentityRebindRequests.organizationId, orgId(ctx)),
+            eq(externalIdentityRebindRequests.id, input.requestId),
+            eq(externalIdentityRebindRequests.status, "pending"),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRebindRow(updated[0]) : null;
+    },
+
+    /**
      * Tenant-scoped row lock for the bind/unbind lock order (issuer →
      * binding → target profile). Foreign-org ids return null.
      */

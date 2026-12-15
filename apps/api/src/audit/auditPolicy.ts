@@ -1332,16 +1332,17 @@ export const AUDIT_ACTION_DEFINITIONS = {
   // unrepresentable). PR-5 rows (pull key / result delivery / result pull)
   // stay unregistered until their own slice.
   //
-  // LIFECYCLE: "reserved" until each slice's production emitter lands
-  // (launch route → C4.4; issuer/exam-binding/identity-binding/provision
-  // commands → C4.5-C4.6; recovery handoff → C4.7), matching the
-  // auditArchitecture guard that grounds `active` in the recursive
-  // production emitter inventory (an active action with no emitter would
-  // claim durability semantics no code path can produce; EmailOutbox* is
-  // the standing reserved precedent). The durability contract is NOT
-  // deferred with it.
+  // LIFECYCLE: "reserved" until the slice's production emitter lands —
+  // the launch route (C4.4) and the issuer/exam-binding/identity-binding/
+  // provision commands (C4.5) are active; enable/disable/key_rotate (C4.6)
+  // and the recovery handoff pair (C4.7) stay reserved until their slices
+  // ship. This matches the auditArchitecture guard that grounds `active`
+  // in the recursive production emitter inventory (an active action with
+  // no emitter would claim durability semantics no code path can produce;
+  // EmailOutbox* is the standing reserved precedent). The durability
+  // contract is NOT deferred with it.
   [AuditAction.IntegrationIssuerCreate]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1350,7 +1351,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
     z.object({ issuerId: identifier }).strict(),
   ),
   [AuditAction.IntegrationIssuerUpdate]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1406,7 +1407,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationCandidateProvision]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1421,7 +1422,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationExamBindingCreate]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1435,7 +1436,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationExamBindingUpdate]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1452,7 +1453,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationExamBindingRevoke]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1465,7 +1466,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationIdentityBindingBind]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1481,7 +1482,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationIdentityBindingUnbind]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1496,7 +1497,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationIdentityBindingRebindRequest]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1512,7 +1513,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationIdentityBindingRebindCancel]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1526,7 +1527,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationIdentityBindingRebindApprove]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",
@@ -1549,7 +1550,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.IntegrationIdentityBindingRebind]: definition(
-    "reserved",
+    "active",
     "atomic",
     "privileged_mutation",
     "low",

@@ -60,8 +60,8 @@ Mode C（临时/匿名准入）与 Mode D（联邦外部发起），以及 Mode 
   R6 全量运行失败按登记册登记（OBS-2026-12-13-001、OBS-2026-12-14-001，均
   OPEN；STEP 8 聚合复审为 follow-up）；R7 草稿 PATCH 的清场经组合层端口注入
   （`admissionClearance.ts` 唯一实现 + `apiSurface` 接线 + 边界钉扎测试），
-  D11.3 对该缝的统一决定——保留端口并补 `testHelpers.ts`，或将 `exam.ts`
-  纳入 allow 清单——随 PR-4 修订 D11.3 时裁决。
+  D11.3 对该缝的统一决定已随 PR-4 裁决：保留端口并补 `testHelpers.ts`，
+  `exam.ts` 不纳入 allow 清单（见 D11.3 的裁决段）。
 - **D2.4 兑换状态门核对（Owner 2026-12-14，分支 B）**：D2.4 的同形失败列表
   只拒绝 `canceled` / `archived`；`unpublish → draft` 期间已签发临时票据的
   兑换不违反本文（`published | open` 仅是 D2.3 的签发校验点），as-built 与
@@ -1893,6 +1893,20 @@ allow 清单按文件精确匹配豁免，测试文件一律不扫
 
 `pnpm lint:arch` 仍是命名文本禁令的执行者，不构成依赖 allow-list；未被规则覆盖的
 形态（计算后的 specifier、间接加载）仍由评审负责。
+
+**裁决（Owner 2026-12-14，随 PR-4 修订）。** 本节的扩展按实现切片拆分：
+`ACCOUNT_ROUTES_ROSTER_ISOLATION` 的 allow 增补随各自路由文件落地
+（`federation.ts`、`integrationAdmin.ts` 随 Mode D 的对应提交，
+`integrationResults.ts` 随 external-result 切片，避免死文本）；两条 isolation
+改写的备选串扩展、`FEDERATED_ADMISSION_NO_EXAM_MUTATION` 全条与
+`SIGNATURE_VERIFICATION_FUNNEL` 的 `verifyLaunchGrant(` 半条随 Mode D 管理面
+收口提交落地，`signExternalResult(` 半条与 `EXTERNAL_RESULT_ISOLATION` 整条随
+external-result 切片落地（其 root 文件在该切片之前不存在，提前写即记违规）。
+R7 草稿 PATCH 清场缝的统一决定为**保留组合层端口**并按同一裁决把
+`admissionClearancePortPlugin` 注册进测试组装（`testHelpers.ts` 的
+`buildTestApp`，测试应用不再各自手工注册）；`exam.ts` 不进入
+`ACCOUNT_ROUTES_ROSTER_ISOLATION` 的 allow 清单——allow 是按文件的整条豁免，
+纳入 `exam.ts` 会连名册仓储禁令一起豁免，比端口缝更宽。
 
 ### D12 — 审计主体、审计动作与日志
 

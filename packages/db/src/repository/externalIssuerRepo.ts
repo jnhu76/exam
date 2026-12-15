@@ -82,6 +82,7 @@ export function createExternalIssuerRepo(db: Database) {
         algorithm: "RS256" | "ES256";
         publicKey: string;
         keyFingerprint: string;
+        webhookEndpointUrl?: string;
         resultApiKeyDigest?: string | null;
       },
     ): Promise<ExternalIssuerRow> {
@@ -95,12 +96,84 @@ export function createExternalIssuerRepo(db: Database) {
           algorithm: input.algorithm,
           publicKey: input.publicKey,
           keyFingerprint: input.keyFingerprint,
+          webhookEndpointUrl: input.webhookEndpointUrl ?? null,
           status: "enabled",
           allowJit: false,
           resultApiKeyDigest: input.resultApiKeyDigest ?? null,
         })
         .returning();
       return toRow(inserted[0]!);
+    },
+
+    /**
+     * Operator rename / webhook reconfiguration (D3.2 :883). Field-scoped:
+     * the trust root is NOT writable here (rotation is its own command,
+     * C4.6). Null when no row matches this organization.
+     */
+    async updateProfile(
+      ctx: TenantContext | RequestContext,
+      input: {
+        issuerId: string;
+        displayName?: string;
+        webhookEndpointUrl?: string;
+        now: Date;
+      },
+    ): Promise<ExternalIssuerRow | null> {
+      const updates: {
+        displayName?: string;
+        webhookEndpointUrl?: string;
+        updatedAt: Date;
+      } = { updatedAt: input.now };
+      if (input.displayName !== undefined) {
+        updates.displayName = input.displayName;
+      }
+      if (input.webhookEndpointUrl !== undefined) {
+        updates.webhookEndpointUrl = input.webhookEndpointUrl;
+      }
+      const updated = await db
+        .update(externalIssuers)
+        .set(updates)
+        .where(
+          and(
+            eq(externalIssuers.organizationId, orgId(ctx)),
+            eq(externalIssuers.id, input.issuerId),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
+     * Grant/revoke the issuer-level JIT authorization (D3.2 :887). Null
+     * when no row matches this organization.
+     */
+    async setAllowJit(
+      ctx: TenantContext | RequestContext,
+      input: { issuerId: string; allowJit: boolean; now: Date },
+    ): Promise<{ row: ExternalIssuerRow; previousAllowJit: boolean } | null> {
+      const before = await db
+        .select({ allowJit: externalIssuers.allowJit })
+        .from(externalIssuers)
+        .where(
+          and(
+            eq(externalIssuers.organizationId, orgId(ctx)),
+            eq(externalIssuers.id, input.issuerId),
+          ),
+        )
+        .limit(1);
+      const previousAllowJit = before[0]?.allowJit;
+      if (previousAllowJit === undefined) return null;
+      const updated = await db
+        .update(externalIssuers)
+        .set({ allowJit: input.allowJit, updatedAt: input.now })
+        .where(
+          and(
+            eq(externalIssuers.organizationId, orgId(ctx)),
+            eq(externalIssuers.id, input.issuerId),
+          ),
+        )
+        .returning();
+      return updated[0] ? { row: toRow(updated[0]), previousAllowJit } : null;
     },
 
     /**

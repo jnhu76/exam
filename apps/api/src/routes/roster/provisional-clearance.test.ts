@@ -12,7 +12,6 @@ import { buildTestApp } from "../testHelpers.js";
 import admissionRosterRoutes from "../admissionRoster.js";
 import admissionRedemptionRoutes from "../admissionRedemption.js";
 import examRoutes from "../exam.js";
-import admissionClearancePortPlugin from "../../plugins/admissionClearancePort.js";
 
 /**
  * ADR-031 D2.5 (#645, C3.2d): enabling roster admission on an already
@@ -312,8 +311,9 @@ async function expectBlocked(examId: string): Promise<void> {
 
 beforeAll(async () => {
   useAdmissionCeiling();
+  // buildTestApp registers the clearance port itself (test assembly mirror
+  // of the apiSurface order) — no hand registration here.
   ctx = await buildTestApp(async (fastify) => {
-    await fastify.register(admissionClearancePortPlugin);
     await fastify.register(admissionRosterRoutes);
     await fastify.register(admissionRedemptionRoutes);
     await fastify.register(examRoutes);

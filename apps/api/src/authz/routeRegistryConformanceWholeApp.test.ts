@@ -38,6 +38,7 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import type { FastifyPluginAsync } from "fastify";
 import { Permission } from "@exam/authz";
 import type { PermissionKey } from "@exam/authz";
+import { ROUTE_PERMISSION_REGISTRY } from "./routeRegistry.js";
 import type { AuthzPreHandler } from "../types/fastify-auth.d.js";
 import apiSurfacePlugin from "../routes/apiSurface.js";
 import { buildTestApp } from "../routes/testHelpers.js";
@@ -386,7 +387,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 167 primary routes (142 protected + 25 non-protected)", () => {
+  it("the full composition reconciles to 180 primary routes (155 protected + 25 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -400,14 +401,17 @@ describe("whole-application authorization route regression lock", () => {
     // silently swallowed.
     // C4.4 (#645): POST /federation/launch is a PUBLIC entry (the one-time
     // LaunchGrant is the proof) — it moves the non-protected count to 25.
+    // C4.5 (#645): the 13 integration admin routes (issuers, deployment
+    // read surface, exam bindings, provision, identity bind/unbind, rebind
+    // request/approve/cancel) move the protected count to 155.
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
-    ).toBe(142);
+    ).toBe(155);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
       25,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(167);
+    expect(capturedRoutes.length, "total primary routes").toBe(180);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {
@@ -617,5 +621,145 @@ describe("whole-application authorization route regression lock", () => {
     const roleHandler = synthetic!.classified.find((c) => c.kind === "role");
     expect(roleHandler).toBeDefined();
     expect(roleHandler!.allowedRoles).toEqual(["Admin"]);
+  });
+
+  describe("C4.5 integration admin routes (ADR-031 D3.2/D13, #645)", () => {
+    // The operator-facing federated integration surface: every route is a
+    // capability-gated account route declared per entry in
+    // ROUTE_PERMISSION_REGISTRY with its D12 audit action — except the
+    // read-only deployment info surface, which declares NO audit action
+    // (只读无审计, D3.2 :896).
+    const EXPECTED_ROUTES: Array<{
+      method: string;
+      url: string;
+      permission: PermissionKey;
+      auditAction?: string;
+    }> = [
+      {
+        method: "POST",
+        url: "/api/integration/issuers",
+        permission: Permission.IntegrationIssuerManage,
+        auditAction: "integration.issuer.create",
+      },
+      {
+        method: "PATCH",
+        url: "/api/integration/issuers/:issuerId",
+        permission: Permission.IntegrationIssuerManage,
+        auditAction: "integration.issuer.update",
+      },
+      {
+        method: "PUT",
+        url: "/api/integration/issuers/:issuerId/jit",
+        permission: Permission.IntegrationJitGrantManage,
+        auditAction: "integration.issuer.update",
+      },
+      {
+        method: "GET",
+        url: "/api/integration/deployment",
+        permission: Permission.IntegrationIssuerManage,
+      },
+      {
+        method: "POST",
+        url: "/api/integration/issuers/:issuerId/exam-bindings",
+        permission: Permission.IntegrationExamBindingManage,
+        auditAction: "integration.exam_binding.create",
+      },
+      {
+        method: "PATCH",
+        url: "/api/integration/exam-bindings/:bindingId",
+        permission: Permission.IntegrationExamBindingManage,
+        auditAction: "integration.exam_binding.update",
+      },
+      {
+        method: "DELETE",
+        url: "/api/integration/exam-bindings/:bindingId",
+        permission: Permission.IntegrationExamBindingManage,
+        auditAction: "integration.exam_binding.revoke",
+      },
+      {
+        method: "POST",
+        url: "/api/integration/candidates/provision",
+        permission: Permission.IntegrationFederatedCandidateProvision,
+        auditAction: "integration.candidate.provision",
+      },
+      {
+        method: "POST",
+        url: "/api/candidates/:id/external-identities",
+        permission: Permission.IntegrationIdentityBindingBind,
+        auditAction: "integration.identity_binding.bind",
+      },
+      {
+        method: "POST",
+        url: "/api/candidates/:id/external-identities/:bindingId/unbind",
+        permission: Permission.IntegrationIdentityBindingUnbind,
+        auditAction: "integration.identity_binding.unbind",
+      },
+      {
+        method: "POST",
+        url: "/api/candidates/:id/external-identities/rebind-requests",
+        permission: Permission.IntegrationIdentityBindingRebindRequest,
+        auditAction: "integration.identity_binding.rebind.request",
+      },
+      {
+        method: "POST",
+        url: "/api/integration/identity-binding-rebind-requests/:requestId/approve",
+        permission: Permission.IntegrationIdentityBindingRebindApprove,
+        auditAction: "integration.identity_binding.rebind.approve",
+      },
+      {
+        method: "POST",
+        url: "/api/integration/identity-binding-rebind-requests/:requestId/cancel",
+        permission: Permission.IntegrationIdentityBindingRebindRequest,
+        auditAction: "integration.identity_binding.rebind.cancel",
+      },
+    ];
+
+    it("every integration admin route is registered, capability-gated, and declared in the registry with its audit action", () => {
+      for (const expected of EXPECTED_ROUTES) {
+        const captured = capturedRoutes.find(
+          (r) => r.method === expected.method && r.url === expected.url,
+        );
+        expect(
+          captured,
+          `${expected.method} ${expected.url} must be registered in the production composition`,
+        ).toBeDefined();
+        expect(
+          captured!.capabilityHandlerCount,
+          `${expected.method} ${expected.url} must carry exactly one capability gate`,
+        ).toBe(1);
+        const gate = captured!.classified.find(
+          (c) => c.authz !== null && "permission" in c.authz,
+        );
+        expect(gate?.authz && "permission" in gate.authz).toBe(true);
+        expect(
+          gate?.authz && "permission" in gate.authz
+            ? gate.authz.permission
+            : null,
+        ).toBe(expected.permission);
+
+        const declared = ROUTE_PERMISSION_REGISTRY.find(
+          (entry) =>
+            entry.method === expected.method &&
+            entry.path === expected.url.replace(/^\/api/, ""),
+        );
+        expect(
+          declared,
+          `${expected.method} ${expected.url} must be declared in ROUTE_PERMISSION_REGISTRY`,
+        ).toBeDefined();
+        expect(declared!.permission).toBe(expected.permission);
+        if (expected.auditAction !== undefined) {
+          expect(declared!.auditAction).toBe(expected.auditAction);
+        }
+      }
+    });
+
+    it("the read-only deployment info surface declares no audit action (只读无审计)", () => {
+      const declared = ROUTE_PERMISSION_REGISTRY.find(
+        (entry) =>
+          entry.method === "GET" && entry.path === "/integration/deployment",
+      );
+      expect(declared).toBeDefined();
+      expect(declared!.auditAction).toBeUndefined();
+    });
   });
 });

@@ -19,6 +19,7 @@ import {
 import { ensureTargetOrg, getRequestContext } from "./helpers.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { resolveCandidateActorNames } from "../lib/candidateDisplay.js";
+import { resolveIssuerActorNames } from "../lib/issuerDisplay.js";
 import { generateCSV } from "@exam/import-export";
 import { recordSensitiveReadAudit } from "../audit/auditWriter.js";
 import { AUDIT_ACTION_DEFINITIONS } from "../audit/auditPolicy.js";
@@ -131,28 +132,46 @@ function toExportRow(row: AuditLogRowWithActor): Record<string, unknown> {
 }
 
 /**
- * Hydrates the display name of `candidate:<id>` actors through the ONE
- * projection: bound same-org account name → frozen roster snapshot (only
- * when the profile's snapshots are unambiguous) → source-specific
- * placeholder (ADR-030 D6 / ADR-031 D2.5). Account/system actors are
- * untouched.
+ * Hydrates the display name of non-account actors through the ONE
+ * projections: `candidate:<id>` resolves bound same-org account name →
+ * frozen roster snapshot (only when the profile's snapshots are
+ * unambiguous) → source-specific placeholder (ADR-030 D6 / ADR-031 D2.5);
+ * `issuer:<id>` resolves the issuer's display_name with an explicit
+ * placeholder for an unresolvable issuer (ADR-031 D12 :1907-1910). Rows are
+ * never dropped because an actor name does not resolve, and account/system
+ * actors are untouched.
  */
-async function withCandidateActorNames(
+async function withActorNames(
   fastify: Parameters<FastifyPluginAsync>[0],
   ctx: Parameters<typeof resolveCandidateActorNames>[1],
   items: AuditLogRowWithActor[],
 ): Promise<AuditLogRowWithActor[]> {
-  if (items.every((item) => item.actorName !== null)) return items;
-  const names = await resolveCandidateActorNames(
-    fastify.db,
-    ctx,
-    items.map((item) => item.auditLog.actorId),
-  );
-  return items.map((item) =>
-    item.actorName === null && names.has(item.auditLog.actorId)
-      ? { ...item, actorName: names.get(item.auditLog.actorId)! }
-      : item,
-  );
+  let current = items;
+  if (!current.every((item) => item.actorName !== null)) {
+    const names = await resolveCandidateActorNames(
+      fastify.db,
+      ctx,
+      current.map((item) => item.auditLog.actorId),
+    );
+    current = current.map((item) =>
+      item.actorName === null && names.has(item.auditLog.actorId)
+        ? { ...item, actorName: names.get(item.auditLog.actorId)! }
+        : item,
+    );
+  }
+  if (!current.every((item) => item.actorName !== null)) {
+    const issuerNames = await resolveIssuerActorNames(
+      fastify.db,
+      ctx,
+      current.map((item) => item.auditLog.actorId),
+    );
+    current = current.map((item) =>
+      item.actorName === null && issuerNames.has(item.auditLog.actorId)
+        ? { ...item, actorName: issuerNames.get(item.auditLog.actorId)! }
+        : item,
+    );
+  }
+  return current;
 }
 
 /**
@@ -225,7 +244,7 @@ const auditRoutes: FastifyPluginAsync = async (fastify) => {
           ? encodeAuditCursor(snapshotTo, last.sortKeyUs, last.auditLog.id)
           : null;
 
-      const displayItems = await withCandidateActorNames(fastify, ctx, items);
+      const displayItems = await withActorNames(fastify, ctx, items);
 
       return {
         items: displayItems.map(toAuditLogResponse),
@@ -293,7 +312,7 @@ const auditRoutes: FastifyPluginAsync = async (fastify) => {
         );
       }
 
-      const displayItems = await withCandidateActorNames(fastify, ctx, items);
+      const displayItems = await withActorNames(fastify, ctx, items);
       const csv =
         "\uFEFF" +
         generateCSV([...EXPORT_HEADERS], displayItems.map(toExportRow));

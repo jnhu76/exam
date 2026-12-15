@@ -83,6 +83,57 @@ export function createExternalExamBindingRepo(db: Database) {
     },
 
     /**
+     * Flip the exam-binding level JIT enrollment flag (D5.2 :1154, D3.2
+     * :889). Null when no row matches this organization.
+     */
+    async setAllowJitEnrollment(
+      ctx: TenantContext | RequestContext,
+      input: { examBindingId: string; allowJitEnrollment: boolean; now: Date },
+    ): Promise<ExternalExamBindingRow | null> {
+      const updated = await db
+        .update(externalExamBindings)
+        .set({
+          allowJitEnrollment: input.allowJitEnrollment,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(externalExamBindings.organizationId, orgId(ctx)),
+            eq(externalExamBindings.id, input.examBindingId),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
+     * One-way CAS on the active status (D5.2 revoke). Null when the binding
+     * was already revoked or does not match this organization.
+     */
+    async revokeById(
+      ctx: TenantContext | RequestContext,
+      input: { examBindingId: string; revokedBy: string; now: Date },
+    ): Promise<ExternalExamBindingRow | null> {
+      const updated = await db
+        .update(externalExamBindings)
+        .set({
+          status: "revoked",
+          revokedAt: input.now,
+          revokedBy: input.revokedBy,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(externalExamBindings.organizationId, orgId(ctx)),
+            eq(externalExamBindings.id, input.examBindingId),
+            eq(externalExamBindings.status, "active"),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
      * Launch-time resolution (D4.2 step 9): issuer-namespaced,
      * active-only — a revoked binding no longer admits anyone through the
      * public endpoint (D3.3-adjacent kill switch).
