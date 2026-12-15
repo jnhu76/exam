@@ -1846,6 +1846,41 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       migrationStage: 7,
     },
     {
+      // ADR-031 D7.1 :1456-1462 (#645): the PROPOSE half of the federated
+      // offline recovery handoff. It pins the console-selected federated
+      // session, mints the one-time handoff code (persisted as its digest
+      // only) and records the proposer; the plaintext goes to the operator
+      // once and no session is touched.
+      method: "POST",
+      path: "/exams/:examId/admission-sessions/recovery-handoffs",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionReissue,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.session.recover.propose",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // ADR-031 D7.1 :1467-1476 (#645): the REVIEW half — a DIFFERENT
+      // account re-judges the kill switches under the unified lock order,
+      // revokes the candidate's sessions and approves the request; it never
+      // mints or returns a token.
+      method: "POST",
+      path: "/exams/:examId/admission-sessions/recovery-requests/:requestId/confirm",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionReissueApprove,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.session.recover.approve",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
       method: "POST",
       path: "/exams/:examId/roster-admission/enable",
       legacyGate: "Admin",

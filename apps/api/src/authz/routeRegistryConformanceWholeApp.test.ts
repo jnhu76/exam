@@ -406,14 +406,16 @@ describe("whole-application authorization route regression lock", () => {
     // request/approve/cancel) move the protected count to 155.
     // C4.6 (#645): the issuer lifecycle commands (disable / enable /
     // key-rotate) move the protected count to 158.
+    // C4.7 (#645): the D7.1 recovery handoff pair (propose + confirm) moves
+    // the protected count to 160.
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
-    ).toBe(158);
+    ).toBe(160);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
       25,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(183);
+    expect(capturedRoutes.length, "total primary routes").toBe(185);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {

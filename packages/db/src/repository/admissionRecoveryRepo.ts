@@ -1,6 +1,9 @@
 import type { RequestContext } from "@exam/domain";
 import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
-import { admissionSessionRecoveryRequests } from "../schema/pg.js";
+import {
+  admissionSessionRecoveryRequests,
+  launchGrants,
+} from "../schema/pg.js";
 import type { Database, TenantContext } from "../types.js";
 import { resolveOrganizationId } from "./baseRepo.js";
 
@@ -300,6 +303,72 @@ export function createAdmissionRecoveryRepo(db: Database) {
         )
         .limit(1);
       return rows.length > 0;
+    },
+
+    /**
+     * D7.1 step 2 CAS: binds the initiating device to a pending handoff
+     * proposal. Matches the row's own code digest + approval/TTL state, and
+     * accepts only an EMPTY device digest or the SAME digest — the first
+     * initiating device owns the code, a different device or an already
+     * approved/consumed/expired proposal yields null (the caller answers
+     * with the same-shape no-row response, no oracle).
+     */
+    async attachDeviceDigest(input: {
+      requestId: string;
+      handoffCodeDigest: string;
+      deviceTokenDigest: string;
+      now: Date;
+    }): Promise<AdmissionRecoveryRequestRow | null> {
+      const rows = await db
+        .update(admissionSessionRecoveryRequests)
+        .set({
+          deviceTokenDigest: input.deviceTokenDigest,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(admissionSessionRecoveryRequests.id, input.requestId),
+            eq(
+              admissionSessionRecoveryRequests.handoffCodeDigest,
+              input.handoffCodeDigest,
+            ),
+            isNull(admissionSessionRecoveryRequests.approvedAt),
+            isNull(admissionSessionRecoveryRequests.consumedAt),
+            sql`${admissionSessionRecoveryRequests.expiresAt} > ${input.now.toISOString()}::timestamptz`,
+            sql`(${admissionSessionRecoveryRequests.deviceTokenDigest} IS NULL OR ${admissionSessionRecoveryRequests.deviceTokenDigest} = ${input.deviceTokenDigest})`,
+          ),
+        )
+        .returning();
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /**
+     * Federated recovery origin lookup (D7.1 confirm/claim): the issuer
+     * chain of a federated session is keyed by its launch grant, and grant
+     * rows are immutable evidence — a plain tenant-scoped read resolves the
+     * identifiers the caller then locks IN THE D7 ORDER (issuer → exam
+     * binding → identity binding → profile → session). This lives beside the
+     * recovery row accessors because the recovery re-checks are the only
+     * consumer (launchGrantRepo stays the grant table's owner).
+     */
+    async findLaunchGrantOrigin(
+      ctx: TenantContext | RequestContext,
+      grantId: string,
+    ): Promise<{ issuerId: string; externalExamKey: string } | null> {
+      const rows = await db
+        .select({
+          issuerId: launchGrants.issuerId,
+          externalExamKey: launchGrants.externalExamKey,
+        })
+        .from(launchGrants)
+        .where(
+          and(
+            eq(launchGrants.organizationId, orgId(ctx)),
+            eq(launchGrants.id, grantId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
     },
 
     /**

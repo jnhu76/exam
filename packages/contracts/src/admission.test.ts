@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as admissionContracts from "./admission.js";
 import {
   AdmissionConsoleCredentialKindEnum,
   AdmissionConsoleCredentialSchema,
@@ -374,5 +375,165 @@ describe("AdmissionConsoleCredentialKindEnum (ADR-031 D2.5/D3.2 :894, #645 C4.4)
     expect(
       AdmissionConsoleCredentialKindEnum.safeParse("account").success,
     ).toBe(false);
+  });
+});
+
+/**
+ * Federated offline recovery handoff wire contracts (ADR-031 D7.1
+ * :1463-1466/:1493-1494, D13 :2041-2045, #645 C4.7).
+ *
+ * The red indirection (`contractExport`) exists because the propose/confirm
+ * schemas are the deliverable under test: the lookup must resolve to a
+ * registered contract once the handoff channel lands, and must fail loudly
+ * ("contract missing") until then.
+ */
+
+/** Crockford base32 excludes I, L, O, U (ADR-031 D7.1 :1464-1465). */
+const HANDOFF_CODE = "AB2CD3EF4GH5JK6M";
+const HANDOFF_PROFILE_ID = "88888888-8888-4888-8888-888888888888";
+const HANDOFF_SESSION_ID = "99999999-9999-4999-8999-999999999999";
+const HANDOFF_REQUEST_ID = "aaaaaaa1-0000-4000-8000-000000000001";
+const HANDOFF_EXPIRES_AT = "2026-06-01T09:05:00.000Z";
+
+interface ZodLike {
+  parse: (input: unknown) => unknown;
+  safeParse: (input: unknown) => { success: boolean };
+}
+
+function contractExport(name: string): unknown {
+  return (admissionContracts as unknown as Record<string, unknown>)[name];
+}
+
+describe("AdmissionRecoveryRequestSchema federated handoff selector (ADR-031 D7.1, C4.7)", () => {
+  it("accepts the third handoffCode selector and keeps the union exclusive", () => {
+    // The union currently has only the roster + provisional members, so a
+    // handoffCode selector is rejected today: this parse IS the red.
+    const parsed = AdmissionRecoveryRequestSchema.parse({
+      examId: EXAM_ID,
+      handoffCode: HANDOFF_CODE,
+    });
+    expect(parsed).toEqual({ examId: EXAM_ID, handoffCode: HANDOFF_CODE });
+
+    // The handoff selector is exclusive: it cannot carry another selector's
+    // locator, and the 16-character one-time code keeps the token bounds.
+    expect(
+      AdmissionRecoveryRequestSchema.safeParse({
+        examId: EXAM_ID,
+        handoffCode: HANDOFF_CODE,
+        token: `recovery-ticket-${"a".repeat(32)}`,
+      }).success,
+    ).toBe(false);
+    expect(
+      AdmissionRecoveryRequestSchema.safeParse({
+        examId: EXAM_ID,
+        handoffCode: HANDOFF_CODE,
+        registrationKey: "ROSTER-KEY-1",
+      }).success,
+    ).toBe(false);
+    expect(
+      AdmissionRecoveryRequestSchema.safeParse({
+        examId: EXAM_ID,
+        handoffCode: "AB2CD3EF4GH5JK6",
+      }).success,
+    ).toBe(false);
+    expect(
+      AdmissionRecoveryRequestSchema.safeParse({
+        examId: EXAM_ID,
+        handoffCode: `${HANDOFF_CODE}X`,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("federated handoff propose/confirm contracts (ADR-031 D7.1, D13 :2041-2045)", () => {
+  const BASIS = "考生当面核验，身份由上游记录核对";
+
+  it("exposes the proposal contract: session + profile locator with a basis", () => {
+    const propose = contractExport(
+      "AdmissionRecoveryHandoffProposeRequestSchema",
+    ) as ZodLike | undefined;
+    expect(
+      propose,
+      "D13 :2041-2045 requires the recovery-handoff propose schema in @exam/contracts",
+    ).toBeDefined();
+
+    expect(
+      propose!.parse({
+        candidateProfileId: HANDOFF_PROFILE_ID,
+        sessionId: HANDOFF_SESSION_ID,
+        verificationBasis: BASIS,
+      }),
+    ).toEqual({
+      candidateProfileId: HANDOFF_PROFILE_ID,
+      sessionId: HANDOFF_SESSION_ID,
+      verificationBasis: BASIS,
+    });
+    // The operator cannot redirect the proposal: no missing locator and no
+    // extra selector key.
+    expect(
+      propose!.safeParse({
+        candidateProfileId: HANDOFF_PROFILE_ID,
+        verificationBasis: BASIS,
+      }).success,
+    ).toBe(false);
+    expect(
+      propose!.safeParse({
+        candidateProfileId: HANDOFF_PROFILE_ID,
+        sessionId: HANDOFF_SESSION_ID,
+        verificationBasis: "",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("exposes the proposal response: locator, expiry and the ONE-TIME plaintext code", () => {
+    const proposeResponse = contractExport(
+      "AdmissionRecoveryHandoffProposeResponseSchema",
+    ) as ZodLike | undefined;
+    expect(
+      proposeResponse,
+      "D7.1 :1462 requires the plaintext handoff code to be returned exactly once",
+    ).toBeDefined();
+
+    expect(
+      proposeResponse!.parse({
+        requestId: HANDOFF_REQUEST_ID,
+        expiresAt: HANDOFF_EXPIRES_AT,
+        handoffCode: HANDOFF_CODE,
+      }),
+    ).toEqual({
+      requestId: HANDOFF_REQUEST_ID,
+      expiresAt: HANDOFF_EXPIRES_AT,
+      handoffCode: HANDOFF_CODE,
+    });
+    // A proposal without the plaintext code cannot reach the operator.
+    expect(
+      proposeResponse!.safeParse({
+        requestId: HANDOFF_REQUEST_ID,
+        expiresAt: HANDOFF_EXPIRES_AT,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("exposes the confirm contract: only a verification basis, sessionId unrepresentable", () => {
+    const confirm = contractExport(
+      "AdmissionRecoveryHandoffConfirmRequestSchema",
+    ) as ZodLike | undefined;
+    expect(
+      confirm,
+      "D7.1 :1467-1476 requires the recovery-handoff confirm schema in @exam/contracts",
+    ).toBeDefined();
+
+    expect(confirm!.parse({ verificationBasis: BASIS })).toEqual({
+      verificationBasis: BASIS,
+    });
+    // The confirm body must not accept a session redirect (same rule as the
+    // D2.7 approve body).
+    expect(
+      confirm!.safeParse({
+        verificationBasis: BASIS,
+        sessionId: HANDOFF_SESSION_ID,
+      }).success,
+    ).toBe(false);
+    expect(confirm!.safeParse({}).success).toBe(false);
   });
 });

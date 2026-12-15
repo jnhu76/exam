@@ -1334,9 +1334,9 @@ export const AUDIT_ACTION_DEFINITIONS = {
   //
   // LIFECYCLE: "reserved" until the slice's production emitter lands —
   // the launch route (C4.4), the issuer/exam-binding/identity-binding/
-  // provision commands (C4.5) and the issuer lifecycle commands
-  // disable/enable/key_rotate (C4.6) are active; the recovery handoff pair
-  // (C4.7) stays reserved until its slice ships. This matches the
+  // provision commands (C4.5), the issuer lifecycle commands
+  // disable/enable/key_rotate (C4.6) and the federated recovery handoff
+  // pair propose/confirm (D7.1) are active. This matches the
   // auditArchitecture guard that grounds `active` in the recursive
   // production emitter inventory (an active action with no emitter would
   // claim durability semantics no code path can produce; EmailOutbox* is
@@ -1609,7 +1609,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.AdmissionSessionRecoverPropose]: definition(
-    "reserved",
+    "active",
     "atomic",
     "credential",
     "low",
@@ -1625,7 +1625,7 @@ export const AUDIT_ACTION_DEFINITIONS = {
       .strict(),
   ),
   [AuditAction.AdmissionSessionRecoverApprove]: definition(
-    "reserved",
+    "active",
     "atomic",
     "credential",
     "low",

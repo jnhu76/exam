@@ -36,6 +36,9 @@ export const SENSITIVE_LOG_PATHS = [
   // ADR-031 D7/D12 (#645): the federated launch credential travels in the
   // request body only and is remove-redacted, never censored.
   "req.body.grant",
+  // ADR-031 D7.1/D12 (#645): the one-time federated handoff code is a
+  // credential (body only; persisted as its SHA-256 digest only).
+  "req.body.handoffCode",
 ] as const;
 
 /**

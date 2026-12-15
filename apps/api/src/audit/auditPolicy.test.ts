@@ -750,8 +750,8 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
     // emitter inventory). C4.5 (#645) ships the operator commands, so the
     // issuer/exam-binding/identity-binding/provision emitters flip with it.
     // C4.6 (#645) ships the issuer lifecycle commands, so
-    // enable/disable/key_rotate flip with it. The recovery handoff pair
-    // (C4.7) keeps its reserved lifecycle until its slice lands.
+    // enable/disable/key_rotate flip with it. C4.7 (#645) ships the D7.1
+    // recovery handoff channel, so the propose/confirm pair flips with it.
     const EMITTED_BY_LAUNCH = new Set([
       "integration.launch.redeem",
       "integration.jit.provision",
@@ -775,6 +775,10 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
       "integration.issuer.disable",
       "integration.issuer.key_rotate",
     ]);
+    const EMITTED_BY_RECOVERY_HANDOFF = new Set([
+      "admission.session.recover.propose",
+      "admission.session.recover.approve",
+    ]);
     for (const action of MODE_D_ACTIONS) {
       const definition = AUDIT_ACTION_DEFINITIONS[action as AuditActionKey];
       expect(definition, `${action} definition`).toBeDefined();
@@ -782,7 +786,8 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
       const expectedLifecycle =
         EMITTED_BY_LAUNCH.has(action) ||
         EMITTED_BY_MANAGEMENT.has(action) ||
-        EMITTED_BY_ISSUER_LIFECYCLE.has(action)
+        EMITTED_BY_ISSUER_LIFECYCLE.has(action) ||
+        EMITTED_BY_RECOVERY_HANDOFF.has(action)
           ? "active"
           : "reserved";
       expect(definition?.lifecycle, `${action} lifecycle`).toBe(

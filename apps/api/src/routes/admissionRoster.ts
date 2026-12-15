@@ -1,4 +1,5 @@
 import { FastifyPluginAsync } from "fastify";
+import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   AdmissionConsoleCredentialListSchema,
@@ -6,6 +7,9 @@ import {
   AdmissionConsoleRosterListSchema,
   AdmissionConsoleSessionListSchema,
   AdmissionRecoveryApproveRequestSchema,
+  AdmissionRecoveryHandoffConfirmRequestSchema,
+  AdmissionRecoveryHandoffProposeRequestSchema,
+  AdmissionRecoveryHandoffProposeResponseSchema,
   ErrorResponseSchema,
   IssueAdmissionCredentialRequestSchema,
   IssuedAdmissionCredentialSchema,
@@ -23,6 +27,9 @@ import {
   type AdmissionSessionRow,
 } from "@exam/db/repository/admissionSessionRepo";
 import { createAdmissionRecoveryRepo } from "@exam/db/repository/admissionRecoveryRepo";
+import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo";
+import { createExternalExamBindingRepo } from "@exam/db/repository/externalExamBindingRepo";
+import { createExternalIdentityBindingRepo } from "@exam/db/repository/externalIdentityBindingRepo";
 import {
   candidateShortCode,
   ConflictError,
@@ -105,6 +112,27 @@ const recoveryRequestParamsSchema = z.object({
   examId: examIdParam,
   requestId: z.string().uuid(),
 });
+
+/**
+ * One-time federated handoff code (ADR-031 D7.1 :1463-1466): 16 Crockford
+ * base32 characters (~80 bit). The alphabet has 32 letters and a byte has
+ * 256 = 8 x 32 values, so `byte % 32` is EXACTLY uniform — no rejection
+ * sampling (any rejected residue class would shrink that class's preimage
+ * count and bias the alphabet). The raw code is returned to the proposing
+ * operator ONCE and only its SHA-256 hex digest is persisted (D7.1/P4,
+ * same digest convention as admission tokens).
+ */
+const HANDOFF_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const HANDOFF_REQUEST_TTL_MS = 5 * 60_000;
+
+function generateHandoffCode(): string {
+  const bytes = randomBytes(16);
+  let code = "";
+  for (const byte of bytes) {
+    code += HANDOFF_CODE_ALPHABET[byte % 32]!;
+  }
+  return code;
+}
 
 const cookieAuth = [{ cookieAuth: [] }] as const;
 
@@ -877,6 +905,17 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
             ) {
               return "missing" as const;
             }
+            // FAMILY FENCE (D7.1 :1487-1489): `requested_by` marks a federated
+            // handoff proposal, which is confirmed by a DIFFERENT account on
+            // /confirm — never approved here, not even by the proposer. The
+            // device-initiated D2.7 families (requested_by NULL) are the only
+            // rows this command approves; the mirror guard lives on /confirm
+            // (requested_by NULL → missing).
+            if (preview.requestedBy !== null) {
+              throw new ConflictError(
+                "federated handoff requests are confirmed, not approved",
+              );
+            }
             // A request row without a bound candidate/session has no session
             // to revoke or audit, so it is rejected in the SAME conflict
             // condition (same-shape 409, never a 500) and the nullable
@@ -1033,6 +1072,397 @@ const admissionRosterRoutes: FastifyPluginAsync = async (fastify) => {
         return reply
           .code(404)
           .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      }
+      if (result === "conflict") {
+        return reply
+          .code(409)
+          .send(buildErrorResponse(request.id, "RESOURCE_CONFLICT"));
+      }
+      return reply.code(200).send({ approved: true as const, requestId });
+    },
+  );
+
+  fastify.post(
+    "/exams/:examId/admission-sessions/recovery-handoffs",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScopedCapability(
+          Permission.ExamAdmissionSessionReissue,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: examIdParamsSchema,
+        body: AdmissionRecoveryHandoffProposeRequestSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          201: AdmissionRecoveryHandoffProposeResponseSchema,
+          400: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    /**
+     * Federated offline recovery, step 1 — PROPOSE (ADR-031 D7.1 :1456-1462).
+     * The operator pins the console-selected federated session and its
+     * candidate; the server mints the one-time handoff code, persists ONLY
+     * its digest, records the proposer in `requested_by`, and returns the
+     * plaintext exactly once for the face-to-face handoff. The REVIEW and
+     * the CLAIM are separate commands (another account; the candidate's new
+     * device) — this route never approves or mints a session.
+     */
+    async (request, reply) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId } = request.params as { examId: string };
+      const parsed = AdmissionRecoveryHandoffProposeRequestSchema.safeParse(
+        request.body,
+      );
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send(buildValidationErrorResponse(request.id, parsed.error));
+      }
+      const { candidateProfileId, sessionId, verificationBasis } = parsed.data;
+      const now = fastify.now();
+
+      const examRow = await createExamRepo(fastify.db).findById(ctx, examId);
+      if (!examRow) {
+        return reply
+          .code(404)
+          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      }
+      // The proposal's locators must address a real FEDERATED session of
+      // THIS exam and candidate; anything else is the same generic
+      // not-found (the operator console only offers real rows, so no extra
+      // oracle is needed). INVARIANT (D7.1): handoff rows exist only over
+      // launch-grant-carrying sessions — a credential- or roster-origin
+      // session would make the row approvable through the D2.7 /approve
+      // arm by the proposer's own account, bypassing the reviewer
+      // separation; confirm and the federated claim re-check this same
+      // origin under their locks.
+      const session = await createAdmissionSessionRepo(fastify.db).findById(
+        ctx,
+        sessionId,
+      );
+      if (
+        !session ||
+        session.examId !== examId ||
+        session.candidateProfileId !== candidateProfileId ||
+        session.launchGrantId === null
+      ) {
+        return reply
+          .code(404)
+          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      }
+
+      const handoffCode = generateHandoffCode();
+      const created = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const row = await createAdmissionRecoveryRepo(tx).create(ctx, {
+            id: randomUUID(),
+            examId,
+            rosterEntryId: null,
+            candidateProfileId,
+            previousSessionId: sessionId,
+            deviceTokenDigest: null,
+            requestedBy: ctx.actorId,
+            handoffCodeDigest: hashToken(handoffCode),
+            now,
+            expiresAt: new Date(now.getTime() + HANDOFF_REQUEST_TTL_MS),
+          });
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: AuditAction.AdmissionSessionRecoverPropose,
+            targetType: "admission_session_recovery_request",
+            targetId: row.id,
+            metadata: {
+              examId,
+              recoveryRequestId: row.id,
+              requestedBy: ctx.actorId,
+              verificationBasis,
+            },
+          });
+          return row;
+        },
+        { isolationLevel: "read committed" },
+      );
+      return reply.code(201).send({
+        requestId: created.id,
+        expiresAt: created.expiresAt.toISOString(),
+        handoffCode,
+      });
+    },
+  );
+
+  fastify.post(
+    "/exams/:examId/admission-sessions/recovery-requests/:requestId/confirm",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireScopedCapability(
+          Permission.ExamAdmissionSessionReissueApprove,
+          "exam",
+          "examId",
+        ),
+      ],
+      schema: {
+        params: recoveryRequestParamsSchema,
+        body: AdmissionRecoveryHandoffConfirmRequestSchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: z.object({
+            approved: z.literal(true),
+            requestId: z.string().uuid(),
+          }),
+          400: ErrorResponseSchema,
+          403: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+        },
+      },
+    },
+    /**
+     * Federated offline recovery, step 3 — CONFIRM (ADR-031 D7.1
+     * :1467-1476). A DIFFERENT account (the reviewer is resolved from the
+     * authenticated context, never a request field) re-judges the kill
+     * switches under the D7 unified lock order — exam row → issuer → exam
+     * binding → identity binding → candidate profile → session(s) — and,
+     * when every re-check holds, revokes the candidate's sessions for the
+     * exam and approves the request IN THE SAME transaction. READ COMMITTED
+     * keeps a disable/revoke committed between approval and claim visible to
+     * the claim's own re-check (D2.7 approve precedent :1014).
+     */
+    async (request, reply) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const { examId, requestId } = request.params as {
+        examId: string;
+        requestId: string;
+      };
+      const parsed = AdmissionRecoveryHandoffConfirmRequestSchema.safeParse(
+        request.body,
+      );
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send(buildValidationErrorResponse(request.id, parsed.error));
+      }
+      const { verificationBasis } = parsed.data;
+      const now = fastify.now();
+
+      let result: "approved" | "missing" | "forbidden" | "conflict";
+      try {
+        result = await executeInTransaction(
+          fastify.db,
+          async (tx) => {
+            const recoveryRepo = createAdmissionRecoveryRepo(tx);
+            const preview = await recoveryRepo.findByIdUnanchored(requestId);
+            if (
+              !preview ||
+              preview.organizationId !== ctx.organizationId ||
+              preview.examId !== examId ||
+              // Only a federated handoff proposal is confirmable here; the
+              // D2.7 provisional/roster approvals live on the /approve route.
+              preview.requestedBy === null
+            ) {
+              return "missing" as const;
+            }
+            // The reviewer is the authenticated caller and must differ from
+            // the proposer (D7.1 :1487-1488) — no request field can select
+            // the reviewer.
+            if (preview.requestedBy === ctx.actorId) {
+              return "forbidden" as const;
+            }
+
+            // D7 unified order, step 1: the exam row is the first lock and
+            // the exam-state re-check rides under it.
+            const examRow = await createExamRepo(tx).findByIdForUpdate(
+              ctx,
+              examId,
+            );
+            if (!examRow) {
+              throw new ConflictError("exam is no longer available");
+            }
+            const exam = examRow as unknown as Exam;
+            if (exam.status === "canceled" || exam.status === "archived") {
+              throw new ConflictError("exam no longer admits reissue");
+            }
+            if (exam.controlFlags.requireRosterAdmission) {
+              throw new ConflictError("exam no longer admits reissue");
+            }
+
+            const candidateProfileId = preview.candidateProfileId;
+            const previousSessionId = preview.previousSessionId;
+            if (candidateProfileId === null || previousSessionId === null) {
+              throw new ConflictError(
+                "recovery request is no longer confirmable",
+              );
+            }
+
+            // Federated origin chain: grant rows are immutable evidence, so
+            // plain reads resolve the identifiers; the LOCKS below follow the
+            // D7 order (issuer → exam binding → identity binding → profile →
+            // session) and re-read every status under the lock.
+            const sessionRepo = createAdmissionSessionRepo(tx);
+            const origin = await sessionRepo.findById(ctx, previousSessionId);
+            if (
+              !origin ||
+              origin.examId !== examId ||
+              origin.launchGrantId === null
+            ) {
+              throw new ConflictError(
+                "previous session is not a federated session",
+              );
+            }
+            const grantOrigin = await recoveryRepo.findLaunchGrantOrigin(
+              ctx,
+              origin.launchGrantId,
+            );
+            if (!grantOrigin) {
+              throw new ConflictError("launch grant is unavailable");
+            }
+
+            const issuer = await createExternalIssuerRepo(tx).findByIdForUpdate(
+              ctx,
+              grantOrigin.issuerId,
+            );
+            if (!issuer || issuer.status !== "enabled") {
+              // The D3.3 kill switch is not bypassed by the manual channel.
+              throw new ConflictError("issuer is not enabled");
+            }
+
+            const examBinding = await createExternalExamBindingRepo(
+              tx,
+            ).findActiveByIssuerAndExamKey(
+              ctx,
+              grantOrigin.issuerId,
+              grantOrigin.externalExamKey,
+            );
+            if (!examBinding) {
+              throw new ConflictError("exam binding is no longer active");
+            }
+            const lockedExamBinding = await createExternalExamBindingRepo(
+              tx,
+            ).findByIdForUpdate(ctx, examBinding.id);
+            if (!lockedExamBinding || lockedExamBinding.status !== "active") {
+              throw new ConflictError("exam binding is no longer active");
+            }
+
+            const identityBinding = await createExternalIdentityBindingRepo(
+              tx,
+            ).findActiveByIssuerAndProfile(
+              ctx,
+              grantOrigin.issuerId,
+              candidateProfileId,
+            );
+            if (!identityBinding) {
+              throw new ConflictError("identity binding is no longer active");
+            }
+            const lockedIdentityBinding =
+              await createExternalIdentityBindingRepo(tx).findByIdForUpdate(
+                ctx,
+                identityBinding.id,
+              );
+            if (
+              !lockedIdentityBinding ||
+              lockedIdentityBinding.status !== "active"
+            ) {
+              throw new ConflictError("identity binding is no longer active");
+            }
+
+            const profile = await createCandidateRepo(tx).findByIdForUpdate(
+              ctx,
+              candidateProfileId,
+            );
+            if (!profile) {
+              throw new ConflictError(
+                "candidate profile is no longer available",
+              );
+            }
+            const previous = await sessionRepo.findByIdForUpdate(
+              ctx,
+              previousSessionId,
+            );
+            if (
+              !previous ||
+              previous.examId !== examId ||
+              previous.launchGrantId === null
+            ) {
+              throw new ConflictError(
+                "previous session is not a federated session",
+              );
+            }
+
+            // Re-lock the request row and approve it CAS-style; the session
+            // revocation lands in the SAME transaction ("revoke first,
+            // approve second" — D2.7).
+            const pending = await recoveryRepo.findByIdForUpdate(
+              ctx,
+              examId,
+              requestId,
+            );
+            if (!pending) return "missing" as const;
+            if (
+              pending.approvedAt !== null ||
+              pending.consumedAt !== null ||
+              pending.expiresAt.getTime() <= now.getTime()
+            ) {
+              throw new ConflictError(
+                "recovery request is no longer confirmable",
+              );
+            }
+            await sessionRepo.revokeActiveForCandidateExam(
+              ctx,
+              examId,
+              candidateProfileId,
+              now,
+            );
+            const approved = await recoveryRepo.approve(ctx, {
+              examId,
+              requestId,
+              approvedBy: ctx.actorId,
+              now,
+              verificationBasis,
+            });
+            if (!approved) {
+              throw new ConflictError(
+                "recovery request is no longer confirmable",
+              );
+            }
+            await recordAtomicHttpAudit(tx, request, ctx, {
+              action: AuditAction.AdmissionSessionRecoverApprove,
+              targetType: "admission_session_recovery_request",
+              targetId: requestId,
+              metadata: {
+                examId,
+                recoveryRequestId: requestId,
+                requestedBy: pending.requestedBy ?? ctx.actorId,
+                verificationBasis,
+              },
+            });
+            return "approved" as const;
+          },
+          { isolationLevel: "read committed" },
+        );
+      } catch (err) {
+        if (err instanceof ConflictError) {
+          result = "conflict";
+        } else {
+          throw err;
+        }
+      }
+      if (result === "missing") {
+        return reply
+          .code(404)
+          .send(buildErrorResponse(request.id, "RESOURCE_NOT_FOUND"));
+      }
+      if (result === "forbidden") {
+        return reply
+          .code(403)
+          .send(buildErrorResponse(request.id, "PERMISSION_DENIED"));
       }
       if (result === "conflict") {
         return reply
