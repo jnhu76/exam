@@ -2047,6 +2047,53 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       migrationStage: 7,
     },
     {
+      // D3.3 kill switch: same-transaction batch revocation of the issuer's
+      // sessions; the audit row carries the revoked count + disabled
+      // fingerprint. Not ceiling-gated (disabling is not a new commitment).
+      method: "POST",
+      path: "/integration/issuers/:issuerId/disable",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.disable",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // D3.4 :959-963: rotation + expectedKeyFingerprint confirmation gate
+      // lives in the command; refusal is a 409. Not ceiling-gated.
+      method: "POST",
+      path: "/integration/issuers/:issuerId/enable",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.enable",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // D3.4 :944-958: permission-split trust-root command
+      // (IntegrationIssuerKeyManage); audit carries before/after fingerprints
+      // and the overlap window, never key material.
+      method: "POST",
+      path: "/integration/issuers/:issuerId/key-rotate",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerKeyManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.key_rotate",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
       method: "GET",
       path: "/integration/deployment",
       legacyGate: "Admin",

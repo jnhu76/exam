@@ -177,6 +177,108 @@ export function createExternalIssuerRepo(db: Database) {
     },
 
     /**
+     * The D3.3 kill switch's write face (write inside the disable command's
+     * transaction, under the issuer row lock the command already holds).
+     * CAS on `status='enabled'`: a second disable is a zero-row update →
+     * null, the disabled fields are written exactly once, and
+     * `disabled_key_fingerprint` freezes the trust root the revocation
+     * covers. The callers' batch session revocation rides the SAME
+     * transaction (D3.3 :930-933).
+     */
+    async disable(
+      ctx: TenantContext | RequestContext,
+      input: {
+        issuerId: string;
+        disabledBy: string;
+        disabledKeyFingerprint: string;
+        now: Date;
+      },
+    ): Promise<ExternalIssuerRow | null> {
+      const updated = await db
+        .update(externalIssuers)
+        .set({
+          status: "disabled",
+          disabledAt: input.now,
+          disabledBy: input.disabledBy,
+          disabledKeyFingerprint: input.disabledKeyFingerprint,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(externalIssuers.organizationId, orgId(ctx)),
+            eq(externalIssuers.id, input.issuerId),
+            eq(externalIssuers.status, "enabled"),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
+     * Re-enable (D3.4 :959-963). The rotation/confirmation gates are the
+     * COMMAND's judgment on the locked row; this CAS only refuses to flip a
+     * row that is not disabled. `disabled_key_fingerprint` is kept — it is
+     * the permanent record of which key lost trust.
+     */
+    async enable(
+      ctx: TenantContext | RequestContext,
+      input: { issuerId: string; now: Date },
+    ): Promise<ExternalIssuerRow | null> {
+      const updated = await db
+        .update(externalIssuers)
+        .set({ status: "enabled", updatedAt: input.now })
+        .where(
+          and(
+            eq(externalIssuers.organizationId, orgId(ctx)),
+            eq(externalIssuers.id, input.issuerId),
+            eq(externalIssuers.status, "disabled"),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
+     * Key rotation write (D3.4 :944-958). The caller passes the outgoing
+     * trust root: an explicit overlap window parks it in `previous_*`, a
+     * default rotation passes null — which also TERMINATES any open window
+     * (early termination is the same command, D3.4 :955-956), so at most one
+     * old key ever exists. The algorithm is written only through the same
+     * gate the command judged (refused while a window is open).
+     */
+    async rotateKey(
+      ctx: TenantContext | RequestContext,
+      input: {
+        issuerId: string;
+        algorithm: "RS256" | "ES256";
+        publicKey: string;
+        keyFingerprint: string;
+        previousPublicKey: string | null;
+        previousKeyExpiresAt: Date | null;
+        now: Date;
+      },
+    ): Promise<ExternalIssuerRow | null> {
+      const updated = await db
+        .update(externalIssuers)
+        .set({
+          algorithm: input.algorithm,
+          publicKey: input.publicKey,
+          keyFingerprint: input.keyFingerprint,
+          previousPublicKey: input.previousPublicKey,
+          previousKeyExpiresAt: input.previousKeyExpiresAt,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(externalIssuers.organizationId, orgId(ctx)),
+            eq(externalIssuers.id, input.issuerId),
+          ),
+        )
+        .returning();
+      return updated[0] ? toRow(updated[0]) : null;
+    },
+
+    /**
      * Deployment-wide resolution by exact, case-sensitive `iss` (D4.2 step
      * 3). Returns the row regardless of status — the verification sequence
      * judges `enabled`; a disabled issuer resolving here is the D3.3 kill

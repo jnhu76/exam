@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { hashToken } from "@exam/auth/tokens";
 import { schema } from "@exam/db/schema/pg";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo";
+import { createExternalExamBindingRepo } from "@exam/db/repository/externalExamBindingRepo";
 import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
 import type { TestContext } from "../testHelpers.js";
@@ -17,14 +19,17 @@ import examRoutes from "../exam.js";
  * ADR-031 D2.5 (#645, C3.2d): enabling roster admission on an already
  * published/open paper is a CLEARANCE command. Once `requireRosterAdmission`
  * flips true, anonymous (provisional) entry must be impossible — neither a
- * new redemption nor a reissue from an old ticket may continue — so the flag
- * may only be set when the exam has no outstanding provisional state:
+ * new redemption nor a reissue from an old ticket may continue — and the
+ * federated entry must be impossible too — so the flag may only be set when
+ * the exam has no outstanding anonymous-admission state:
  *
  *   - no still-redeemable provisional ticket;
  *   - no still-active provisional session (SI7: revoked or naturally ended
  *     sessions do not count);
  *   - no in_progress/disrupted attempt owned by a non-account profile;
- *   - no approved-unclaimed-unexpired provisional recovery request.
+ *   - no approved-unclaimed-unexpired provisional recovery request;
+ *   - no ACTIVE federated exam binding (D2.5 :646-647 — a live issuer
+ *     mapping would keep admitting external candidates after the flip).
  *
  * A revoked session that still carries a live attempt DOES block (the attempt
  * rule is independent of the session rule). Roster-shaped and account-shaped
@@ -280,6 +285,37 @@ async function createApprovedRecoveryRequest(input: {
     updatedAt: now,
   } as never);
   return id;
+}
+
+const BINDING_KEY_PAIR = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const BINDING_PUBLIC_PEM = BINDING_KEY_PAIR.publicKey.export({
+  type: "spki",
+  format: "pem",
+}) as string;
+
+/** Seeds one enabled issuer with an ACTIVE exam binding on `examId` (D5.2). */
+async function seedFederatedExamBinding(
+  examId: string,
+): Promise<{ issuerId: string; bindingId: string }> {
+  const issuerKey = `upstream-${randomUUID().slice(0, 12)}`;
+  const issuer = await createExternalIssuerRepo(ctx.db).create(tenantCtx(), {
+    issuerKey,
+    displayName: `Upstream ${issuerKey.slice(-4)}`,
+    algorithm: "RS256",
+    publicKey: BINDING_PUBLIC_PEM,
+    keyFingerprint: hashToken(BINDING_PUBLIC_PEM),
+  });
+  const binding = await createExternalExamBindingRepo(ctx.db).create(
+    tenantCtx(),
+    {
+      issuerId: issuer.id,
+      externalExamKey: `key-${randomUUID().slice(0, 8)}`,
+      examId,
+      allowJitEnrollment: false,
+      createdBy: ctx.admin.id,
+    },
+  );
+  return { issuerId: issuer.id, bindingId: binding.id };
 }
 
 async function enable(examId: string) {
@@ -634,5 +670,65 @@ describe("roster-admission enable clearance (ADR-031 D2.5)", () => {
       .from(schema.exams)
       .where(eq(schema.exams.id, examId));
     expect(exam[0]!.controlFlags.requireRosterAdmission).toBe(false);
+  });
+});
+
+describe("roster-admission enable clearance — federated exam binding (D2.5 :646-647)", () => {
+  it("blocks while an active federated exam binding exists", async () => {
+    const examId = await seedExam();
+    // No ticket, session, attempt or recovery request exists: ONLY the live
+    // issuer mapping can block.
+    const { bindingId } = await seedFederatedExamBinding(examId);
+    void bindingId;
+    await expectBlocked(examId);
+  });
+
+  it("blocks the unpublish -> draft PATCH path for an active federated exam binding (same unique clearance)", async () => {
+    const examId = await seedExam({
+      openAt: new Date(Date.now() + 3_600_000),
+    });
+    await seedFederatedExamBinding(examId);
+
+    const unpublished = await ctx.app.inject({
+      method: "POST",
+      url: `/api/exams/${examId}/unpublish`,
+      ...adminCookies(),
+    });
+    expect(unpublished.statusCode, unpublished.body).toBe(200);
+
+    // The draft PATCH is the other writer of the flag; it must consult the
+    // SAME clearance (admissionClearancePort composition seam, D2.5).
+    const patched = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/exams/${examId}`,
+      payload: { controlFlags: { requireRosterAdmission: true } },
+      ...adminCookies(),
+    });
+    expect(patched.statusCode, patched.body).toBe(409);
+    expect(patched.json().error.code).toBe("RESOURCE_CONFLICT");
+
+    const exam = await ctx.db
+      .select()
+      .from(schema.exams)
+      .where(eq(schema.exams.id, examId));
+    expect(exam[0]!.controlFlags.requireRosterAdmission).toBe(false);
+  });
+
+  it("does not block on a revoked federated exam binding", async () => {
+    const examId = await seedExam();
+    const { bindingId } = await seedFederatedExamBinding(examId);
+    await createExternalExamBindingRepo(ctx.db).revokeById(tenantCtx(), {
+      examBindingId: bindingId,
+      revokedBy: ctx.admin.id,
+      now: new Date(),
+    });
+
+    const res = await enable(examId);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({
+      examId,
+      requireRosterAdmission: true,
+    });
+    await expectEnabled(examId);
   });
 });

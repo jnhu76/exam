@@ -387,7 +387,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 180 primary routes (155 protected + 25 non-protected)", () => {
+  it("the full composition reconciles to 183 primary routes (158 protected + 25 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -404,14 +404,16 @@ describe("whole-application authorization route regression lock", () => {
     // C4.5 (#645): the 13 integration admin routes (issuers, deployment
     // read surface, exam bindings, provision, identity bind/unbind, rebind
     // request/approve/cancel) move the protected count to 155.
+    // C4.6 (#645): the issuer lifecycle commands (disable / enable /
+    // key-rotate) move the protected count to 158.
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
-    ).toBe(155);
+    ).toBe(158);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
       25,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(180);
+    expect(capturedRoutes.length, "total primary routes").toBe(183);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {

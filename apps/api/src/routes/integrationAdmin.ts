@@ -11,6 +11,7 @@ import { createExternalIdentityBindingRepo } from "@exam/db/repository/externalI
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
+import { createLaunchGrantRepo } from "@exam/db/repository/launchGrantRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import {
   AppError,
@@ -90,6 +91,26 @@ const updateIssuerBodySchema = z
   );
 
 const issuerJitBodySchema = z.object({ allowJit: z.boolean() });
+
+const issuerDisableBodySchema = z.object({}).strict();
+
+const issuerEnableBodySchema = z.object({
+  expectedKeyFingerprint: z.string().min(1),
+});
+
+const issuerKeyRotateBodySchema = z.object({
+  publicKey: z.string().min(1),
+  keyFingerprint: z.string().min(1),
+  algorithm: z.enum(["RS256", "ES256"]).optional(),
+  // D3.4 :953-956: the overlap window must be explicit and bounded — the
+  // schema bound IS the 24h rule; beyond it the command is invalid input.
+  overlapSeconds: z
+    .number()
+    .int()
+    .positive()
+    .max(24 * 3_600)
+    .optional(),
+});
 
 const createExamBindingBodySchema = z.object({
   externalExamKey: z.string().min(1).max(200),
@@ -559,6 +580,273 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
         });
         return row;
       });
+      return reply.send(toIssuerResponse(issuer));
+    },
+  );
+
+  /**
+   * POST /integration/issuers/:issuerId/disable — the D3.3 kill switch, in
+   * ONE transaction under EXPLICIT READ COMMITTED: the issuer row is taken
+   * first (D7 :1348 签发方 → 其会话), every unrevoked session the issuer
+   * granted (via its launch grants) is revoked, and the audit row records
+   * the revoked count and the frozen disabled fingerprint. The batch revoke
+   * is the ONLY source of immediacy — the authentication path never re-reads
+   * the issuer status per request (D3.3 :939) — and while this transaction
+   * holds the issuer lock until commit, no concurrent launch can insert a
+   * session the revoke would miss; READ COMMITTED still makes a launch that
+   * COMMITTED while this command waited on the lock visible to the revoke
+   * (an RR snapshot taken before the wait would leave a live session on a
+   * disabled issuer). Disabling twice is a state conflict (409).
+   */
+  fastify.post(
+    "/integration/issuers/:issuerId/disable",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireCapability(Permission.IntegrationIssuerManage),
+      ],
+      schema: {
+        params: issuerParams,
+        body: issuerDisableBodySchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: issuerResponseSchema,
+          ...errorResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      const parsedParams = issuerParams.safeParse(request.params);
+      if (!parsedParams.success) {
+        return reply
+          .code(400)
+          .send(buildErrorResponse(request.id, "VALIDATION_ERROR"));
+      }
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const issuer = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const row = await lockIssuerRow(tx, ctx, parsedParams.data.issuerId);
+          if (!row) {
+            throw new NotFoundError("external issuer not found");
+          }
+          const sessionIds = await createLaunchGrantRepo(
+            tx,
+          ).listActiveSessionIdsByIssuerId(ctx, row.id);
+          const revokedSessionCount = await createAdmissionSessionRepo(
+            tx,
+          ).revokeByIds(ctx, sessionIds, fastify.now());
+          const disabled = await createExternalIssuerRepo(tx).disable(ctx, {
+            issuerId: row.id,
+            disabledBy: ctx.actorId,
+            disabledKeyFingerprint: row.keyFingerprint,
+            now: fastify.now(),
+          });
+          if (!disabled) {
+            throw new ConflictError("external issuer is already disabled");
+          }
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: AuditAction.IntegrationIssuerDisable,
+            targetType: "external_issuer",
+            targetId: row.id,
+            metadata: {
+              issuerId: row.id,
+              revokedSessionCount,
+              disabledKeyFingerprint: row.keyFingerprint,
+            },
+          });
+          return disabled;
+        },
+        { isolationLevel: "read committed" },
+      );
+      return reply.send(toIssuerResponse(issuer));
+    },
+  );
+
+  /**
+   * POST /integration/issuers/:issuerId/enable — re-admission gate (D3.4
+   * :959-963): the key must have been ROTATED since the disable (current
+   * fingerprint ≠ the frozen disabled fingerprint) and the operator must
+   * confirm the current fingerprint via `expectedKeyFingerprint`; either
+   * miss is a 409 that names the rotation, so a disabled issuer's key can
+   * never be revived by re-enabling. Enabling is itself a NEW federated
+   * commitment (D11.1 :1835-1837) and rides the admission.federated
+   * ceiling guard like issuer creation.
+   */
+  fastify.post(
+    "/integration/issuers/:issuerId/enable",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireCapability(Permission.IntegrationIssuerManage),
+      ],
+      schema: {
+        params: issuerParams,
+        body: issuerEnableBodySchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: issuerResponseSchema,
+          ...errorResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      const parsedBody = issuerEnableBodySchema.safeParse(request.body);
+      if (!parsedBody.success) {
+        return reply
+          .code(400)
+          .send(buildErrorResponse(request.id, "VALIDATION_ERROR"));
+      }
+      const parsedParams = issuerParams.safeParse(request.params);
+      if (!parsedParams.success) {
+        return reply
+          .code(400)
+          .send(buildErrorResponse(request.id, "VALIDATION_ERROR"));
+      }
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      // D11.1 :1835-1837: enabling a disabled issuer is a NEW federated
+      // commitment — it re-arms the deployment's launch admission — so it
+      // rides the same ceiling guard as issuer creation. Disabling and
+      // rotating are not gated (R2 discipline).
+      assertFederatedAdmissionCapability();
+      const issuer = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const row = await lockIssuerRow(tx, ctx, parsedParams.data.issuerId);
+          if (!row) {
+            throw new NotFoundError("external issuer not found");
+          }
+          if (row.status !== "disabled") {
+            throw new ConflictError("external issuer is not disabled");
+          }
+          const rotated =
+            row.keyFingerprint !== row.disabledKeyFingerprint &&
+            parsedBody.data.expectedKeyFingerprint === row.keyFingerprint;
+          if (!rotated) {
+            throw new ConflictError(
+              "re-enabling requires a key rotation since the disable; rotate first and confirm the current key fingerprint",
+            );
+          }
+          const enabled = await createExternalIssuerRepo(tx).enable(ctx, {
+            issuerId: row.id,
+            now: fastify.now(),
+          });
+          if (!enabled) {
+            throw new ConflictError("external issuer is not disabled");
+          }
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: AuditAction.IntegrationIssuerEnable,
+            targetType: "external_issuer",
+            targetId: row.id,
+            metadata: { issuerId: row.id },
+          });
+          return enabled;
+        },
+        { isolationLevel: "read committed" },
+      );
+      return reply.send(toIssuerResponse(issuer));
+    },
+  );
+
+  /**
+   * POST /integration/issuers/:issuerId/key-rotate — the permission-split
+   * trust-root command (D3.4 :944-958, IntegrationIssuerKeyManage). Default
+   * switches immediately: the outgoing key becomes untrusted in the same
+   * transaction and no overlap window is kept (which also terminates an
+   * open one). An explicit `overlapSeconds` (≤ 24h, schema-bounded) parks
+   * the outgoing key in `previous_*` until `previous_key_expires_at`. The
+   * algorithm is a stable attribute: changing it is refused while a window
+   * is open (409) — clear the window first. The audit records the before/
+   * after fingerprints and the window; never key material. Not
+   * ceiling-gated (rotation is not a new commitment, D11.1 :1835-1837).
+   */
+  fastify.post(
+    "/integration/issuers/:issuerId/key-rotate",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireCapability(Permission.IntegrationIssuerKeyManage),
+      ],
+      schema: {
+        params: issuerParams,
+        body: issuerKeyRotateBodySchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: issuerResponseSchema,
+          ...errorResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      const parsedBody = issuerKeyRotateBodySchema.safeParse(request.body);
+      if (!parsedBody.success) {
+        return reply
+          .code(400)
+          .send(buildErrorResponse(request.id, "VALIDATION_ERROR"));
+      }
+      const parsedParams = issuerParams.safeParse(request.params);
+      if (!parsedParams.success) {
+        return reply
+          .code(400)
+          .send(buildErrorResponse(request.id, "VALIDATION_ERROR"));
+      }
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const issuer = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const row = await lockIssuerRow(tx, ctx, parsedParams.data.issuerId);
+          if (!row) {
+            throw new NotFoundError("external issuer not found");
+          }
+          const algorithm = parsedBody.data.algorithm ?? row.algorithm;
+          assertIssuerTrustRoot(
+            algorithm,
+            parsedBody.data.publicKey,
+            parsedBody.data.keyFingerprint,
+          );
+          if (row.previousPublicKey !== null && algorithm !== row.algorithm) {
+            throw new ConflictError(
+              "terminate the overlap window before changing the issuer algorithm",
+            );
+          }
+          const withWindow = parsedBody.data.overlapSeconds !== undefined;
+          const rotated = await createExternalIssuerRepo(tx).rotateKey(ctx, {
+            issuerId: row.id,
+            algorithm,
+            publicKey: parsedBody.data.publicKey,
+            keyFingerprint: parsedBody.data.keyFingerprint,
+            previousPublicKey: withWindow ? row.publicKey : null,
+            previousKeyExpiresAt: withWindow
+              ? new Date(
+                  fastify.now().getTime() +
+                    parsedBody.data.overlapSeconds! * 1_000,
+                )
+              : null,
+            now: fastify.now(),
+          });
+          if (!rotated) {
+            throw new NotFoundError("external issuer not found");
+          }
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: AuditAction.IntegrationIssuerKeyRotate,
+            targetType: "external_issuer",
+            targetId: row.id,
+            metadata: {
+              issuerId: row.id,
+              previousKeyFingerprint: row.keyFingerprint,
+              keyFingerprint: parsedBody.data.keyFingerprint,
+              overlapSeconds: withWindow
+                ? parsedBody.data.overlapSeconds!
+                : null,
+            },
+          });
+          return rotated;
+        },
+        { isolationLevel: "read committed" },
+      );
       return reply.send(toIssuerResponse(issuer));
     },
   );

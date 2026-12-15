@@ -446,6 +446,33 @@ export function createAdmissionSessionRepo(db: Database) {
     },
 
     /**
+     * Batch revocation of EXACT session ids — the D3.3 issuer disable's
+     * write face: every still-unrevoked session the issuer granted is
+     * revoked in the SAME transaction as the issuer flip, and the affected
+     * count is the audit's revoked-session number. CAS on
+     * `revoked_at IS NULL` keeps a session revoked once revoked.
+     */
+    async revokeByIds(
+      ctx: TenantContext | RequestContext,
+      sessionIds: string[],
+      now: Date,
+    ): Promise<number> {
+      if (sessionIds.length === 0) return 0;
+      const updated = await db
+        .update(admissionSessions)
+        .set({ revokedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(admissionSessions.organizationId, orgId(ctx)),
+            inArray(admissionSessions.id, sessionIds),
+            isNull(admissionSessions.revokedAt),
+          ),
+        )
+        .returning({ id: admissionSessions.id });
+      return updated.length;
+    },
+
+    /**
      * First-binding CAS (ADR-030 D3/D9.2, #645): binds the session to the
      * attempt a successful start actually returned, in the SAME transaction
      * as the attempt create and the lease mint.

@@ -749,8 +749,9 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
     // auditArchitecture guard grounds `active` in the recursive production
     // emitter inventory). C4.5 (#645) ships the operator commands, so the
     // issuer/exam-binding/identity-binding/provision emitters flip with it.
-    // The issuer lifecycle commands (C4.6) and the recovery handoff pair
-    // (C4.7) keep theirs reserved until their slices land.
+    // C4.6 (#645) ships the issuer lifecycle commands, so
+    // enable/disable/key_rotate flip with it. The recovery handoff pair
+    // (C4.7) keeps its reserved lifecycle until its slice lands.
     const EMITTED_BY_LAUNCH = new Set([
       "integration.launch.redeem",
       "integration.jit.provision",
@@ -769,12 +770,19 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
       "integration.identity_binding.rebind.approve",
       "integration.identity_binding.rebind",
     ]);
+    const EMITTED_BY_ISSUER_LIFECYCLE = new Set([
+      "integration.issuer.enable",
+      "integration.issuer.disable",
+      "integration.issuer.key_rotate",
+    ]);
     for (const action of MODE_D_ACTIONS) {
       const definition = AUDIT_ACTION_DEFINITIONS[action as AuditActionKey];
       expect(definition, `${action} definition`).toBeDefined();
       // D12 pins the ATOMIC durability contract (same-transaction actor).
       const expectedLifecycle =
-        EMITTED_BY_LAUNCH.has(action) || EMITTED_BY_MANAGEMENT.has(action)
+        EMITTED_BY_LAUNCH.has(action) ||
+        EMITTED_BY_MANAGEMENT.has(action) ||
+        EMITTED_BY_ISSUER_LIFECYCLE.has(action)
           ? "active"
           : "reserved";
       expect(definition?.lifecycle, `${action} lifecycle`).toBe(
