@@ -41,6 +41,11 @@ export const ROUTE_PAGE_ROLES: readonly RoutePageRole[] = [
     page: "AdmissionRedeemPage",
     role: "auth",
   },
+  {
+    route: "/launch",
+    page: "FederatedLaunchPage",
+    role: "auth",
+  },
 
   // /admin (AdminLayout owns the gutter; each page declares its role)
   { route: "/admin/dashboard", page: "DashboardPage", role: "admin-standard" },

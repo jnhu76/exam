@@ -13,6 +13,7 @@ import auditLifecyclePlugin from "../plugins/auditLifecycle.js";
 import type { AuditDrainResult } from "../plugins/auditLifecycle.js";
 import { setupErrorHandler } from "../plugins/errors.js";
 import setupSecurity from "../plugins/security.js";
+import admissionClearancePortPlugin from "../plugins/admissionClearancePort.js";
 import { hashPassword } from "@exam/auth/password";
 import { createDatabase } from "@exam/db/database";
 import { migratePostgres } from "@exam/db/postgres";
@@ -283,6 +284,10 @@ async function finishBuildTestApp(args: {
   if (opts?.rateLimit) {
     await app.register(rateLimitPlugin);
   }
+  // The ADR-031 D2.5/R7 clearance port: production wires it in apiSurface
+  // BEFORE any route module; the test assembly mirrors that order so test
+  // apps never hand-register composition-layer ports themselves.
+  await app.register(admissionClearancePortPlugin);
   await app.register(routePlugin, { prefix: opts?.prefix ?? "/api" });
   await app.ready();
 

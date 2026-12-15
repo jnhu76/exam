@@ -44,6 +44,8 @@ export const PermissionCategory = {
   Incident: "incident",
   /** §4.11–4.13 Assignment-management carriers. */
   Assignment: "assignment",
+  /** Federated admission & external integrations (ADR-031 D3.2, #645 PR-4). */
+  Integration: "integration",
 } as const;
 
 export type PermissionCategoryKey =
@@ -214,6 +216,38 @@ export const PERMISSION_METADATA = {
   },
   [Permission.ExamGraderAssignmentManage]: {
     category: PermissionCategory.Assignment,
+  },
+
+  // Federated admission & external integrations (ADR-031 D3.2, #645 PR-4)
+  [Permission.IntegrationIssuerManage]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationIssuerKeyManage]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationJitGrantManage]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationExamBindingManage]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationFederatedCandidateProvision]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationIdentityBindingBind]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationIdentityBindingUnbind]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationIdentityBindingRebindRequest]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationIdentityBindingRebindApprove]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.ExamAdmissionSessionReissueApprove]: {
+    category: PermissionCategory.Integration,
   },
 } as const satisfies Record<PermissionKey, PermissionMetadata>;
 

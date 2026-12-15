@@ -182,9 +182,15 @@ operator.monitoring
 - `admission.provisional` 已由 ADR-031 D11.1 / #645 登记并随临时准入切片交付：
   临时准入复用既有准入实体与命令，经启动期静态追加清单**单独**启用，不进入任何
   preset 默认值；追加校验按组进行，名册对只在其中一项出现时才要求另一项；
-- `admission.federated` / `integration.external_result`、structured rubric、
-  multi-grader、camera/AI proctoring、durable offline client 仍是
-  FUTURE/DEFERRED，不能作为当前 enabled 值。
+- `admission.federated` 已由 ADR-031 D11.1 / #645 PR-4 登记并随联邦发起切片
+  交付：经启动期静态追加清单**单独**启用（无组成员，不依赖名册对与单设备），
+  不进入任何 preset 默认值；ceiling 只挡新增承诺（创建/启用签发方、创建考试
+  绑定、兑换 LaunchGrant），部署前提（FEDERATION_AUDIENCE 与 https 或纯
+  loopback 的 publicWebOrigin，P11）由启动期跨字段守卫 fail-closed 强制
+  （配置权威表第 27 行）；
+- `integration.external_result`、structured rubric、multi-grader、camera/AI
+  proctoring、durable offline client 仍是 FUTURE/DEFERRED，不能作为当前
+  enabled 值。
 
 ## 6. Canonical composition root
 

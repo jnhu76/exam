@@ -290,6 +290,11 @@ describe("0027 convergence — C. missing 0024 proctor tables", () => {
       -- have it. Drop it so the simulated skip stays faithful (the real 0027
       -- migration never drops the index — it only creates it when missing).
       DROP TABLE IF EXISTS grader_exam_assignments CASCADE;
+      -- Same dependency pattern from ADR-031 D5.2/D7 (0056): the
+      -- external_exam_bindings and launch_grants org-composite exam FKs
+      -- also depend on exams_org_id_unique.
+      DROP TABLE IF EXISTS launch_grants CASCADE;
+      DROP TABLE IF EXISTS external_exam_bindings CASCADE;
       DROP INDEX IF EXISTS exams_org_id_unique;
     `);
   }, 120_000);

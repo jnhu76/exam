@@ -1,8 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { generateToken, hashToken } from "@exam/auth/tokens";
+import { hashPassword } from "@exam/auth/password";
+import { signJWT } from "@exam/auth/session";
+import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo";
+import { createExternalExamBindingRepo } from "@exam/db/repository/externalExamBindingRepo";
+import { createExternalIdentityBindingRepo } from "@exam/db/repository/externalIdentityBindingRepo";
+import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { schema } from "@exam/db/schema/pg";
 import { createDatabase } from "@exam/db/database";
 import { setupIsolatedTestDb } from "@exam/db/testIsolation";
@@ -32,7 +38,10 @@ import {
   createInterruptionEventRepoAdapter,
   createTimeAdjustmentRepoAdapter,
 } from "../../adapters/repoAdapters.js";
-import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
+import {
+  getRuntimeConfig,
+  resetRuntimeConfigForTest,
+} from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
 import { buildTestApp } from "../testHelpers.js";
 import type { TestContext } from "../testHelpers.js";
@@ -43,6 +52,8 @@ import attemptRoutes from "../attempts.js";
 import admissionRosterRoutes from "../admissionRoster.js";
 import admissionRedemptionRoutes from "../admissionRedemption.js";
 import admissionRecoveryRoutes from "../admissionRecovery.js";
+import federationRoutes from "../federation.js";
+import integrationAdminRoutes from "../integrationAdmin.js";
 import { createDeferred, type Deferred } from "../../testing/barrier.js";
 
 /**
@@ -68,6 +79,7 @@ import { createDeferred, type Deferred } from "../../testing/barrier.js";
 
 const ORIGINAL_PRESET = process.env.PRODUCT_PRESET;
 const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
+const ORIGINAL_AUDIENCE = process.env.FEDERATION_AUDIENCE;
 
 /**
  * Bounded failure horizon for the negative "does not wait on the exam row"
@@ -88,6 +100,9 @@ let sideConn: Awaited<ReturnType<typeof createDatabase>>;
 let observerConn: Awaited<ReturnType<typeof createDatabase>>;
 let courseId: string;
 let questionId: string;
+// A second active Admin: the rebind review command's reviewer identity is
+// the authenticated caller and must differ from the requester (D3.2 :901-903).
+let reviewerToken: string;
 
 const routePlugin: FastifyPluginAsync = async (fastify) => {
   await fastify.register(courseRoutes);
@@ -97,11 +112,14 @@ const routePlugin: FastifyPluginAsync = async (fastify) => {
   await fastify.register(admissionRosterRoutes);
   await fastify.register(admissionRedemptionRoutes);
   await fastify.register(admissionRecoveryRoutes);
+  await fastify.register(federationRoutes);
+  await fastify.register(integrationAdminRoutes);
 };
 
 function useAdmissionCeiling(): void {
   process.env.PRODUCT_CAPABILITIES_APPEND =
-    "admission.roster,attempt.single_device,admission.provisional";
+    "admission.roster,attempt.single_device,admission.provisional,admission.federated";
+  process.env.FEDERATION_AUDIENCE = "launch-lock-order.exam.internal";
   resetRuntimeConfigForTest();
   resetResolvedProductConfigurationForTest();
 }
@@ -527,6 +545,40 @@ beforeAll(async () => {
     createdAt: ctx.app.now(),
     updatedAt: ctx.app.now(),
   } as never);
+
+  // Second Admin (the rebind-review caller): the reviewer identity is the
+  // authenticated context and must differ from the requester (D3.2 :901-903).
+  const reviewerId = randomUUID();
+  await ctx.db.insert(schema.users).values({
+    id: reviewerId,
+    organizationId: ctx.org.id,
+    username: `lock-reviewer-${reviewerId.slice(0, 8)}`,
+    passwordHash: await hashPassword("lock-reviewer-pass"),
+    name: "Lock Order Reviewer",
+    role: "Admin",
+    isActive: true,
+    createdAt: ctx.app.now(),
+    updatedAt: ctx.app.now(),
+  });
+  await ctx.db.insert(schema.userRoleAssignments).values({
+    id: randomUUID(),
+    organizationId: ctx.org.id,
+    userId: reviewerId,
+    role: "Admin" as never,
+    isPrimary: true,
+    isActive: true,
+    createdAt: ctx.app.now(),
+    updatedAt: ctx.app.now(),
+  });
+  reviewerToken = signJWT(
+    {
+      actorId: reviewerId,
+      role: "Admin",
+      organizationId: ctx.org.id,
+      authEpoch: 0,
+    },
+    getRuntimeConfig().authSecret.jwtSecret,
+  );
 }, 180_000);
 
 afterAll(async () => {
@@ -541,6 +593,11 @@ afterAll(async () => {
     delete process.env.PRODUCT_CAPABILITIES_APPEND;
   } else {
     process.env.PRODUCT_CAPABILITIES_APPEND = ORIGINAL_APPEND;
+  }
+  if (ORIGINAL_AUDIENCE === undefined) {
+    delete process.env.FEDERATION_AUDIENCE;
+  } else {
+    process.env.FEDERATION_AUDIENCE = ORIGINAL_AUDIENCE;
   }
   resetRuntimeConfigForTest();
   resetResolvedProductConfigurationForTest();
@@ -1369,7 +1426,9 @@ interface ClaimEngineRace {
 }
 
 async function raceClaimWithEngine(args: {
-  fixture: CandidateFixture;
+  // Only the exam id is read (the parked trigger scopes to it); the federated
+  // pairs pass a different fixture shape (C4.7).
+  fixture: { examId: string };
   requestId: string;
   deviceToken: string;
   key: number;
@@ -1457,7 +1516,7 @@ async function expectClaimConverged(
   expect(audits).toHaveLength(result.claimResponse.statusCode === 200 ? 1 : 0);
 }
 
-async function disruptFixture(fixture: CandidateFixture): Promise<void> {
+async function disruptFixture(fixture: { attemptId: string }): Promise<void> {
   const detectedAt = new Date(ctx.app.now().getTime() - 60_000);
   const interruptionId = randomUUID();
   await ctx.db.insert(schema.attemptInterruptions).values({
@@ -1494,7 +1553,9 @@ async function disruptFixture(fixture: CandidateFixture): Promise<void> {
     .where(eq(schema.examAttempts.id, fixture.attemptId));
 }
 
-async function markAttemptSubmitted(fixture: CandidateFixture): Promise<void> {
+async function markAttemptSubmitted(fixture: {
+  attemptId: string;
+}): Promise<void> {
   const now = ctx.app.now();
   await ctx.db
     .update(schema.examAttempts)
@@ -1821,6 +1882,1417 @@ describe("D2.7 claim × engine paths (Acceptance 25)", () => {
       });
       expect(result.engineResult).toBe(true);
       await expectClaimConverged(fixture.examId, requestId, result);
+    },
+  );
+});
+
+// ── D7 launch lock-order pairs (ADR-031 D14 :2115-2119, #645 C4.4) ──────
+//
+// The federated launch is the third exam-row writer beside clearance and the
+// D2.7 commands: the launch transaction locks 考试行 → 签发方 → 考试绑定 →
+// 身份绑定/考生档案 → 会话 (D7 :1342-1343). These pairs force the two
+// serialization points the matrix names for this slice:
+//
+//   launch × clearance — the exam row serializes a launch against a
+//   roster-enable clearance;
+//   launch × launch — the candidate-profile row serializes two launches for
+//   the same candidate (even across issuers);
+//   clearance × provisional redemption — the Mode C pair the matrix lists
+//   that this file previously lacked.
+
+const LAUNCH_KEY_PAIR = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const LAUNCH_PRIVATE = LAUNCH_KEY_PAIR.privateKey.export({
+  type: "pkcs8",
+  format: "pem",
+}) as string;
+const LAUNCH_PUBLIC = LAUNCH_KEY_PAIR.publicKey.export({
+  type: "spki",
+  format: "pem",
+}) as string;
+
+interface LaunchFixture {
+  examId: string;
+  issuerId: string;
+  issuerKey: string;
+  subject: string;
+  externalExamKey: string;
+  profileId: string;
+  bindingId: string;
+  grantToken: string;
+}
+
+async function prepareLaunchCandidate(
+  overrides: { interruptionTimePolicy?: "strict" | "operator_incident" } = {},
+): Promise<LaunchFixture> {
+  const examId = await seedExam(overrides);
+  const issuerKey = `lock-launch-${randomUUID().slice(0, 10)}`;
+  const issuer = await createExternalIssuerRepo(ctx.db).create(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    {
+      issuerKey,
+      displayName: "Lock Order Upstream",
+      algorithm: "RS256",
+      publicKey: LAUNCH_PUBLIC,
+      keyFingerprint: hashToken(LAUNCH_PUBLIC),
+    },
+  );
+  const subject = `lock-launch-subject-${randomUUID().slice(0, 8)}`;
+  const profile = await createCandidateRepo(ctx.db).createUnboundProfile(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    { source: "federated", now: ctx.app.now() },
+  );
+  const binding = await createExternalIdentityBindingRepo(ctx.db).create(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    {
+      issuerId: issuer.id,
+      externalSubject: subject,
+      candidateProfileId: profile.id,
+      origin: "staff",
+      createdBy: ctx.admin.id,
+    },
+  );
+  await createEnrollmentRepo(ctx.db).ensureAssigned(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    { examId, candidateId: profile.id, now: ctx.app.now() },
+  );
+  const examBinding = await createExternalExamBindingRepo(ctx.db).create(
+    {
+      actorId: ctx.admin.id,
+      organizationId: ctx.org.id,
+      role: "Admin",
+      permissions: [],
+      sessionId: "seed",
+      targetOrganizationId: ctx.org.id,
+    } satisfies RequestContext,
+    {
+      issuerId: issuer.id,
+      externalExamKey: `lock-exam-key-${randomUUID().slice(0, 8)}`,
+      examId,
+      allowJitEnrollment: false,
+      createdBy: ctx.admin.id,
+    },
+  );
+
+  const nowSec = Math.floor(ctx.app.now().getTime() / 1000);
+  const payload = {
+    iss: issuerKey,
+    sub: subject,
+    aud: "launch-lock-order.exam.internal",
+    iat: nowSec,
+    exp: nowSec + 120,
+    jti: `jti-${randomUUID().replace(/-/g, "")}`,
+    exam_key: examBinding.externalExamKey,
+  };
+  const signingInput = `${Buffer.from(JSON.stringify({ alg: "RS256", typ: "exam-launch+jwt" })).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(signingInput);
+  const grantToken = `${signingInput}.${Buffer.from(signer.sign(LAUNCH_PRIVATE)).toString("base64url")}`;
+  return {
+    examId,
+    issuerId: issuer.id,
+    issuerKey,
+    subject,
+    externalExamKey: examBinding.externalExamKey,
+    profileId: binding.candidateProfileId,
+    bindingId: binding.id,
+    grantToken,
+  };
+}
+
+function launchFederated(grantToken: string) {
+  return ctx.app.inject({
+    method: "POST",
+    url: "/api/federation/launch",
+    payload: { grant: grantToken },
+  });
+}
+
+interface HeldRowLock {
+  locked: Deferred<void>;
+  release: () => void;
+  done: Promise<unknown>;
+}
+
+/** Parks a dedicated connection holding a candidate_profiles row FOR UPDATE. */
+function holdProfileRow(profileId: string): HeldRowLock {
+  const locked = createDeferred<void>("profile row locked");
+  const releaseGate = createDeferred<void>("profile row released");
+  const run = async () => {
+    await sideConn.db.transaction(async (tx) => {
+      await tx.execute(
+        sql.raw(
+          `select id from candidate_profiles where id = '${profileId}' for update`,
+        ),
+      );
+      locked.resolve();
+      await releaseGate.promise;
+    });
+  };
+  const done = run();
+  done.catch(() => undefined);
+  return {
+    locked,
+    release: () => releaseGate.resolve(),
+    done,
+  };
+}
+
+/**
+ * requireExamLockWait generalized to any lock needle: `command` must be
+ * observed WAITING on a row matching `needle` before the holder releases.
+ */
+async function requireRowLockWait(
+  command: Promise<{ statusCode: number; body: string }>,
+  holder: HeldRowLock,
+  needle: string,
+): Promise<{ statusCode: number; body: string }> {
+  await holder.locked.promise;
+  const settled = command.then((response) => ({
+    kind: "done" as const,
+    response,
+  }));
+  const waiting = waitForLockWait(needle).then(() => ({
+    kind: "wait" as const,
+  }));
+  try {
+    const outcome = await Promise.race([settled, waiting]);
+    expect(
+      outcome.kind,
+      `command must wait on the held ${needle} row (D7 unified lock order)`,
+    ).toBe("wait");
+  } finally {
+    holder.release();
+  }
+  return command;
+}
+
+describe("D7 launch lock-order pairs (ADR-031 D14 :2115-2119, C4.4)", () => {
+  it(
+    "clearance × provisional redemption: the waiting redemption converges behind the clearance",
+    { timeout: 20_000 },
+    async () => {
+      const examId = await seedExam();
+      const issue = await ctx.app.inject({
+        method: "POST",
+        url: `/api/exams/${examId}/admission-credentials`,
+        payload: {
+          kind: "provisional",
+          operationId: `op-${randomUUID()}`,
+          ttlSeconds: 3_600,
+        },
+        ...adminCookies(),
+      });
+      expect(issue.statusCode, issue.body).toBe(201);
+      const token = issue.json().token as string;
+
+      const holder = holdExamRow({ examId, mode: "no key update" });
+      try {
+        const response = await requireExamLockWait(
+          ctx.app.inject({
+            method: "POST",
+            url: "/api/admission-sessions/redeem",
+            payload: { token },
+          }),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        expect(await sessionRows(examId)).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "launch × clearance: the launch waits on the exam row held by the clearance",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const holder = holdExamRow({
+        examId: fixture.examId,
+        mode: "no key update",
+      });
+      try {
+        const response = await requireExamLockWait(
+          launchFederated(fixture.grantToken),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        const sessions = await sessionRows(fixture.examId);
+        expect(sessions).toHaveLength(1);
+        expect(sessions[0]!.launchGrantId).not.toBeNull();
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "launch × launch: the second launch for the same candidate waits on the profile row",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const holder = holdProfileRow(fixture.profileId);
+      try {
+        const response = await requireRowLockWait(
+          launchFederated(fixture.grantToken),
+          holder,
+          'from "candidate_profiles"',
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        const sessions = await sessionRows(fixture.examId);
+        expect(sessions).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+});
+
+// ── C4.5 binding-command lock-order pairs (ADR-031 D14 :2115-2119) ───────
+//
+// The D5.2 exam-binding commands and the D5.1 identity commands join the
+// unified order (考试行 → 签发方 → 考试绑定 → 身份绑定 → 考生档案):
+//
+//   D5.2 exam-binding create/update/revoke — 考试行 → 签发方 → 绑定行 (:1351)
+//   D5.1 bind — 签发方 → 身份绑定 → 目标档案; unbind — 签发方 → 身份绑定 (:1349-1350)
+//   D5.1 rebind review — 签发方 → 身份绑定 → 目标/来源档案 (:1352)
+//
+// The matrix's outcome contract (:2121): every pair converges with a success
+// or a same-shape 409/200/401 — never a 500, never a deadlock timeout — and
+// the bind/rebind × launch pairs additionally must not surface a generic
+// 409 RESOURCE_CONFLICT: a bind that loses the race resolves to the named
+// EXTERNAL_IDENTITY_CONFLICT (READ COMMITTED, D5.1 :1059-1060).
+//
+// RED: routes/integrationAdmin.ts does not exist and no identity-binding
+// command route is registered, so every command below answers the canonical
+// unmatched-request 404 today — the missing endpoint IS the red.
+
+function lockSeedCtx(): RequestContext {
+  return {
+    actorId: ctx.admin.id,
+    organizationId: ctx.org.id,
+    role: "Admin",
+    permissions: [],
+    sessionId: "seed",
+    targetOrganizationId: ctx.org.id,
+  } satisfies RequestContext;
+}
+
+function reviewerCookies() {
+  return { cookies: { "auth-token": reviewerToken } };
+}
+
+function signLaunchGrant(
+  issuerKey: string,
+  subject: string,
+  examKey: string,
+): string {
+  const nowSec = Math.floor(ctx.app.now().getTime() / 1000);
+  const payload = {
+    iss: issuerKey,
+    sub: subject,
+    aud: "launch-lock-order.exam.internal",
+    iat: nowSec,
+    exp: nowSec + 120,
+    jti: `jti-${randomUUID().replace(/-/g, "")}`,
+    exam_key: examKey,
+  };
+  const signingInput = `${Buffer.from(JSON.stringify({ alg: "RS256", typ: "exam-launch+jwt" })).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(signingInput);
+  return `${signingInput}.${Buffer.from(signer.sign(LAUNCH_PRIVATE)).toString("base64url")}`;
+}
+
+async function seedLockIssuer(): Promise<{
+  issuerId: string;
+  issuerKey: string;
+}> {
+  const issuerKey = `lock-bind-${randomUUID().slice(0, 10)}`;
+  const issuer = await createExternalIssuerRepo(ctx.db).create(lockSeedCtx(), {
+    issuerKey,
+    displayName: `Lock Binding Upstream ${issuerKey.slice(-4)}`,
+    algorithm: "RS256",
+    publicKey: LAUNCH_PUBLIC,
+    keyFingerprint: hashToken(LAUNCH_PUBLIC),
+  });
+  return { issuerId: issuer.id, issuerKey };
+}
+
+/** Parks a dedicated connection holding the issuer row FOR NO KEY UPDATE:
+ * blocks the commands' explicit issuer-row lock while leaving FK KEY SHARE
+ * inserts alone (the claim × exam-row discriminator). */
+function holdIssuerRow(issuerId: string): HeldRowLock {
+  const locked = createDeferred<void>("issuer row locked");
+  const releaseGate = createDeferred<void>("issuer row released");
+  const run = async () => {
+    await sideConn.db.transaction(async (tx) => {
+      await tx.execute(
+        sql.raw(
+          `select id from external_issuers where id = '${issuerId}' for no key update`,
+        ),
+      );
+      locked.resolve();
+      await releaseGate.promise;
+    });
+  };
+  const done = run();
+  done.catch(() => undefined);
+  return {
+    locked,
+    release: () => releaseGate.resolve(),
+    done,
+  };
+}
+
+describe("C4.5 exam-binding command × clearance/launch pairs (ADR-031 D14 :2115-2119)", () => {
+  function createExamBinding(examId: string, issuerId: string) {
+    return ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/issuers/${issuerId}/exam-bindings`,
+      payload: { externalExamKey: `pair-${randomUUID().slice(0, 8)}`, examId },
+      ...adminCookies(),
+    });
+  }
+
+  function updateExamBinding(bindingId: string) {
+    return ctx.app.inject({
+      method: "PATCH",
+      url: `/api/integration/exam-bindings/${bindingId}`,
+      payload: { allowJitEnrollment: true },
+      ...adminCookies(),
+    });
+  }
+
+  function revokeExamBinding(bindingId: string) {
+    return ctx.app.inject({
+      method: "DELETE",
+      url: `/api/integration/exam-bindings/${bindingId}`,
+      ...adminCookies(),
+    });
+  }
+
+  /** A second issuer on the SAME exam (multi-issuer bindings are legal). */
+  async function seedSecondIssuerWithBinding(examId: string): Promise<{
+    issuerId: string;
+    bindingId: string;
+  }> {
+    const { issuerId } = await seedLockIssuer();
+    const binding = await createExternalExamBindingRepo(ctx.db).create(
+      lockSeedCtx(),
+      {
+        issuerId,
+        externalExamKey: `second-${randomUUID().slice(0, 8)}`,
+        examId,
+        allowJitEnrollment: false,
+        createdBy: ctx.admin.id,
+      },
+    );
+    return { issuerId, bindingId: binding.id };
+  }
+
+  it(
+    "exam-binding create × clearance: the create waits on the held exam row and the committed roster flag rejects it",
+    { timeout: 20_000 },
+    async () => {
+      const examId = await seedExam();
+      const { issuerId } = await seedLockIssuer();
+      const holder = holdExamRow({
+        examId,
+        mode: "no key update",
+        enableRosterAdmission: true,
+      });
+      try {
+        const response = await requireExamLockWait(
+          createExamBinding(examId, issuerId),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBe(409);
+        const actives = await ctx.db
+          .select()
+          .from(schema.externalExamBindings)
+          .where(eq(schema.externalExamBindings.issuerId, issuerId));
+        expect(actives).toHaveLength(0);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "exam-binding update × clearance: the update waits on the held exam row and converges without a 500",
+    { timeout: 20_000 },
+    async () => {
+      const examId = await seedExam();
+      const second = await seedSecondIssuerWithBinding(examId);
+      const holder = holdExamRow({
+        examId,
+        mode: "no key update",
+        enableRosterAdmission: true,
+      });
+      try {
+        const response = await requireExamLockWait(
+          updateExamBinding(second.bindingId),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBeLessThan(500);
+        expect([200, 409]).toContain(response.statusCode);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "exam-binding revoke × clearance: the revoke waits on the held exam row and converges without a 500",
+    { timeout: 20_000 },
+    async () => {
+      const examId = await seedExam();
+      const second = await seedSecondIssuerWithBinding(examId);
+      const holder = holdExamRow({
+        examId,
+        mode: "no key update",
+        enableRosterAdmission: true,
+      });
+      try {
+        const response = await requireExamLockWait(
+          revokeExamBinding(second.bindingId),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBeLessThan(500);
+        expect([200, 409]).toContain(response.statusCode);
+        const rows = await ctx.db
+          .select()
+          .from(schema.externalExamBindings)
+          .where(eq(schema.externalExamBindings.id, second.bindingId));
+        expect(rows[0]!.status).toBe(
+          response.statusCode === 200 ? "revoked" : "active",
+        );
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "exam-binding create × launch: the create waits on the exam row, then the launch converges",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const holder = holdExamRow({
+        examId: fixture.examId,
+        mode: "no key update",
+      });
+      let createResponse: { statusCode: number; body: string };
+      try {
+        createResponse = await requireExamLockWait(
+          createExamBinding(fixture.examId, (await seedLockIssuer()).issuerId),
+          holder,
+        );
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+      expect(createResponse.statusCode, createResponse.body).toBe(201);
+      const launchResponse = await launchFederated(fixture.grantToken);
+      expect(launchResponse.statusCode, launchResponse.body).toBe(200);
+      const sessions = await sessionRows(fixture.examId);
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0]!.launchGrantId).not.toBeNull();
+    },
+  );
+
+  it(
+    "exam-binding update × launch: the update waits on the exam row, then the launch converges",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const second = await seedSecondIssuerWithBinding(fixture.examId);
+      const holder = holdExamRow({
+        examId: fixture.examId,
+        mode: "no key update",
+      });
+      let updateResponse: { statusCode: number; body: string };
+      try {
+        updateResponse = await requireExamLockWait(
+          updateExamBinding(second.bindingId),
+          holder,
+        );
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+      expect(updateResponse.statusCode, updateResponse.body).toBe(200);
+      const launchResponse = await launchFederated(fixture.grantToken);
+      expect(launchResponse.statusCode, launchResponse.body).toBe(200);
+      expect(await sessionRows(fixture.examId)).toHaveLength(1);
+    },
+  );
+
+  it(
+    "exam-binding revoke × launch: the revoke waits on the exam row, then the launch converges",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const second = await seedSecondIssuerWithBinding(fixture.examId);
+      const holder = holdExamRow({
+        examId: fixture.examId,
+        mode: "no key update",
+      });
+      let revokeResponse: { statusCode: number; body: string };
+      try {
+        revokeResponse = await requireExamLockWait(
+          revokeExamBinding(second.bindingId),
+          holder,
+        );
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+      expect(revokeResponse.statusCode, revokeResponse.body).toBe(200);
+      const launchResponse = await launchFederated(fixture.grantToken);
+      expect(launchResponse.statusCode, launchResponse.body).toBe(200);
+      expect(await sessionRows(fixture.examId)).toHaveLength(1);
+    },
+  );
+});
+
+describe("C4.5 identity command × launch pairs (ADR-031 D14 :2115-2119)", () => {
+  function bindExternalIdentity(
+    profileId: string,
+    issuerId: string,
+    subject: string,
+  ) {
+    return ctx.app.inject({
+      method: "POST",
+      url: `/api/candidates/${profileId}/external-identities`,
+      payload: { issuerId, externalSubject: subject, basis: "锁序并发办理" },
+      ...adminCookies(),
+    });
+  }
+
+  function unbindExternalIdentity(profileId: string, bindingId: string) {
+    return ctx.app.inject({
+      method: "POST",
+      url: `/api/candidates/${profileId}/external-identities/${bindingId}/unbind`,
+      payload: { basis: "锁序并发解除" },
+      ...adminCookies(),
+    });
+  }
+
+  function approveRebind(requestId: string) {
+    return ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/identity-binding-rebind-requests/${requestId}/approve`,
+      payload: {},
+      ...reviewerCookies(),
+    });
+  }
+
+  async function activeBindingCandidates(
+    issuerId: string,
+    subject: string,
+  ): Promise<string[]> {
+    const actives = await ctx.db
+      .select()
+      .from(schema.externalIdentityBindings)
+      .where(
+        and(
+          eq(schema.externalIdentityBindings.issuerId, issuerId),
+          eq(schema.externalIdentityBindings.externalSubject, subject),
+          eq(schema.externalIdentityBindings.status, "active"),
+        ),
+      );
+    return actives.map((row) => row.candidateProfileId);
+  }
+
+  it(
+    "bind × launch: a JIT entry and a staff bind for the same subject converge with no RESOURCE_CONFLICT",
+    { timeout: 30_000 },
+    async () => {
+      const examId = await seedExam();
+      const { issuerId, issuerKey } = await seedLockIssuer();
+      // JIT dual-authorized: both flags on (D6 :1193-1197).
+      await ctx.db
+        .update(schema.externalIssuers)
+        .set({ allowJit: true })
+        .where(eq(schema.externalIssuers.id, issuerId));
+      const examBinding = await createExternalExamBindingRepo(ctx.db).create(
+        lockSeedCtx(),
+        {
+          issuerId,
+          externalExamKey: `jit-${randomUUID().slice(0, 8)}`,
+          examId,
+          allowJitEnrollment: true,
+          createdBy: ctx.admin.id,
+        },
+      );
+      const subject = `pair-bind-${randomUUID().slice(0, 8)}`;
+      const profile = await createCandidateRepo(ctx.db).createUnboundProfile(
+        lockSeedCtx(),
+        { source: "federated", now: ctx.app.now() },
+      );
+      // The `iss` claim is the issuer KEY, never the row id (D4.1/D4.2).
+      const grantToken = signLaunchGrant(
+        issuerKey,
+        subject,
+        examBinding.externalExamKey,
+      );
+
+      const holder = holdIssuerRow(issuerId);
+      await holder.locked.promise;
+      const bindPromise = bindExternalIdentity(profile.id, issuerId, subject);
+      bindPromise.catch(() => undefined);
+      let launchPromise: Promise<{ statusCode: number; body: string }>;
+      try {
+        await waitForLockWait('from "external_issuers"');
+        launchPromise = launchFederated(grantToken);
+        launchPromise.catch(() => undefined);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+      const [bindResponse, launchResponse] = await Promise.all([
+        bindPromise,
+        launchPromise,
+      ]);
+      expect(bindResponse.statusCode, bindResponse.body).toBeLessThan(500);
+      expect(launchResponse.statusCode, launchResponse.body).toBe(200);
+      if (bindResponse.statusCode === 409) {
+        // The launch's JIT insert won; the waiting bind must resolve to the
+        // NAMED conflict — never a generic RESOURCE_CONFLICT or a 23505 leak.
+        expect(bindResponse.json().error.code).toBe(
+          "EXTERNAL_IDENTITY_CONFLICT",
+        );
+      } else {
+        expect(bindResponse.statusCode).toBe(201);
+      }
+      const candidates = await activeBindingCandidates(issuerId, subject);
+      expect(candidates).toHaveLength(1);
+      const sessions = await sessionRows(examId);
+      expect(sessions).toHaveLength(1);
+    },
+  );
+
+  it(
+    "unbind × launch: an entry and an unbind of the same binding converge without a 500",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const holder = holdIssuerRow(fixture.issuerId);
+      await holder.locked.promise;
+      const unbindPromise = unbindExternalIdentity(
+        fixture.profileId,
+        fixture.bindingId,
+      );
+      unbindPromise.catch(() => undefined);
+      let launchPromise: Promise<{ statusCode: number; body: string }>;
+      try {
+        await waitForLockWait('from "external_issuers"');
+        launchPromise = launchFederated(fixture.grantToken);
+        launchPromise.catch(() => undefined);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+      const [unbindResponse, launchResponse] = await Promise.all([
+        unbindPromise,
+        launchPromise,
+      ]);
+      expect(unbindResponse.statusCode, unbindResponse.body).toBeLessThan(500);
+      expect(launchResponse.statusCode, launchResponse.body).toBeLessThan(500);
+      expect([200, 409]).toContain(unbindResponse.statusCode);
+      expect([200, 401]).toContain(launchResponse.statusCode);
+      const sessions = await sessionRows(fixture.examId);
+      expect(sessions).toHaveLength(launchResponse.statusCode === 200 ? 1 : 0);
+      const rows = await ctx.db
+        .select()
+        .from(schema.externalIdentityBindings)
+        .where(eq(schema.externalIdentityBindings.id, fixture.bindingId));
+      expect(rows[0]!.status).toBe(
+        unbindResponse.statusCode === 200 ? "revoked" : "active",
+      );
+    },
+  );
+
+  it(
+    "rebind review × launch: the review and the entry converge on the rebound candidate without a 500",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchCandidate();
+      const toProfileId = await createCandidateRepo(
+        ctx.db,
+      ).createUnboundProfile(lockSeedCtx(), {
+        source: "federated",
+        now: ctx.app.now(),
+      });
+      // The rebind target is an enrolled candidate: after the review the
+      // launch resolves the active (subject → to) binding and takes the
+      // useExistingEnrollment verdict — this pair pins the LOCK ORDER, not
+      // the D6 no-enrollment reject arm.
+      await createEnrollmentRepo(ctx.db).ensureAssigned(lockSeedCtx(), {
+        examId: fixture.examId,
+        candidateId: toProfileId.id,
+        now: ctx.app.now(),
+      });
+      const request = await createExternalIdentityBindingRepo(
+        ctx.db,
+      ).createRebindRequest(lockSeedCtx(), {
+        identityBindingId: fixture.bindingId,
+        fromCandidateProfileId: fixture.profileId,
+        toCandidateProfileId: toProfileId.id,
+        requestedBy: ctx.admin.id,
+        requestedAt: ctx.app.now(),
+      });
+
+      const holder = holdIssuerRow(fixture.issuerId);
+      await holder.locked.promise;
+      const reviewPromise = approveRebind(request.id);
+      reviewPromise.catch(() => undefined);
+      let launchPromise: Promise<{ statusCode: number; body: string }>;
+      try {
+        await waitForLockWait('from "external_issuers"');
+        launchPromise = launchFederated(fixture.grantToken);
+        launchPromise.catch(() => undefined);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+      const [reviewResponse, launchResponse] = await Promise.all([
+        reviewPromise,
+        launchPromise,
+      ]);
+      expect(reviewResponse.statusCode, reviewResponse.body).toBeLessThan(500);
+      expect(launchResponse.statusCode, launchResponse.body).toBeLessThan(500);
+      expect(reviewResponse.statusCode).toBe(200);
+      expect(launchResponse.statusCode).toBe(200);
+      const candidates = await activeBindingCandidates(
+        fixture.issuerId,
+        fixture.subject,
+      );
+      expect(candidates).toEqual([toProfileId.id]);
+      const sessions = await sessionRows(fixture.examId);
+      expect(sessions).toHaveLength(1);
+      expect([fixture.profileId, toProfileId.id]).toContain(
+        sessions[0]!.candidateProfileId,
+      );
+      const requestRows = await ctx.db
+        .select()
+        .from(schema.externalIdentityRebindRequests)
+        .where(eq(schema.externalIdentityRebindRequests.id, request.id));
+      expect(requestRows[0]!.status).toBe("approved");
+    },
+  );
+});
+
+// ── D7.1 federated recovery lock-order pairs (ADR-031 D14 :2115-2119, C4.7)
+//
+// The federated handoff joins the SAME serialization points: confirm and
+// claim both take the unified order (考试行 → 签发方 → 考试绑定 → 身份绑定 →
+// 考生档案 → 会话, D7.1 :1467-1482), so a launch and an issuer disable each
+// serialize against them through the exam and issuer rows, and the claim's
+// `bound_attempt_id` insert keeps the SAME engine reverse edge as the D2.7
+// claim (D7 :1364-1398, Acceptance 25).
+//
+// RED: the confirm endpoint does not exist (unmatched-request 404) and the
+// claim has no federated branch (a launch_grant-carrying previous session
+// has no credential to copy, so today's claim aborts before any federated
+// re-check) — every pair below fails on that missing D7.1 path.
+//
+// Per the C4.7 scope these pairs prove the LOCK ORDER only; the visibility
+// semantics of a disabled issuer are C4.6's red tests.
+
+interface FederatedRecoveryFixture extends LaunchFixture {
+  sessionCookie: string;
+  sessionId: string;
+  launchGrantId: string;
+  attemptId: string;
+}
+
+async function prepareLaunchedFederatedCandidate(
+  overrides: { interruptionTimePolicy?: "strict" | "operator_incident" } = {},
+): Promise<FederatedRecoveryFixture> {
+  const base = await prepareLaunchCandidate(overrides);
+  const launched = await launchFederated(base.grantToken);
+  expect(launched.statusCode, launched.body).toBe(200);
+  const sessionCookie = cookieFrom(launched, "admission-session");
+  const session = (await sessionRows(base.examId))[0]!;
+  expect(session.launchGrantId).not.toBeNull();
+  const start = await ctx.app.inject({
+    method: "POST",
+    url: `/api/attempts/${base.examId}/start`,
+    cookies: { "admission-session": sessionCookie },
+  });
+  expect(start.statusCode, start.body).toBe(201);
+  return {
+    ...base,
+    sessionCookie,
+    sessionId: session.id,
+    launchGrantId: session.launchGrantId!,
+    attemptId: start.json().id as string,
+  };
+}
+
+/**
+ * Federated-shaped handoff request row (proposed by the admin, initiated by
+ * the device when `deviceTokenDigest` is set). The confirm/claim commands
+ * under test read exactly this row state.
+ */
+async function insertFederatedHandoffRequest(
+  fixture: Pick<FederatedRecoveryFixture, "examId" | "profileId" | "sessionId">,
+  options: { approved: boolean },
+): Promise<{ requestId: string; deviceToken: string }> {
+  const requestId = randomUUID();
+  const deviceToken = generateToken();
+  const now = ctx.app.now();
+  await ctx.db.insert(schema.admissionSessionRecoveryRequests).values({
+    id: requestId,
+    organizationId: ctx.org.id,
+    examId: fixture.examId,
+    rosterEntryId: null,
+    candidateProfileId: fixture.profileId,
+    previousSessionId: fixture.sessionId,
+    deviceTokenDigest: hashToken(deviceToken),
+    handoffCodeDigest: hashToken(`handoff-${randomUUID()}`),
+    requestedBy: ctx.admin.id,
+    expiresAt: new Date(now.getTime() + 5 * 60_000),
+    approvedAt: options.approved ? now : null,
+    approvedBy: options.approved ? ctx.admin.id : null,
+    consumedAt: null,
+    newSessionId: null,
+    verificationBasis: options.approved ? "考务现场核验" : null,
+    createdAt: now,
+    updatedAt: now,
+  } as never);
+  if (options.approved) {
+    // The real confirm revokes the candidate's sessions in the SAME
+    // transaction that approves; an approved-but-unclaimed fixture row must
+    // mirror that state or the claim's insert hits the federated
+    // single-active unique index.
+    await ctx.db
+      .update(schema.admissionSessions)
+      .set({ revokedAt: now })
+      .where(eq(schema.admissionSessions.id, fixture.sessionId));
+  }
+  return { requestId, deviceToken };
+}
+
+/** The confirm's reviewer is the authenticated caller and must differ from
+ * the row's proposer (the admin) — hence the second admin's cookies. */
+function confirmHandoff(requestId: string, examId: string) {
+  return ctx.app.inject({
+    method: "POST",
+    url: `/api/exams/${examId}/admission-sessions/recovery-requests/${requestId}/confirm`,
+    payload: { verificationBasis: "考务现场核验持票人" },
+    ...reviewerCookies(),
+  });
+}
+
+/**
+ * The federated claim MUST deliver here: the fixture leaves every re-check
+ * green (federated origin, issuer enabled, both bindings active, exam open,
+ * no roster flag), so the only acceptable convergence is a 200 whose new
+ * session copies the ORIGINAL launch grant — a 409 means the federated
+ * branch mis-rejected.
+ */
+async function expectFederatedClaimConverged(
+  fixture: FederatedRecoveryFixture,
+  requestId: string,
+  claimResponse: { statusCode: number; body: string },
+): Promise<void> {
+  expect(claimResponse.statusCode, claimResponse.body).toBe(200);
+  const sessions = await sessionRows(fixture.examId);
+  expect(sessions).toHaveLength(2);
+  const replacement = sessions.find((entry) => entry.id !== fixture.sessionId)!;
+  expect(replacement.launchGrantId).toBe(fixture.launchGrantId);
+  expect(replacement.createdByCredentialId).toBeNull();
+  const rows = await recoveryRows(fixture.examId);
+  expect(rows.filter((entry) => entry.consumedAt !== null)).toHaveLength(1);
+  await ctx.drainAuditWritesStrict();
+  const audits = (
+    await ctx.db
+      .select()
+      .from(schema.auditLogs)
+      .where(eq(schema.auditLogs.action, "admission.session.reissue"))
+  ).filter(
+    (entry) =>
+      (entry.metadata as Record<string, unknown>).recoveryRequestId ===
+      requestId,
+  );
+  expect(audits).toHaveLength(1);
+}
+
+describe("D7.1 federated recovery lock-order pairs (ADR-031 D14 :2115-2119, C4.7)", () => {
+  it(
+    "launch × D7.1 confirm: the confirm waits on the exam row held by the launch serialization point",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      const { requestId } = await insertFederatedHandoffRequest(fixture, {
+        approved: false,
+      });
+      const holder = holdExamRow({
+        examId: fixture.examId,
+        mode: "no key update",
+      });
+      try {
+        const response = await requireExamLockWait(
+          confirmHandoff(requestId, fixture.examId),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        const row = (await recoveryRows(fixture.examId)).find(
+          (entry) => entry.id === requestId,
+        )!;
+        expect(row.approvedAt).not.toBeNull();
+        expect(row.approvedBy).not.toBe(ctx.admin.id);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "launch × D7.1 claim: the federated claim waits on the exam row and copies the launch grant",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const holder = holdExamRow({
+        examId: fixture.examId,
+        mode: "no key update",
+      });
+      try {
+        const response = await requireExamLockWait(
+          claim(requestId, deviceToken),
+          holder,
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        await expectFederatedClaimConverged(fixture, requestId, response);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "D7.1 confirm × issuer disable: the confirm waits on the issuer row",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      const { requestId } = await insertFederatedHandoffRequest(fixture, {
+        approved: false,
+      });
+      const holder = holdIssuerRow(fixture.issuerId);
+      try {
+        const response = await requireRowLockWait(
+          confirmHandoff(requestId, fixture.examId),
+          holder,
+          'from "external_issuers"',
+        );
+        expect(response.statusCode, response.body).toBe(200);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "D7.1 claim × issuer disable: the federated claim waits on the issuer row and copies the launch grant",
+    { timeout: 20_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const holder = holdIssuerRow(fixture.issuerId);
+      try {
+        const response = await requireRowLockWait(
+          claim(requestId, deviceToken),
+          holder,
+          'from "external_issuers"',
+        );
+        expect(response.statusCode, response.body).toBe(200);
+        await expectFederatedClaimConverged(fixture, requestId, response);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+    },
+  );
+
+  it(
+    "federated claim × deadline sweep (Exam FOR UPDATE) converges after the reverse edge",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const result = await raceClaimWithEngine({
+        fixture,
+        requestId,
+        deviceToken,
+        key: 743011,
+        engine: () =>
+          autoSubmitAndGrade(
+            sideConn.db,
+            engineRequestCtx(),
+            fixture.attemptId,
+            ctx.app.now(),
+          ),
+      });
+      expect(result.engineResult).toBe(false);
+      await expectFederatedClaimConverged(
+        fixture,
+        requestId,
+        result.claimResponse,
+      );
+    },
+  );
+
+  it(
+    "federated claim × lease takeover execution (Exam FOR UPDATE) converges after the reverse edge",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const result = await raceClaimWithEngine({
+        fixture,
+        requestId,
+        deviceToken,
+        key: 743012,
+        engine: () =>
+          takeoverAttemptLease(
+            sideConn.db,
+            engineRequestCtx(),
+            {
+              attemptId: fixture.attemptId,
+              operationId: randomUUID(),
+              mode: "revoke",
+              expectedGeneration: 0,
+              requestId: null,
+              basis: "D7.1 lock-order seam",
+              now: ctx.app.now(),
+            },
+            { audit: { request: auditRequest() } },
+          ),
+      });
+      expect((result.engineResult as { disposition: string }).disposition).toBe(
+        "applied",
+      );
+      await expectFederatedClaimConverged(
+        fixture,
+        requestId,
+        result.claimResponse,
+      );
+    },
+  );
+
+  it(
+    "federated claim × operator authorization (Exam FOR UPDATE) converges after the reverse edge",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate({
+        interruptionTimePolicy: "operator_incident",
+      });
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const result = await raceClaimWithEngine({
+        fixture,
+        requestId,
+        deviceToken,
+        key: 743013,
+        engine: () =>
+          executeInTransaction(sideConn.db, async (tx) => {
+            const tenant = engineTenantCtx();
+            const { exams, enrollments, attempts } = createExamEngineRepos(
+              {
+                examRepo: createExamRepo(tx),
+                attemptRepo: createAttemptRepo(tx),
+                enrollmentRepo: createEnrollmentRepo(tx),
+              },
+              tenant,
+            );
+            const capability = await lockEnrollmentAndAttempt(
+              enrollments,
+              attempts,
+              fixture.attemptId,
+            );
+            return grantAttemptTime(
+              exams,
+              attempts,
+              enrollments,
+              createInterruptionEpisodeRepoAdapter(
+                createAttemptInterruptionRepo(tx),
+                tenant,
+              ),
+              createInterruptionEventRepoAdapter(
+                createAttemptInterruptionEventRepo(tx),
+                tenant,
+              ),
+              createTimeAdjustmentRepoAdapter(
+                createAttemptTimeAdjustmentRepo(tx),
+                tenant,
+              ),
+              createGradingWorksetRepoAdapter(
+                createAttemptGradingEntryRepo(tx),
+                tenant,
+              ),
+              null,
+              capability,
+              {
+                attemptId: fixture.attemptId,
+                operationId: randomUUID(),
+                addedSeconds: 60,
+                actorId: ctx.admin.id,
+                now: ctx.app.now(),
+                reasonCode: "seam_grant",
+                reasonText: "D7.1 lock-order seam",
+              },
+            );
+          }),
+      });
+      expect((result.engineResult as { outcome: string }).outcome).toBe(
+        "granted",
+      );
+      await expectFederatedClaimConverged(
+        fixture,
+        requestId,
+        result.claimResponse,
+      );
+    },
+  );
+
+  it(
+    "federated claim × interruption restore (Exam FOR UPDATE) converges after the reverse edge",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      await disruptFixture(fixture);
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const result = await raceClaimWithEngine({
+        fixture,
+        requestId,
+        deviceToken,
+        key: 743014,
+        engine: () =>
+          executeInTransaction(sideConn.db, async (tx) => {
+            const tenant = engineTenantCtx();
+            const { exams, enrollments, attempts } = createExamEngineRepos(
+              {
+                examRepo: createExamRepo(tx),
+                attemptRepo: createAttemptRepo(tx),
+                enrollmentRepo: createEnrollmentRepo(tx),
+              },
+              tenant,
+            );
+            const capability = await lockEnrollmentAndAttempt(
+              enrollments,
+              attempts,
+              fixture.attemptId,
+            );
+            return restoreInterruptedAttempt(
+              exams,
+              attempts,
+              enrollments,
+              createInterruptionEpisodeRepoAdapter(
+                createAttemptInterruptionRepo(tx),
+                tenant,
+              ),
+              createInterruptionEventRepoAdapter(
+                createAttemptInterruptionEventRepo(tx),
+                tenant,
+              ),
+              createTimeAdjustmentRepoAdapter(
+                createAttemptTimeAdjustmentRepo(tx),
+                tenant,
+              ),
+              createGradingWorksetRepoAdapter(
+                createAttemptGradingEntryRepo(tx),
+                tenant,
+              ),
+              capability,
+              ctx.app.now(),
+            );
+          }),
+      });
+      expect((result.engineResult as { lifecycle: string }).lifecycle).toBe(
+        "restored",
+      );
+      await expectFederatedClaimConverged(
+        fixture,
+        requestId,
+        result.claimResponse,
+      );
+    },
+  );
+
+  it(
+    "federated claim × save/restore deadline reconciliation (Exam FOR SHARE) converges after the reverse edge",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const result = await raceClaimWithEngine({
+        fixture,
+        requestId,
+        deviceToken,
+        key: 743015,
+        engine: () =>
+          executeInTransaction(sideConn.db, async (tx) => {
+            const tenant = engineTenantCtx();
+            const { exams, enrollments, attempts } = createExamEngineRepos(
+              {
+                examRepo: createExamRepo(tx),
+                attemptRepo: createAttemptRepo(tx),
+                enrollmentRepo: createEnrollmentRepo(tx),
+              },
+              tenant,
+            );
+            const capability = await lockEnrollmentAndAttempt(
+              enrollments,
+              attempts,
+              fixture.attemptId,
+            );
+            return prepareReconciledAttemptMutation(
+              exams,
+              enrollments,
+              attempts,
+              createGradingWorksetRepoAdapter(
+                createAttemptGradingEntryRepo(tx),
+                tenant,
+              ),
+              capability,
+              ctx.app.now(),
+              {
+                mode: "none",
+                episodeRepo: createInterruptionEpisodeRepoAdapter(
+                  createAttemptInterruptionRepo(tx),
+                  tenant,
+                ),
+                eventRepo: createInterruptionEventRepoAdapter(
+                  createAttemptInterruptionEventRepo(tx),
+                  tenant,
+                ),
+              },
+            );
+          }),
+      });
+      expect(
+        (result.engineResult as { attempt: { id: string } }).attempt.id,
+      ).toBe(fixture.attemptId);
+      await expectFederatedClaimConverged(
+        fixture,
+        requestId,
+        result.claimResponse,
+      );
+    },
+  );
+
+  it(
+    "federated claim × terminal grading (Exam FOR SHARE) converges after the reverse edge",
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await prepareLaunchedFederatedCandidate();
+      await markAttemptSubmitted(fixture);
+      const { requestId, deviceToken } = await insertFederatedHandoffRequest(
+        fixture,
+        { approved: true },
+      );
+      const result = await raceClaimWithEngine({
+        fixture,
+        requestId,
+        deviceToken,
+        key: 743016,
+        engine: () =>
+          executeInTransaction(sideConn.db, async (tx) => {
+            const tenant = engineTenantCtx();
+            const { exams, enrollments, attempts } = createExamEngineRepos(
+              {
+                examRepo: createExamRepo(tx),
+                attemptRepo: createAttemptRepo(tx),
+                enrollmentRepo: createEnrollmentRepo(tx),
+              },
+              tenant,
+            );
+            const capability = await lockEnrollmentAndAttempt(
+              enrollments,
+              attempts,
+              fixture.attemptId,
+            );
+            return finalizeGrading(
+              enrollments,
+              attempts,
+              exams,
+              createGradingWorksetRepoAdapter(
+                createAttemptGradingEntryRepo(tx),
+                tenant,
+              ),
+              capability,
+              ctx.app.now(),
+            );
+          }),
+      });
+      expect(result.engineResult).toBe(true);
+      await expectFederatedClaimConverged(
+        fixture,
+        requestId,
+        result.claimResponse,
+      );
     },
   );
 });

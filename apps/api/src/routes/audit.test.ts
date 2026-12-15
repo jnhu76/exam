@@ -1361,4 +1361,94 @@ describe("audit log baseline (S06-lite)", () => {
       expect(ambiguousItem!.actorName).not.toBe("审计歧义快照乙");
     });
   });
+
+  describe("issuer actor display names (ADR-031 D12 :1907-1910)", () => {
+    const TARGET_TYPE = "issuer_actor_display";
+    const NOW = new Date("2026-02-01T00:00:00.000Z");
+    let resolvableIssuerId: string;
+    let missingIssuerId: string;
+
+    function issuerActorId(issuerId: string): string {
+      return `issuer:${issuerId}`;
+    }
+
+    beforeAll(async () => {
+      resolvableIssuerId = crypto.randomUUID();
+      missingIssuerId = crypto.randomUUID();
+      await ctx.db.insert(schema.externalIssuers).values({
+        id: resolvableIssuerId,
+        organizationId: orgId,
+        issuerKey: `audit-issuer-${resolvableIssuerId.slice(0, 8)}`,
+        displayName: "集成上游签发方",
+        algorithm: "RS256",
+        publicKey: "-----BEGIN PUBLIC KEY-----\nseed\n-----END PUBLIC KEY-----",
+        keyFingerprint: "seed-fingerprint",
+        status: "enabled",
+        allowJit: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      await ctx.db.insert(schema.auditLogs).values(
+        [resolvableIssuerId, missingIssuerId].map((issuerId) => ({
+          id: crypto.randomUUID(),
+          organizationId: orgId,
+          actorId: issuerActorId(issuerId),
+          action: "integration.jit.provision",
+          targetType: TARGET_TYPE,
+          targetId: crypto.randomUUID(),
+          metadata: {},
+          createdAt: NOW,
+        })),
+      );
+    });
+
+    afterAll(async () => {
+      await ctx.db
+        .delete(schema.auditLogs)
+        .where(eq(schema.auditLogs.targetType, TARGET_TYPE));
+      await ctx.db
+        .delete(schema.externalIssuers)
+        .where(eq(schema.externalIssuers.id, resolvableIssuerId));
+    });
+
+    it("renders issuer actors as display_name, keeps an explicit placeholder for an unresolvable issuer, and never leaks the raw UUID", async () => {
+      const response = await ctx.app.inject({
+        method: "GET",
+        url: `/api/admin/audit-logs?targetType=${TARGET_TYPE}&limit=100`,
+        cookies: { "auth-token": adminToken },
+      });
+      expect(response.statusCode).toBe(200);
+      const items = response.json().items as Array<{
+        actorId: string;
+        actorName: string | null;
+      }>;
+      const byActor = new Map(items.map((item) => [item.actorId, item]));
+
+      const resolvable = byActor.get(issuerActorId(resolvableIssuerId));
+      expect(resolvable).toBeDefined();
+      expect(resolvable!.actorName).toBe("集成上游签发方");
+
+      // An unresolvable issuer still renders the ROW with an explicit
+      // placeholder — never a dropped row, never the raw internal UUID
+      // exposed as a display name (D12 :1907-1910).
+      const missing = byActor.get(issuerActorId(missingIssuerId));
+      expect(
+        missing,
+        "the row must not be dropped when the actor name does not resolve",
+      ).toBeDefined();
+      expect(missing!.actorName).not.toBeNull();
+      expect(missing!.actorName).not.toContain(missingIssuerId);
+      expect(missing!.actorName).not.toBe(issuerActorId(missingIssuerId));
+    });
+
+    it("projects the same issuer display names into the CSV export", async () => {
+      const response = await ctx.app.inject({
+        method: "GET",
+        url: `/api/admin/audit-logs/export?targetType=${TARGET_TYPE}`,
+        cookies: { "auth-token": adminToken },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain("集成上游签发方");
+    });
+  });
 });

@@ -7,6 +7,7 @@ import { schema } from "../schema/pg.js";
 import { getWorkerScopedTestDb } from "../testDb.js";
 import { executeInTransaction, type Database } from "../types.js";
 import { createAdmissionSessionRepo } from "./admissionSessionRepo.js";
+import { createCandidateRepo } from "./candidateRepo.js";
 
 /**
  * ADR-031 D1 / D2.4 / D2.5 / D2.7 / SI6 / SI7 (#645, migration 0055) —
@@ -664,7 +665,7 @@ describe("admissionSessionRepo provisional storage (0055)", () => {
     ).resolves.toBe(false);
   });
 
-  it("still rejects a NULL created_by_credential_id at the repository boundary", async () => {
+  it("still rejects a zero-origin session (NULL credential now caught by the D1 grant_origin CHECK)", async () => {
     const examId = await createExam();
     const profileId = await createProfile("provisional");
     const now = new Date();
@@ -687,6 +688,140 @@ describe("admissionSessionRepo provisional storage (0055)", () => {
         () => null,
         (err) => err,
       );
-    expect(pgCode(rejected)).toBe("23502");
+    // ADR-031 D1 (0056): the column relaxed to nullable for the federated
+    // origin; a zero-origin session is still structurally impossible — now
+    // via admission_sessions_grant_origin instead of the NOT NULL constraint.
+    expect(pgCode(rejected)).toBe("23514");
+  });
+});
+
+describe("admissionSessionRepo federated origin (0056)", () => {
+  async function createIssuer(): Promise<string> {
+    const id = randomUUID();
+    const now = new Date();
+    await db.insert(schema.externalIssuers).values({
+      id,
+      organizationId: orgId,
+      issuerKey: `https://session-${id.slice(0, 8)}.example.com`,
+      displayName: "Session slice issuer",
+      algorithm: "RS256",
+      publicKey: "-----BEGIN PUBLIC KEY-----\nss\n-----END PUBLIC KEY-----",
+      keyFingerprint: randomUUID().replace(/-/g, "").repeat(2),
+      status: "enabled",
+      createdAt: now,
+      updatedAt: now,
+    });
+    return id;
+  }
+
+  async function createGrant(): Promise<string> {
+    const id = randomUUID();
+    const now = new Date();
+    await db.insert(schema.launchGrants).values({
+      id,
+      organizationId: orgId,
+      issuerId: await createIssuer(),
+      jti: `jti-${id.slice(0, 8)}`,
+      externalSubject: `subject-${id.slice(0, 8)}`,
+      externalExamKey: `exam-${id.slice(0, 8)}`,
+      examId: await createExam(),
+      candidateProfileId: null,
+      iat: now,
+      expiresAt: new Date(now.getTime() + 240_000),
+      consumedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return id;
+  }
+
+  it("creates a federated session: launch_grant_id set, no credential, kind derived as federated", async () => {
+    const examId = await createExam();
+    // D6 JIT creates the unbound profile with source 'federated' through the
+    // SAME repository write path as provisional admission.
+    const profile = await createCandidateRepo(db).createUnboundProfile(ctx, {
+      source: "federated",
+      now: new Date(),
+    });
+    const grantId = await createGrant();
+
+    const session = await repo().create(ctx, {
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: profile.id,
+      tokenDigest: digest(),
+      issuedAt: new Date(),
+      expiresAt: new Date(Date.now() + 3_600_000),
+      launchGrantId: grantId,
+    });
+
+    expect(session.launchGrantId).toBe(grantId);
+    expect(session.createdByCredentialId).toBeNull();
+    expect(session.rosterEntryId).toBeNull();
+    expect(session.kind).toBe("federated");
+  });
+
+  it("derives kind 'federated' for an existing grant-origin row and carries launchGrantId on the row", async () => {
+    const examId = await createExam();
+    const profileId = await createProfile("federated");
+    const grantId = await createGrant();
+    const now = new Date();
+
+    // Row written by the (future) launch transaction shape: exactly the
+    // grant-origin branch of admission_sessions_grant_origin.
+    const sessionId = randomUUID();
+    await db.insert(schema.admissionSessions).values({
+      id: sessionId,
+      organizationId: orgId,
+      examId,
+      rosterEntryId: null,
+      candidateProfileId: profileId,
+      tokenDigest: digest(),
+      issuedAt: now,
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      createdByCredentialId: null,
+      launchGrantId: grantId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const session = await repo().findById(ctx, sessionId);
+    expect(session?.launchGrantId).toBe(grantId);
+    expect(session?.createdByCredentialId).toBeNull();
+    // SI6: the mode is a derived fact — a federated row must not read as
+    // provisional just because its roster locator is empty.
+    expect(session?.kind).toBe("federated");
+  });
+
+  it("rejects a multi-origin session (roster + credential + grant)", async () => {
+    const examId = await createExam();
+    const profileId = await createProfile("roster");
+    const rosterEntryId = await createRosterEntry(examId);
+    const credentialId = await createCredential(examId, rosterEntryId);
+    const grantId = await createGrant();
+    const now = new Date();
+
+    const rejected = await db
+      .insert(schema.admissionSessions)
+      .values({
+        id: randomUUID(),
+        organizationId: orgId,
+        examId,
+        rosterEntryId,
+        candidateProfileId: profileId,
+        tokenDigest: digest(),
+        issuedAt: now,
+        expiresAt: new Date(now.getTime() + 3_600_000),
+        createdByCredentialId: credentialId,
+        launchGrantId: grantId,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .then(
+        () => null,
+        (err) => err,
+      );
+    // D1: exactly one grant origin — the roster branch excludes launch_grant_id.
+    expect(pgCode(rejected)).toBe("23514");
   });
 });

@@ -994,6 +994,22 @@
 
 **响应** (503): `AUTHZ_UNAVAILABLE`（账号或准入会话状态无法判定时 fail-closed）。
 
+### POST /federation/launch
+
+**权限**: 可匿名调用（一次性 LaunchGrant 即准入证明；grant 只经 JSON body 传输，禁止放入 URL/query 或日志）
+
+**请求体**: `{ "grant": "<上游签发方私钥手签的 LaunchGrant>" }`（1–8192 字符）。线格式冻结（ADR-031 D4.1）：三段 JWS，header `alg` = 签发方行登记的非对称算法（`RS256`/`ES256`）且 `typ` = `exam-launch+jwt`；claims 恰为 `iss`（= `issuer_key`）、`sub`（外部身份，1–255）、`aud`（= 部署 `FEDERATION_AUDIENCE`，精确相等）、`iat`/`exp`（`exp−iat≤300s`、`exp≤now+300s`、`iat≤now+60s`，全部按服务器时钟判定）、`jti`（16–128；`(issuer_id, jti)` 唯一是重放控制的唯一权威）、`exam_key`（1–200）。令牌上的授权类声明被忽略，展示类声明不落库、不入审计、不入日志。
+
+**响应** (200): `{ "launched": true, "examId": "<uuid>" }`。准入会话令牌只经 HttpOnly + SameSite=Strict Cookie 下发，响应体和 URL 均不包含令牌。
+
+兑换在单个 READ COMMITTED 事务内完成（ADR-031 D7，锁序：考试行 → 签发方行 → 考试绑定 → `launch_grants` 插入 → 身份绑定 → 考生档案）：考试行锁下复核考试状态与 `requireRosterAdmission`，随后复核签发方 `enabled` 与考试绑定 `active`，grant 行插入由唯一约束原子仲裁重放（重放即整体回滚，无任何会话副作用）；身份按 E0/JIT 规则解析——E0 = 已预供给的联邦档案 + active 身份绑定 + 报名；E1 = 签发方 `allow_jit` 与绑定 `allow_jit_enrollment` 双开时 JIT 建档（`candidate_profiles(source='federated')`）并沿唯一 `ensureAssigned` 路径收敛报名，JIT 审计 `integration.jit.provision`（actor `issuer:<issuerId>`）。入场审计为 `integration.launch.redeem`（actor `candidate:<profileId>`），与命令同事务。兑换后最新一次成功入场取代该（考生，考试）的全部未吊销会话；存在 `in_progress`/`disrupted` attempt 时绝不静默取代。
+
+**响应** (401): 验证任一步失败（结构、typ、未知或已禁用签发方、算法、签名、aud、时钟、claims、绑定缺失）、重放、或事务内身份/会话拒绝，统一同形 `LAUNCH_GRANT_INVALID`（不消费 grant、不区分具体原因，前端只呈现「启动链接无效或已过期」）。
+
+**响应** (409): 有效账号会话 `ACCOUNT_SESSION_ACTIVE`；已有有效准入会话但指向另一（考生，考试）`ADMISSION_SESSION_ACTIVE`（两者都不消费 grant）。
+
+**响应** (503): `AUTHZ_UNAVAILABLE` / `RATE_LIMIT_UNAVAILABLE`（fail-closed）。
+
 ---
 
 ## 考生端 API

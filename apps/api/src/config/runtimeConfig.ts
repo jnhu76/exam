@@ -167,6 +167,24 @@ export interface PublicWebOriginConfig {
   isSecure: boolean;
 }
 
+/**
+ * Federated launch deployment configuration (ADR-031 D3.1 :859-869, #645
+ * PR-4). The audience is the exact string LaunchGrant `aud` claims must
+ * equal (D4.1); it is the ONLY authority for that comparison, never read
+ * from a token or a default.
+ */
+export interface FederationConfig {
+  /**
+   * The configured federation audience, or an empty string when not
+   * configured. The compose forward is `${FEDERATION_AUDIENCE:-}`, so an
+   * unset operator value resolves to "" (never undefined) — the same
+   * empty-semantic default as `launchpad.setupToken`. Startup FAILS when
+   * `admission.federated` is appended without a non-empty audience
+   * (D3.1 :868-869); without the append the empty value is normal.
+   */
+  audience: string;
+}
+
 export interface HeartbeatConfig {
   scanIntervalMs: number;
   timeoutMs: number;
@@ -296,6 +314,7 @@ export interface AppRuntimeConfig {
   email: EmailConfig;
   emailWorker: EmailWorkerConfig;
   publicWebOrigin: PublicWebOriginConfig;
+  federation: FederationConfig;
   launchpad: LaunchpadConfig;
 }
 
@@ -698,6 +717,15 @@ export function loadRuntimeConfig(
   const heartbeatTimeoutSeconds = Math.floor(timeoutMs / 1000);
 
   const email = resolveEmailConfig(s, { isTestLike });
+  const appendCapabilities = parseProductCapabilitiesAppend(
+    s.app.PRODUCT_CAPABILITIES_APPEND,
+  );
+  const publicWebOrigin = resolvePublicWebOrigin(s);
+  const federation = resolveFederationConfig(
+    s,
+    appendCapabilities,
+    publicWebOrigin,
+  );
 
   return {
     app: { mode, isProduction, isTestLike },
@@ -705,9 +733,7 @@ export function loadRuntimeConfig(
     mode: s.app.DEPLOYMENT_MODE,
     product: {
       preset: s.app.PRODUCT_PRESET,
-      appendCapabilities: parseProductCapabilitiesAppend(
-        s.app.PRODUCT_CAPABILITIES_APPEND,
-      ),
+      appendCapabilities,
     },
     port: resolveApiBindPort(s, mode),
     host: s.app.HOST,
@@ -762,7 +788,8 @@ export function loadRuntimeConfig(
     timezone: { timezone: s.app.APP_TIMEZONE },
     email,
     emailWorker: resolveEmailWorkerConfig(s, email),
-    publicWebOrigin: resolvePublicWebOrigin(s),
+    publicWebOrigin,
+    federation,
     launchpad: {
       // Unset/empty LAUNCHPAD_SETUP_TOKEN disables launchpad (the
       // bootstrap endpoint refuses). NOT fail-fast — a bare `docker compose
@@ -785,6 +812,62 @@ export function loadRuntimeConfig(
 function resolvePublicWebOrigin(s: ResolvedSettings): PublicWebOriginConfig {
   const origin = s.app.PUBLIC_WEB_ORIGIN ?? defaultDevWebOrigin(s);
   return { origin, isSecure: new URL(origin).protocol === "https:" };
+}
+
+/**
+ * Federation deployment guard (ADR-031 D3.1 :859-869, #645 PR-4, P11
+ * ruling). LaunchGrant is a bearer assertion delivered through the browser,
+ * so a deployment appending `admission.federated` fails startup unless BOTH
+ * hold:
+ *   - FEDERATION_AUDIENCE is non-empty — the exact `aud` claim authority
+ *     (D3.1 :868-869);
+ *   - publicWebOrigin is `https:` (D3.1 :861-862) — with the P11 carve-out
+ *     that a PURE loopback origin (host exactly localhost / 127.0.0.1 /
+ *     [::1], port-independent) is treated as meeting the transport
+ *     requirement, matching the browser's secure-context treatment of
+ *     http://localhost; the interception surface D3.1 defends against does
+ *     not exist on loopback. Non-loopback http (LAN included) always fails
+ *     closed, keeping D3.1's Mode A example true.
+ *
+ * INVARIANT: the guard keys on the append list, never on the run mode — no
+ * NODE_ENV / APP_MODE value engages or bypasses it, so the pilot lane
+ * exercises the real startup validation path (P11). Cookie `Secure`
+ * semantics stay derived from `publicWebOrigin.isSecure` and are
+ * deliberately untouched here.
+ *
+ * The origin is already validated to an absolute http(s) origin by the
+ * settings leaf, so `new URL` cannot fail here.
+ */
+function resolveFederationConfig(
+  s: ResolvedSettings,
+  appendCapabilities: readonly string[],
+  publicWebOrigin: PublicWebOriginConfig,
+): FederationConfig {
+  const audience = s.app.FEDERATION_AUDIENCE;
+  if (!appendCapabilities.includes("admission.federated")) {
+    return { audience };
+  }
+  if (audience === "") {
+    throw new RuntimeConfigError(
+      "FEDERATION_AUDIENCE is required when admission.federated is appended " +
+        "(ADR-031 D3.1): LaunchGrant aud claims must equal the deployment " +
+        "federation audience",
+    );
+  }
+  const url = new URL(publicWebOrigin.origin);
+  const isLoopback =
+    url.hostname === "localhost" ||
+    url.hostname === "127.0.0.1" ||
+    url.hostname === "[::1]";
+  if (url.protocol !== "https:" && !isLoopback) {
+    throw new RuntimeConfigError(
+      `PUBLIC_WEB_ORIGIN must be https (or a pure loopback origin) when ` +
+        `admission.federated is appended (ADR-031 D3.1): LaunchGrant is a ` +
+        `bearer assertion delivered through the browser and ` +
+        `${publicWebOrigin.origin} is plain non-loopback http`,
+    );
+  }
+  return { audience };
 }
 
 let cachedConfig: AppRuntimeConfig | null = null;

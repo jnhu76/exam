@@ -81,6 +81,16 @@ export const errorMessages = {
   ADMISSION_SESSION_ENDED: "本次会话已结束，请重新入场或联系考务",
   ACCOUNT_SESSION_ACTIVE: "当前浏览器已登录账号，请先退出账号",
   ADMISSION_SESSION_ACTIVE: "当前浏览器已有进行中的会话，请先退出当前会话",
+  // ADR-031 D4.2 :1029-1030 (#645): the single opaque federated launch
+  // failure. Every verification step and in-transaction refusal — replay,
+  // E0/E1 rejection, concurrent loser — returns THIS code and message;
+  // any distinction is an oracle. The browser renders its own i18n copy;
+  // this is the zh-CN server default.
+  LAUNCH_GRANT_INVALID: "启动链接无效或已过期，请回到发起系统重新进入",
+  // ADR-031 D5.1 (#645): the (issuer, external_subject) pair is already
+  // bound to a different candidate profile; the operator command fails
+  // without disclosing the other profile.
+  EXTERNAL_IDENTITY_CONFLICT: "外部身份已绑定到其他考生档案",
 } as const;
 
 /** Union type of all valid error message codes. */

@@ -110,3 +110,36 @@ describe("admissionConsoleProvisional display mapping", () => {
     expect(admissionCredentialIdText(null)).toBe("—");
   });
 });
+
+describe("admissionConsoleProvisional federated provenance (ADR-031 D2.5/D3.2 :894, #645 C4.4)", () => {
+  // The console session list renders ALL three grant origins; the federated
+  // value maps to its OWN label key — never a silent reuse of the
+  // provisional label and never an undefined label (the mapping Record has
+  // no fallback, admissionConsoleProvisional.ts:53-59).
+  it("maps the federated source to its own distinct label key", () => {
+    expect(admissionSourceLabelKey("federated")).toBe(
+      "admin.admissionConsole.source.federated",
+    );
+    expect(admissionSourceLabelKey("federated")).not.toBe(
+      admissionSourceLabelKey("provisional"),
+    );
+    expect(admissionSourceLabelKey("federated")).not.toBe(
+      admissionSourceLabelKey("roster"),
+    );
+  });
+
+  it("resolves the federated label key in the zh-CN locale (i18next compile-time surface)", async () => {
+    const zhCN = (await import("../i18n/locales/zh-CN.js")).default;
+    const label = (
+      zhCN as {
+        admin?: {
+          admissionConsole?: { source?: Record<string, unknown> };
+        };
+      }
+    ).admin?.admissionConsole?.source?.federated;
+    expect(
+      label,
+      "zh-CN.ts must carry admin.admissionConsole.source.federated",
+    ).toBe("联邦");
+  });
+});

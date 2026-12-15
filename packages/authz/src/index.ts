@@ -11,3 +11,4 @@ export * from "./permissionMetadata.js";
 export * from "./resolver.js";
 export * from "./systemActor.js";
 export * from "./candidateActorId.js";
+export * from "./issuerActorId.js";

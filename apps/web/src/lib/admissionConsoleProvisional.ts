@@ -48,7 +48,8 @@ export function resolveAdmissionConsoleActions(
 
 export type AdmissionSourceLabelKey =
   | "admin.admissionConsole.source.roster"
-  | "admin.admissionConsole.source.provisional";
+  | "admin.admissionConsole.source.provisional"
+  | "admin.admissionConsole.source.federated";
 
 const SOURCE_LABEL_KEYS: Record<
   AdmissionConsoleSource,
@@ -56,6 +57,7 @@ const SOURCE_LABEL_KEYS: Record<
 > = {
   roster: "admin.admissionConsole.source.roster",
   provisional: "admin.admissionConsole.source.provisional",
+  federated: "admin.admissionConsole.source.federated",
 };
 
 export function admissionSourceLabelKey(

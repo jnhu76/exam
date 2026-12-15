@@ -289,6 +289,8 @@ const zhCN = {
       admissionSessionEnded: "本次会话已结束，请重新入场或联系考务",
       accountSessionActive: "当前浏览器已登录账号，请先退出账号",
       admissionSessionActive: "当前浏览器已有进行中的会话，请先退出当前会话",
+      launchGrantInvalid: "启动链接无效或已过期，请回到发起系统重新进入",
+      externalIdentityConflict: "外部身份已绑定到其他考生档案",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -1393,6 +1395,28 @@ const zhCN = {
         "candidate.binding.claim": "认领考生档案",
         "candidate.binding.unbind": "解绑考生账号",
         "candidate.binding.rebind": "更正考生绑定",
+        // Federated admission & external integrations (ADR-031 D12, #645
+        // PR-4). PR-5 rows (pull key / result delivery / result pull) land
+        // with their own slice.
+        "integration.issuer.create": "创建签发方",
+        "integration.issuer.update": "更新签发方",
+        "integration.issuer.enable": "启用签发方",
+        "integration.issuer.disable": "停用签发方",
+        "integration.issuer.key_rotate": "轮换签发方密钥",
+        "integration.candidate.provision": "供给联邦考生档案",
+        "integration.exam_binding.create": "创建考试绑定",
+        "integration.exam_binding.update": "更新考试绑定",
+        "integration.exam_binding.revoke": "撤销考试绑定",
+        "integration.identity_binding.bind": "绑定外部身份",
+        "integration.identity_binding.unbind": "解绑外部身份",
+        "integration.identity_binding.rebind.request": "发起外部身份改绑",
+        "integration.identity_binding.rebind.cancel": "取消外部身份改绑",
+        "integration.identity_binding.rebind.approve": "复核外部身份改绑",
+        "integration.identity_binding.rebind": "执行外部身份改绑",
+        "integration.launch.redeem": "兑换联邦启动",
+        "integration.jit.provision": "JIT 建立报考",
+        "admission.session.recover.propose": "提议联邦恢复",
+        "admission.session.recover.approve": "复核联邦恢复",
       },
       filterTargets: {
         all: "全部目标",
@@ -2319,6 +2343,7 @@ const zhCN = {
       source: {
         roster: "名册",
         provisional: "临时",
+        federated: "联邦",
       },
       provisional: {
         title: "临时票据",
@@ -3441,6 +3466,20 @@ const zhCN = {
       networkError: "网络连接失败，请稍后重试",
       failed: "兑换失败，请稍后重试",
     },
+    /**
+     * Public federated launch entry (ADR-031 D7 :1247-1252). The upstream
+     * system lands the candidate here with #grant=<grant>; the page submits
+     * the grant in the request body and navigates on the response examId.
+     */
+    federatedLaunch: {
+      title: "正在进入考试",
+      description: "正在通过发起系统进入考试，请稍候。",
+      // ADR-031 D4.2 :1029-1030: the ONE opaque launch-failure state — every
+      // verification step and in-transaction refusal renders this copy.
+      grantInvalid: "启动链接无效或已过期，请回到发起系统重新进入",
+      networkError: "网络连接失败，请稍后重试",
+      failed: "进入失败，请稍后重试",
+    },
     /** AuthContext fallback messages (used only when no error.message). */
     errors: {
       loginFailed: "登录失败",
@@ -3582,6 +3621,7 @@ const zhCN = {
       resetPassword: "重置密码",
       admissionEnded: "考试会话已结束",
       admissionRedeem: "准考凭证兑换",
+      federatedLaunch: "考试启动",
       dashboard: "仪表盘",
       users: "用户管理",
       candidates: "考生管理",

@@ -202,7 +202,38 @@ describe("audit architecture", () => {
       AuditAction.AdmissionSessionRevoke,
       AuditAction.AdmissionSessionReissue,
     ];
-    const CONTRACT_ATOMIC = [...INCIDENT_ATOMIC, ...ADMISSION_ATOMIC];
+    // ADR-031 D12 :1921-1922 (#645 PR-4): every Mode D integration action is
+    // a same-transaction actor (D3.2 :911, D3.3, D6 :1233-1236,
+    // D7 :1305-1326, D7.1), so the whole block is a documented atomic
+    // contract, pinned exactly like the incident/admission blocks. The
+    // actions register as lifecycle "reserved" until each slice's emitter
+    // lands (C4.4-C4.7) — durability is the contract, not the emitter date.
+    const FEDERATED_ATOMIC: AuditActionKey[] = [
+      AuditAction.IntegrationIssuerCreate,
+      AuditAction.IntegrationIssuerUpdate,
+      AuditAction.IntegrationIssuerEnable,
+      AuditAction.IntegrationIssuerDisable,
+      AuditAction.IntegrationIssuerKeyRotate,
+      AuditAction.IntegrationCandidateProvision,
+      AuditAction.IntegrationExamBindingCreate,
+      AuditAction.IntegrationExamBindingUpdate,
+      AuditAction.IntegrationExamBindingRevoke,
+      AuditAction.IntegrationIdentityBindingBind,
+      AuditAction.IntegrationIdentityBindingUnbind,
+      AuditAction.IntegrationIdentityBindingRebindRequest,
+      AuditAction.IntegrationIdentityBindingRebindCancel,
+      AuditAction.IntegrationIdentityBindingRebindApprove,
+      AuditAction.IntegrationIdentityBindingRebind,
+      AuditAction.IntegrationLaunchRedeem,
+      AuditAction.IntegrationJitProvision,
+      AuditAction.AdmissionSessionRecoverPropose,
+      AuditAction.AdmissionSessionRecoverApprove,
+    ];
+    const CONTRACT_ATOMIC = [
+      ...INCIDENT_ATOMIC,
+      ...ADMISSION_ATOMIC,
+      ...FEDERATED_ATOMIC,
+    ];
     const atomic = Object.entries(AUDIT_ACTION_DEFINITIONS)
       .filter(([, value]) => value.durability === "atomic")
       .map(([action]) => action as AuditActionKey);
@@ -214,6 +245,10 @@ describe("audit architecture", () => {
       atomic.filter((action) => ADMISSION_ATOMIC.includes(action)).sort(),
       "ADR-030 admission atomic block must match the pinned contract set",
     ).toEqual([...ADMISSION_ATOMIC].sort());
+    expect(
+      atomic.filter((action) => FEDERATED_ATOMIC.includes(action)).sort(),
+      "ADR-031 D12 federated atomic block must match the pinned contract set",
+    ).toEqual([...FEDERATED_ATOMIC].sort());
     const nonContractAtomic = atomic.filter(
       (action) => !CONTRACT_ATOMIC.includes(action),
     );

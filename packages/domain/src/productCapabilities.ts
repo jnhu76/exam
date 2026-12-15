@@ -10,9 +10,10 @@
  * defaults: both shipped presets pin their enabled sets explicitly
  * (STANDARD_ENABLED / MINIMAL_ENABLED), so a catalog extension can never
  * silently widen a default deployment (ADR-030 D7, 2026-11-26). The #645
- * trial pair (`admission.roster` / `attempt.single_device`) and provisional
- * admission (`admission.provisional`, ADR-031 D11.1) reach a deployment only
- * through the bootstrap append channel below.
+ * trial pair (`admission.roster` / `attempt.single_device`), provisional
+ * admission (`admission.provisional`, ADR-031 D11.1) and federated launch
+ * (`admission.federated`, ADR-031 D11.1) reach a deployment only through
+ * the bootstrap append channel below.
  */
 export const SUPPORTED_PRODUCT_CAPABILITIES = Object.freeze([
   "question.single_choice",
@@ -28,6 +29,7 @@ export const SUPPORTED_PRODUCT_CAPABILITIES = Object.freeze([
   "admission.queue",
   "admission.roster",
   "admission.provisional",
+  "admission.federated",
   "attempt.single_device",
   "result.publication",
   "operator.monitoring",
@@ -154,9 +156,10 @@ export const MINIMAL_PRODUCT_CONFIGURATION = Object.freeze({
  * constraint (ADR-030: a roster exam requires both together).
  * `admission.provisional` (ADR-031 D11.1) is independently appendable: it
  * reuses the existing admission entities/commands and depends on neither
- * roster nor single-device enablement. `admission.federated` and
- * `integration.external_result` stay unregistered until their own runtime
- * slices ship (ADR-031 D11.1 / EXSEM-19).
+ * roster nor single-device enablement. `admission.federated` (ADR-031
+ * D11.1, #645 PR-4) is likewise independently appendable with its runtime
+ * slice; `integration.external_result` stays unregistered until its own
+ * slice ships (ADR-031 D11.1 / EXSEM-19).
  *
  * EXSEM-19 discipline: catalog registration makes the ids AVAILABLE for this
  * channel; it does not by itself claim a feature surface is supported.
@@ -165,13 +168,15 @@ export const BOOTSTRAP_CAPABILITY_APPENDIX = Object.freeze([
   "admission.roster",
   "attempt.single_device",
   "admission.provisional",
+  "admission.federated",
 ] as const satisfies readonly ProductCapabilityId[]);
 
 /**
  * Append groups (ADR-031 D11.1): a group is validated only when one of its
- * members appears, and capabilities in no group (provisional admission) are
- * independently appendable. The roster pair is the one unit because a roster
- * exam requires its single-device answering constraint.
+ * members appears, and capabilities in no group (provisional admission,
+ * federated launch) are independently appendable. The roster pair is the
+ * one unit because a roster exam requires its single-device answering
+ * constraint.
  */
 const BOOTSTRAP_APPENDIX_GROUPS = Object.freeze([
   Object.freeze(["admission.roster", "attempt.single_device"] as const),

@@ -108,4 +108,43 @@ describe("catalog — closed-union integrity", () => {
     const domainRoles = new Set(Object.values(DomainRole));
     expect(domainRoles).toEqual(catalogRoles);
   });
+
+  it("declares the ADR-031 D3.2 Mode D integration permission vocabulary (#645 PR-4)", () => {
+    // Drift guard for the ADR-031 D3.2 (:876-896) first-round vocabulary: the
+    // ten federated-admission permission keys enter the closed catalog with
+    // their ADR-pinned dotted values. EXSEM-19 discipline unchanged — catalog
+    // registration is not a supported-capability claim; the runtime slice
+    // (federation routes) consumes these keys, and first-round grants are
+    // Admin-only (D3.2 :907-910, pinned in presets.test.ts). The PR-5 keys
+    // (IntegrationPullKeyManage, IntegrationResultDeliveryView/Requeue) stay
+    // OUT of this pin and out of the catalog until their own slice.
+    expect(Permission.IntegrationIssuerManage).toBe(
+      "integration.issuer.manage",
+    );
+    expect(Permission.IntegrationIssuerKeyManage).toBe(
+      "integration.issuer.key.manage",
+    );
+    expect(Permission.IntegrationJitGrantManage).toBe("integration.jit.manage");
+    expect(Permission.IntegrationExamBindingManage).toBe(
+      "integration.exam_binding.manage",
+    );
+    expect(Permission.IntegrationFederatedCandidateProvision).toBe(
+      "integration.candidate.provision",
+    );
+    expect(Permission.IntegrationIdentityBindingBind).toBe(
+      "integration.identity_binding.bind",
+    );
+    expect(Permission.IntegrationIdentityBindingUnbind).toBe(
+      "integration.identity_binding.unbind",
+    );
+    expect(Permission.IntegrationIdentityBindingRebindRequest).toBe(
+      "integration.identity_binding.rebind.request",
+    );
+    expect(Permission.IntegrationIdentityBindingRebindApprove).toBe(
+      "integration.identity_binding.rebind.approve",
+    );
+    expect(Permission.ExamAdmissionSessionReissueApprove).toBe(
+      "exam.admission.session.reissue.approve",
+    );
+  });
 });

@@ -16,6 +16,9 @@ import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createExamRosterRepo } from "@exam/db/repository/examRosterRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
 import { createAdmissionRecoveryRepo } from "@exam/db/repository/admissionRecoveryRepo";
+import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo";
+import { createExternalExamBindingRepo } from "@exam/db/repository/externalExamBindingRepo";
+import { createExternalIdentityBindingRepo } from "@exam/db/repository/externalIdentityBindingRepo";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
@@ -135,9 +138,44 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             credentialId: string;
             candidateProfileId: string;
             previousSessionId: string;
+          }
+        | {
+            kind: "handoff";
+            rosterEntryId: null;
+            requestId: string;
+            handoffCodeDigest: string;
+            candidateProfileId: string;
+            previousSessionId: string;
           };
 
-      if ("token" in parsed.data) {
+      if ("handoffCode" in parsed.data) {
+        // ADR-031 D7.1 step 2: the one-time handoff code is the selector.
+        // Its digest addresses at most one proposal (UNIQUE); only an
+        // unexpired, unapproved, unconsumed proposal whose exam matches the
+        // request initiates — every other outcome is the SAME-shape no-row
+        // response below (no oracle), and the device digest is written back
+        // inside the transaction.
+        const handoffCodeDigest = hashToken(parsed.data.handoffCode);
+        const matched = await createAdmissionRecoveryRepo(
+          fastify.db,
+        ).findPendingByHandoffCodeDigest({ handoffCodeDigest, now });
+        if (
+          !matched ||
+          matched.examId !== examId ||
+          matched.candidateProfileId === null ||
+          matched.previousSessionId === null
+        ) {
+          return freshDeviceShape();
+        }
+        selector = {
+          kind: "handoff",
+          rosterEntryId: null,
+          requestId: matched.id,
+          handoffCodeDigest,
+          candidateProfileId: matched.candidateProfileId,
+          previousSessionId: matched.previousSessionId,
+        };
+      } else if ("token" in parsed.data) {
         // ADR-031 D2.7: a CONSUMED provisional ticket is the recovery
         // selector. Its own expires_at only gates redemption (SI3), so it is
         // deliberately ignored here; a revoked-but-unconsumed or roster ticket
@@ -218,6 +256,29 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
         fastify.db,
         async (tx) => {
           const recoveryRepo = createAdmissionRecoveryRepo(tx);
+          if (selector.kind === "handoff") {
+            // The request row is the single-slot fact (D7 :1360-1361: the
+            // request-row CAS lock is outside the unified order). The first
+            // initiating device owns the code; attachDeviceDigest's WHERE
+            // re-judges approval/TTL/empty-or-same-device under the row
+            // lock, so a concurrent claim of the same code by another device
+            // loses to the same-shape no-row response.
+            const locked = await recoveryRepo.findByIdForUpdate(
+              anchorCtx,
+              examId,
+              selector.requestId,
+            );
+            if (!locked) return { kind: "unavailable" as const };
+            const token = presentation?.token ?? deviceToken;
+            const attached = await recoveryRepo.attachDeviceDigest({
+              requestId: selector.requestId,
+              handoffCodeDigest: selector.handoffCodeDigest,
+              deviceTokenDigest: hashToken(token),
+              now,
+            });
+            if (!attached) return { kind: "unavailable" as const };
+            return { kind: "created" as const, row: attached, token };
+          }
           let rosterEntryId: string | null;
           let candidateProfileId: string;
           let previousSessionId: string;
@@ -406,21 +467,127 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             }
             const candidateProfileId = preview.candidateProfileId;
             const previousSessionId = preview.previousSessionId;
+            // `requested_by` is the handoff marker (D13-4): only a staff
+            // federated proposal writes it, so it selects the D7.1 claim
+            // branch without a second discriminator column (SI6).
+            const isFederatedHandoff = preview.requestedBy !== null;
             const isProvisional = preview.rosterEntryId === null;
             const anchorCtx = {
               organizationId: preview.organizationId,
               auditActorId: "anonymous:admission-recovery-claim",
             } as const;
 
-            // D7 places ONLY the provisional D2.7 approval/claim in the
-            // unified order (exam row -> candidate profile -> session ->
+            // D7 places the provisional D2.7 approval/claim and the federated
+            // D7.1 claim in the unified order (exam row → … → session →
             // request CAS); the roster reissue keeps its as-built shape and
             // must NOT take the exam row (roster redemption holds the roster
             // row, and the reverse edge would cycle).
             const sessionRepo = createAdmissionSessionRepo(tx);
             let exam: Exam;
             let previous: Awaited<ReturnType<typeof sessionRepo.findById>>;
-            if (isProvisional) {
+            // The federated replacement copies the ORIGINAL launch grant
+            // (D7.1 :1483); the D2.7 arms copy the granting credential.
+            let federatedLaunchGrantId: string | null = null;
+            if (isFederatedHandoff) {
+              const examRow = await createExamRepo(tx).findByIdForUpdate(
+                anchorCtx,
+                preview.examId,
+              );
+              if (!examRow) return null;
+              exam = examRow as unknown as Exam;
+              if (exam.status === "canceled" || exam.status === "archived") {
+                return null;
+              }
+              if (exam.controlFlags.requireRosterAdmission) {
+                return null;
+              }
+              // Federated origin chain (grant rows are immutable evidence —
+              // plain identifier reads; every status re-check rides the locks
+              // in the D7 order below, so a disable/revoke committed between
+              // approval and claim is caught HERE — Acceptance 23).
+              const origin = await sessionRepo.findById(
+                anchorCtx,
+                previousSessionId,
+              );
+              if (
+                !origin ||
+                origin.examId !== preview.examId ||
+                origin.launchGrantId === null
+              ) {
+                return null;
+              }
+              const grantOrigin = await recoveryRepo.findLaunchGrantOrigin(
+                anchorCtx,
+                origin.launchGrantId,
+              );
+              if (!grantOrigin) return null;
+              const issuer = await createExternalIssuerRepo(
+                tx,
+              ).findByIdForUpdate(anchorCtx, grantOrigin.issuerId);
+              if (!issuer || issuer.status !== "enabled") return null;
+              const examBinding = await createExternalExamBindingRepo(
+                tx,
+              ).findActiveByIssuerAndExamKey(
+                anchorCtx,
+                grantOrigin.issuerId,
+                grantOrigin.externalExamKey,
+              );
+              if (!examBinding) return null;
+              const lockedExamBinding = await createExternalExamBindingRepo(
+                tx,
+              ).findByIdForUpdate(anchorCtx, examBinding.id);
+              if (!lockedExamBinding || lockedExamBinding.status !== "active") {
+                return null;
+              }
+              const identityBinding = await createExternalIdentityBindingRepo(
+                tx,
+              ).findActiveByIssuerAndProfile(
+                anchorCtx,
+                grantOrigin.issuerId,
+                candidateProfileId,
+              );
+              if (!identityBinding) return null;
+              const lockedIdentityBinding =
+                await createExternalIdentityBindingRepo(tx).findByIdForUpdate(
+                  anchorCtx,
+                  identityBinding.id,
+                );
+              if (
+                !lockedIdentityBinding ||
+                lockedIdentityBinding.status !== "active"
+              ) {
+                return null;
+              }
+              const profile = await createCandidateRepo(tx).findByIdForUpdate(
+                anchorCtx,
+                candidateProfileId,
+              );
+              if (!profile) return null;
+              previous = await sessionRepo.findByIdForUpdate(
+                anchorCtx,
+                previousSessionId,
+              );
+              if (
+                !previous ||
+                previous.examId !== preview.examId ||
+                previous.launchGrantId === null
+              ) {
+                return null;
+              }
+              federatedLaunchGrantId = previous.launchGrantId;
+              if (
+                await sessionRepo.hasOtherNonRevokedByCandidateExam(
+                  anchorCtx,
+                  preview.examId,
+                  candidateProfileId,
+                  previousSessionId,
+                )
+              ) {
+                // Same slot rule as the D2.7 arm — and the guard that keeps
+                // this insert off the federated single-active unique index.
+                return null;
+              }
+            } else if (isProvisional) {
               const examRow = await createExamRepo(tx).findByIdForUpdate(
                 anchorCtx,
                 preview.examId,
@@ -484,6 +651,19 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
             );
             // Insert the replacement session FIRST so the request's
             // new_session_id composite FK is satisfied by the CAS statement.
+            // INVARIANT (ADR-031 D1): the replacement always carries the
+            // request's origin — a federated handoff copies the ORIGINAL
+            // launch grant and has no credential; a D2.7 claim copies the
+            // granting credential (the credential row stays consumed; no new
+            // token).
+            let createdByCredentialId: string | null = null;
+            if (!isFederatedHandoff) {
+              const previousCredentialId = previous.createdByCredentialId;
+              if (previousCredentialId === null) {
+                throw new RecoveryClaimConflictError();
+              }
+              createdByCredentialId = previousCredentialId;
+            }
             const newSession = await sessionRepo.create(anchorCtx, {
               examId: preview.examId,
               rosterEntryId: preview.rosterEntryId,
@@ -491,9 +671,8 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
               tokenDigest: hashToken(newSessionToken),
               issuedAt: now,
               expiresAt: admissionSessionExpiry(exam, now),
-              // The original credential remains the admission fact this session
-              // derives from (the credential row stays consumed; no new token).
-              createdByCredentialId: previous.createdByCredentialId,
+              createdByCredentialId,
+              launchGrantId: federatedLaunchGrantId,
               boundAttemptId: activeAttempt?.id ?? null,
             });
 
@@ -530,7 +709,11 @@ const admissionRecoveryRoutes: FastifyPluginAsync = async (
                   newSessionId: newSession.id,
                   // The claim knows the kind from the request binding; it never
                   // carries the approval basis (D2.7 D12).
-                  credentialKind: isProvisional ? "provisional" : "roster",
+                  credentialKind: isFederatedHandoff
+                    ? "federated"
+                    : isProvisional
+                      ? "provisional"
+                      : "roster",
                 },
               },
             );

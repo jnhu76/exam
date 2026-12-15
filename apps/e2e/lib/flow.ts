@@ -353,6 +353,42 @@ export async function provisionalPilotEnabled(
   return classifyProvisionalDeployment(body) === "enabled";
 }
 
+/** Federated launch is INDEPENDENTLY appendable (ADR-031 D11.1, #645 PR-4). */
+const FEDERATED_PILOT_CAPABILITY = "admission.federated";
+
+export type FederatedPilotDeploymentState = "enabled" | "disabled";
+
+/**
+ * Classifies the deployed projection for federated launch. The capability is
+ * a single-member append group, so it is judged on its own: a valid
+ * projection with the first three pilot capabilities but WITHOUT
+ * `admission.federated` is a real disabled deployment (the default Standard
+ * lane), not a corrupted one. Out-of-contract responses still throw.
+ */
+export function classifyFederatedDeployment(
+  body: unknown,
+): FederatedPilotDeploymentState {
+  const enabled = parsePublicConfigProjection(body);
+  return enabled.includes(FEDERATED_PILOT_CAPABILITY) ? "enabled" : "disabled";
+}
+
+/**
+ * Whether the E2E deployment appended `admission.federated` (ADR-031 D11.1,
+ * #645 C4.10). Same FAIL-CLOSED contract as {@link provisionalPilotEnabled}:
+ * only a valid 200 projection that explicitly omits the capability returns
+ * `false`; probe failures and contract violations throw. The default
+ * Standard lane therefore skips the federated-launch spec only after a
+ * verified negative projection, while the pilot lane (which appends the
+ * capability) runs it and the guard reporter forbids skips.
+ */
+export async function federatedPilotEnabled(
+  request: APIRequestContext,
+  baseUrl = BASE_URL,
+): Promise<boolean> {
+  const body = await probePublicConfig(request, baseUrl, "federated pilot");
+  return classifyFederatedDeployment(body) === "enabled";
+}
+
 /**
  * GET as admin. Returns the raw response — caller asserts status.
  */

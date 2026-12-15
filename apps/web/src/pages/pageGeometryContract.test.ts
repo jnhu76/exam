@@ -279,6 +279,30 @@ describe("page geometry contract (issue 455)", () => {
     ).toEqual([]);
   });
 
+  it("pins the federated launch entry page in both closed sets (ADR-031 D7)", () => {
+    // ADR-031 D7 :1247-1252 adds one more top-level public page: /launch →
+    // FederatedLaunchPage. The entry must exist in BOTH directions of the
+    // closed-set contract — App.tsx routes it (AST) and ROUTE_PAGE_ROLES
+    // declares the page role — so neither side can drift alone. The page
+    // itself declares the same self-centering `auth` role as the other
+    // public entries.
+    const pair = "/launch::FederatedLaunchPage";
+    expect(
+      resolvedRouteEntries().map((e) => `${e.route}::${e.page}`),
+      "App.tsx must route /launch → FederatedLaunchPage (ADR-031 D7 :1247-1252)",
+    ).toContain(pair);
+    expect(
+      ROUTE_PAGE_ROLES.map((f) => `${f.route}::${f.page}`),
+      "ROUTE_PAGE_ROLES must declare /launch → FederatedLaunchPage with its role",
+    ).toContain(pair);
+    const file = routed.get("FederatedLaunchPage");
+    expect(
+      file,
+      "FederatedLaunchPage must be imported from @/pages/** in App.tsx",
+    ).toBeDefined();
+    expect(declaredPageContainerRoles(file!)).toContain("auth");
+  });
+
   it("duplicate-component route coverage: distinct route identities remain independently proven", () => {
     // Duplicate-component coverage: two distinct routes render
     // QuestionEditPage — a component-name-set comparison could not tell them

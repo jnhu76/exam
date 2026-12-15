@@ -200,6 +200,39 @@ export const Permission = {
   // carrier grants zero capabilities by itself.
   ExamGraderAssignmentView: "exam.grader_assignment.view",
   ExamGraderAssignmentManage: "exam.grader_assignment.manage",
+
+  // Federated admission & external integrations (ADR-031 D3.2, #645 PR-4):
+  // first round is Admin-only (D3.2 :907-910 — a catalog entry without a
+  // preset grant is "Admin-only but usable by no one"). EXSEM-19: catalog
+  // registration is not a supported-capability claim — the deployment
+  // ceiling (`admission.federated` via the bootstrap append channel) gates
+  // the new product commitments; the integration scopes reuse ADR-010
+  // existing scopes (Organization needs no resolver; Candidate/Exam
+  // resolvers are already registered, D3.2 :904-906). PR-5 keys
+  // (IntegrationPullKeyManage, IntegrationResultDeliveryView/Requeue) stay
+  // out until their own slice.
+  IntegrationIssuerManage: "integration.issuer.manage",
+  IntegrationIssuerKeyManage: "integration.issuer.key.manage",
+  IntegrationJitGrantManage: "integration.jit.manage",
+  IntegrationExamBindingManage: "integration.exam_binding.manage",
+  // E0 step one: provision an account-less federated candidate profile
+  // (source='federated', userId NULL — never a nullable candidateId).
+  IntegrationFederatedCandidateProvision: "integration.candidate.provision",
+  // External identity binding commands (D5.1): bind/unbind target an
+  // existing profile (Candidate scope); the privileged correction is
+  // two-phase — request/approve — and the actual rewrite lands in the
+  // review transaction under `.rebind`.
+  IntegrationIdentityBindingBind: "integration.identity_binding.bind",
+  IntegrationIdentityBindingUnbind: "integration.identity_binding.unbind",
+  IntegrationIdentityBindingRebindRequest:
+    "integration.identity_binding.rebind.request",
+  IntegrationIdentityBindingRebindApprove:
+    "integration.identity_binding.rebind.approve",
+  // Federated session offline recovery (D7.1): the staff proposal reuses the
+  // existing ExamAdmissionSessionReissue; the second-phase REVIEWER holds
+  // this separate approval grant (reviewer resolved from the request
+  // context, never a request field — D3.2 :901-903).
+  ExamAdmissionSessionReissueApprove: "exam.admission.session.reissue.approve",
 } as const;
 
 /** Closed permission union. A typo is a compile error. */

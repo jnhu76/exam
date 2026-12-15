@@ -14,5 +14,6 @@ export * from "./content/contentDocument.js";
 export * from "./productCapabilities.js";
 export * from "./questionCapabilityDerivation.js";
 export * from "./admission.js";
+export * from "./federatedAdmission.js";
 export * from "./utf8.js";
 export * from "./candidateDisplay.js";

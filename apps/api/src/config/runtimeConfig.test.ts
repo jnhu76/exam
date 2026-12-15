@@ -1808,3 +1808,122 @@ describe("bootstrap capability append parsing (#645 / ADR-030 D7)", () => {
     ]);
   });
 });
+
+describe("federation deployment guard (ADR-031 D3.1 :859-869 / P11 ruling, #645 PR-4)", () => {
+  // LaunchGrant is a bearer assertion delivered through the browser, so the
+  // D3.1 deployment prerequisites are fail-closed at startup: appending
+  // admission.federated requires a non-empty FEDERATION_AUDIENCE (the aud
+  // claim authority) AND a publicWebOrigin that is https — with the P11
+  // ruling that a PURE loopback origin (host exactly localhost / 127.0.0.1 /
+  // [::1], port-independent, no subdomain relaxation) is treated as meeting
+  // the transport requirement, matching the browser's secure-context notion
+  // of http://localhost. Non-loopback http (LAN included) always fails
+  // closed, and no NODE_ENV / APP_MODE value bypasses the guard — the pilot
+  // lane must exercise the real startup validation path.
+  const prodEnv = (origin: string) => ({
+    APP_MODE: "production",
+    DATABASE_URL: "postgresql://p:p@h:5432/proddb",
+    JWT_SECRET: "production-secret",
+    CORS_ORIGIN: origin,
+    PUBLIC_WEB_ORIGIN: origin,
+  });
+
+  it("fails startup when admission.federated is appended without FEDERATION_AUDIENCE (D3.1 :868-869)", () => {
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("https://exam.example.edu"),
+        PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+      }),
+    ).toThrow(/FEDERATION_AUDIENCE/);
+  });
+
+  it("fails startup on a non-loopback http origin (LAN IP) even with an audience (P11 fail-closed)", () => {
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("http://192.168.1.20"),
+        PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+        FEDERATION_AUDIENCE: "https://issuer.example",
+      }),
+    ).toThrow();
+  });
+
+  it("fails startup on a non-loopback http hostname origin even with an audience", () => {
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("http://exam.school.lan:8080"),
+        PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+        FEDERATION_AUDIENCE: "https://issuer.example",
+      }),
+    ).toThrow();
+  });
+
+  it("does not relax the loopback set to subdomains of localhost", () => {
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("http://localhost.exam.example"),
+        PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+        FEDERATION_AUDIENCE: "https://issuer.example",
+      }),
+    ).toThrow();
+  });
+
+  it("starts with a loopback http origin and an audience (P11 positive branch)", () => {
+    const config = loadRuntimeConfig({
+      ...prodEnv("http://localhost:3000"),
+      PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+      FEDERATION_AUDIENCE: "https://issuer.example",
+    });
+    expect(config.federation.audience).toBe("https://issuer.example");
+    // Cookie Secure semantics stay origin-derived (P11): a loopback http
+    // origin is NOT secure and must not flip the transport-policy bit.
+    expect(config.publicWebOrigin.isSecure).toBe(false);
+  });
+
+  it("starts with an https origin and an audience (D3.1 :861-862)", () => {
+    const config = loadRuntimeConfig({
+      ...prodEnv("https://exam.example.edu"),
+      PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+      FEDERATION_AUDIENCE: "https://issuer.example",
+    });
+    expect(config.federation.audience).toBe("https://issuer.example");
+    expect(config.publicWebOrigin.isSecure).toBe(true);
+  });
+
+  it("projects an empty audience when FEDERATION_AUDIENCE is unset (empty-semantic default)", () => {
+    // docker-compose.yml forwards ${FEDERATION_AUDIENCE:-}, so a deployment
+    // that never appends admission.federated sees an empty audience, never
+    // an undefined leaf (config-contract operator binding).
+    const config = loadRuntimeConfig(prodEnv("http://192.168.1.20"));
+    expect(config.product.appendCapabilities).toEqual([]);
+    expect(config.federation.audience).toBe("");
+  });
+
+  it("does not restrict the origin or require an audience when admission.federated is not appended", () => {
+    // D3.1 :866-867: an HTTP LAN deployment fully supports account / roster /
+    // provisional admission — the guard engages on the append only.
+    const config = loadRuntimeConfig(prodEnv("http://192.168.1.20"));
+    expect(config.publicWebOrigin.isSecure).toBe(false);
+    expect(config.product.appendCapabilities).toEqual([]);
+  });
+
+  it("has no NODE_ENV / APP_MODE bypass — the guard engages whatever the mode (P11)", () => {
+    // Test-like modes walk the same startup validation path.
+    expect(() =>
+      loadRuntimeConfig({
+        APP_MODE: "e2e",
+        TEST_DATABASE_URL: "postgresql://t:t@h:5432/e2edb",
+        PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+      }),
+    ).toThrow(/FEDERATION_AUDIENCE/);
+    // NODE_ENV is only a fallback signal; flipping it must not disable the
+    // guard when APP_MODE is authoritative production.
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("http://192.168.1.20"),
+        NODE_ENV: "development",
+        PRODUCT_CAPABILITIES_APPEND: "admission.federated",
+        FEDERATION_AUDIENCE: "https://issuer.example",
+      }),
+    ).toThrow();
+  });
+});

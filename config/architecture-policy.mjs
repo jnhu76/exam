@@ -372,15 +372,35 @@ export function lifecycleStateWriteViolations(files) {
 // Textual pattern contract mirrors the rest of this file (import positions,
 // not occurrence counts); `.test.` files and `testHelpers.ts` are exempt via
 // the checker's shared walker.
+//
+// ADR-031 D11.3 (2026-12-14 ruling) extends the same table for Mode D: the
+// roster-admission guarded surface includes the shipped federation
+// repositories; the federated-admission module itself stays read-only on
+// exam facts, and LaunchGrant verification is funneled to one owner plus the
+// federated launch route via a file-exact allowlist. The external-result
+// rules ship with their own slice (their root files do not exist yet).
 
-const ROSTER_ADMISSION_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/repository\\/(?:admissionSessionRepo|admissionCredentialRepo|admissionRecoveryRepo|examRosterRepo|candidateBindingRepo)(?:\\/[^"']*)?["']`;
+const ROSTER_ADMISSION_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/repository\\/(?:admissionSessionRepo|admissionCredentialRepo|admissionRecoveryRepo|examRosterRepo|candidateBindingRepo|externalIssuerRepo|externalIdentityBindingRepo|externalExamBindingRepo|launchGrantRepo)(?:\\/[^"']*)?["']`;
 const ROSTER_TABLE_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/schema(?:\\/[^"']*)?["']`;
+// ADR-031 D11.3 (2026-12-14 ruling, Mode D slice): the alternation above now
+// names the four shipped federation repositories (externalResultOutboxRepo
+// stays with the external-result slice); candidate-runtime and attempt-lease
+// additionally never see the @exam/auth LaunchGrant subpath or the
+// lib/federation orchestration.
+const FEDERATED_LAUNCHGRANT_AUTH_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/auth\\/launchGrant(?:\\/[^"']*)?["']`;
+const FEDERATION_LIB_IMPORT = `${IMPORT_POSITION_ANCHOR}["'][^"']*lib\\/federation(?:\\/[^"']*)?["']`;
+const EXAM_ENGINE_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/exam-engine(?:\\/[^"']*)?["']`;
+// Member-call anchors, not import positions (ADR-031 D11.3: the same line
+// carries `examRepo` and `.update(` / `.delete(`; cross-line spellings and
+// renamed handles stay review-owned).
+const EXAM_REPO_WRITE_CALL = /\bexamRepo\b[^\n]*\.(?:update|delete)\(/;
+const VERIFY_LAUNCH_GRANT_CALL = /\bverifyLaunchGrant\(/;
 
 export const MODULE_BOUNDARY_RULES = Object.freeze([
   Object.freeze({
     rule: "CANDIDATE_RUNTIME_ROSTER_ISOLATION",
     rationale:
-      "candidate-runtime consumes CandidateActor only — it must not import roster-admission repositories/tables or branch on candidate_session (ADR-030 D9.1/D9.2)",
+      "candidate-runtime consumes CandidateActor only — it must not import roster-admission or federated-admission repositories/tables, the LaunchGrant verification mechanism, or branch on candidate_session (ADR-030 D9.1/D9.2; ADR-031 D11.3)",
     roots: Object.freeze([
       "apps/api/src/routes/attempts.candidate.ts",
       "apps/api/src/routes/attempts.shared.ts",
@@ -389,7 +409,15 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
     patterns: Object.freeze([
       Object.freeze([
         new RegExp(ROSTER_ADMISSION_IMPORT),
-        "candidate-runtime must not import roster-admission repositories",
+        "candidate-runtime must not import roster-admission or federated-admission repositories",
+      ]),
+      Object.freeze([
+        new RegExp(FEDERATED_LAUNCHGRANT_AUTH_IMPORT),
+        "candidate-runtime must not import the @exam/auth LaunchGrant subpath",
+      ]),
+      Object.freeze([
+        new RegExp(FEDERATION_LIB_IMPORT),
+        "candidate-runtime must not import lib/federation",
       ]),
       Object.freeze([
         new RegExp(ROSTER_TABLE_IMPORT),
@@ -404,7 +432,7 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
   Object.freeze({
     rule: "ATTEMPT_LEASE_ROSTER_ISOLATION",
     rationale:
-      "attempt-lease consumes CandidateActor.sessionRef and examScope only — it must not import roster-admission or read candidate_session internals (ADR-030 D9.1)",
+      "attempt-lease consumes CandidateActor.sessionRef and examScope only — it must not import roster-admission or federated-admission internals, the LaunchGrant verification mechanism, or read candidate_session internals (ADR-030 D9.1; ADR-031 D11.3)",
     roots: Object.freeze([
       "apps/api/src/lib/attemptLease.ts",
       "apps/api/src/routes/attemptLease.ts",
@@ -413,7 +441,15 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
     patterns: Object.freeze([
       Object.freeze([
         new RegExp(ROSTER_ADMISSION_IMPORT),
-        "attempt-lease must not import roster-admission repositories",
+        "attempt-lease must not import roster-admission or federated-admission repositories",
+      ]),
+      Object.freeze([
+        new RegExp(FEDERATED_LAUNCHGRANT_AUTH_IMPORT),
+        "attempt-lease must not import the @exam/auth LaunchGrant subpath",
+      ]),
+      Object.freeze([
+        new RegExp(FEDERATION_LIB_IMPORT),
+        "attempt-lease must not import lib/federation",
       ]),
       Object.freeze([
         new RegExp(ROSTER_TABLE_IMPORT),
@@ -436,15 +472,53 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
       "apps/api/src/routes/admissionRecovery.ts",
       "apps/api/src/routes/candidateBinding.ts",
       "apps/api/src/routes/auth.ts",
+      "apps/api/src/routes/federation.ts",
+      "apps/api/src/routes/integrationAdmin.ts",
     ]),
     patterns: Object.freeze([
       Object.freeze([
         new RegExp(ROSTER_ADMISSION_IMPORT),
-        "account-only route must not import roster-admission repositories",
+        "account-only route must not import roster-admission or federated-admission repositories",
       ]),
       Object.freeze([
         new RegExp(ROSTER_TABLE_IMPORT),
         "account-only route must not import roster tables directly",
+      ]),
+    ]),
+  }),
+  Object.freeze({
+    rule: "FEDERATED_ADMISSION_NO_EXAM_MUTATION",
+    rationale:
+      "the federated-admission module only reads exam facts — it must not import exam-engine commands or call examRepo write methods, so a launch cannot overwrite frozen Exam/Attempt truth (ADR-031 D11.2/D11.3)",
+    roots: Object.freeze([
+      "apps/api/src/routes/federation.ts",
+      "apps/api/src/routes/integrationAdmin.ts",
+      "apps/api/src/lib/federation",
+    ]),
+    patterns: Object.freeze([
+      Object.freeze([
+        new RegExp(EXAM_ENGINE_IMPORT),
+        "federated-admission must not import exam-engine commands",
+      ]),
+      Object.freeze([
+        EXAM_REPO_WRITE_CALL,
+        "federated-admission must not call examRepo write methods",
+      ]),
+    ]),
+  }),
+  Object.freeze({
+    rule: "SIGNATURE_VERIFICATION_FUNNEL",
+    rationale:
+      "LaunchGrant verification is funneled through verifyLaunchGrant — the member-call anchor may appear only in the allowlisted owner implementation and the federated launch route (ADR-031 D11.2/D11.3)",
+    roots: Object.freeze(["apps/api/src"]),
+    allow: Object.freeze([
+      "apps/api/src/lib/federation/launchGrantVerifier.ts",
+      "apps/api/src/routes/federation.ts",
+    ]),
+    patterns: Object.freeze([
+      Object.freeze([
+        VERIFY_LAUNCH_GRANT_CALL,
+        "verifyLaunchGrant( is only allowed in the allowlisted owner and launch route",
       ]),
     ]),
   }),

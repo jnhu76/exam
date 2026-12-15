@@ -39,6 +39,7 @@ export const SPA_ROUTE_TEMPLATES: readonly string[] = [
   "/reset-password",
   "/admission/ended",
   "/admission/redeem",
+  "/launch",
   "/admin",
   "/admin/dashboard",
   "/admin/system",

@@ -4069,6 +4069,104 @@ OBS-2026-12-11-001 / OBS-2026-11-24-001 覆写日志的教训），所以权威 
 就带测试级身份；本条由编排工作流在 PR-3 分支上以独立的 docs 提交写入，未并入
 任何 case。
 
+### OBS-2026-12-14-002 — PR-4 基线门禁第 1 轮 `pnpm verify` 的 `@exam/api#coverage` 单例失败：`server.shutdown` 子进程 listen `127.0.0.1:24889` EADDRINUSE（测试随机端口公式与内核临时端口范围重叠的碰撞窗口）；同 SHA 新权威 run 全绿
+
+```text
+OBSERVATION_ID = OBS-2026-12-14-002
+OBSERVED_AT = 2026-12-14T13:29:13+08:00（失败 run 的 vitest "Start at
+  13:29:13"；per-task 日志 mtime 2026-12-14 13:33:32 +0800；精确起止时刻
+  UNKNOWN）
+GIT_SHA = 0657a7635139b3f134db8bdb29538562bb697ba9（master 合入 PR #1100 的
+  合并提交；失败 run 时点 HEAD 为该提交、git status --porcelain 为空、
+  分支上 0 个提交——施工开工前的基线门禁 run，候选改动集为空）
+BRANCH = feat/645-mode-d-federated-launch（PR-4 of #645；刚从 origin/master
+  切出，0 提交）
+LANE = 基线门禁（pnpm verify 的 coverage lane，失败任务 @exam/api#coverage）
+COMMAND = pnpm verify（PR4_GATE_RUN=baseline，PR-4 施工工作流 dwfrun-e2044335
+  的开工前基线检查；root package.json 的 verify 为 verify:static →
+  TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4 pnpm coverage →
+  pnpm build → pnpm lint:prod-resolution 顺序执行，失败发生在 coverage 阶段，
+  此前阶段已通过）
+EXECUTION_TOPOLOGY = turbo 任务 @exam/api#coverage：apps/api 内
+  `vitest run --coverage`（v8 插桩；保全日志首行 "RUN v4.1.7
+  /home/hoo/Source/exam/apps/api"）；315 个测试文件（310 passed / 1 failed /
+  4 skipped）；4 worker × worker-database 隔离（package.json verify 脚本内联
+  设定）
+FAILED_FILE = src/server.shutdown.test.ts（整文件 27812ms，3 tests | 1 failed）
+FAILED_TEST = 1 个失败单元，无断言失败："binds exactly the owned port with a
+  hostile .env in cwd and :3000 occupied, then passes the full shutdown
+  oracle"（src/server.shutdown.test.ts:397）：子进程在 listen 前退出，stderr
+  "Error: listen EADDRINUSE: address already in use 127.0.0.1:24889"，
+  由 :238 的 boot 门（"server exited before listening"）如实拒绝
+FAILURE_PHASE = 测试相位（it 体：子进程 spawn → listen 就绪门）；非 bootstrap /
+  序列化相位
+FAILURE_CLASS = 子进程监听端口 EADDRINUSE（环境资源碰撞；非超时、非断言、
+  非 FK 级联——与 OBS-2026-12-14-001 的固定预算超时家族签名不同）
+ERROR = Test Files 1 failed | 310 passed | 4 skipped (315)；
+  Tests 1 failed | 3512 passed | 11 skipped (3524)；
+  Start at 13:29:13；Duration 258.40s (transform 13.07s, setup 0ms,
+  import 158.64s, tests 790.66s, environment 38ms)；
+  turbo "ERROR @exam/api#coverage: command (/home/hoo/Source/exam/apps/api)
+  … pnpm run coverage exited (1)"
+ASSERTION_FAILURE = NO
+AUTHORITATIVE_RUN_RESULT = FAIL（基线门禁第 1 轮。该 run 的 per-task 日志在
+  重跑之前已原样保全：
+  .zcode/flake-evidence/baseline/apps-api-turbo-coverage.log（9041 行，
+  gitignored、宿主本地）；本条的全部测试级身份、行号与汇总数字均取自该文件）
+AUTHORITATIVE_RERUN = 同 SHA 0657a763 上并存的新的权威 run：
+  PR4_GATE_RUN=baseline-r2 pnpm verify EXIT=0（api coverage 实跑：Test Files
+  311 passed | 4 skipped (315)，Tests 3513 passed | 11 skipped (3524)，
+  Start at 13:46:36，Duration 230.19s；server.shutdown 与 server.requestId
+  全部通过；与失败 run 的用例差恰为受害的 1 例）。按 STEP 4 追加记录，不追溯
+  改写第 1 轮 FAIL
+NONDETERMINISM_CONFIRMED = YES（同 SHA 0657a763：基线第 1 轮 FAIL + 同 SHA
+  新权威 run PASS）
+NONDETERMINISM_NOTE = 同代码 FAIL + 同代码 PASS 仅确立 NONDETERMINISM_CONFIRMED
+  = YES；按 STEP 3 不随之得出无害、不得出宿主负载根因（本条记录的 load /
+  内存是登记时点快照，不构成失败时点的证据）
+TRACE_AVAILABLE = PARTIAL：失败 run 的 per-task 日志完整保全（含 EADDRINUSE
+  stderr 与测试级身份）；未取得失败时点的 ss -ltnp / ss -tnp 快照与持占者
+  进程身份
+PG_FORENSICS = 未执行（端口碰撞方向与 PG 无关；失败窗口的容器日志未取证）
+HOST_OR_RUNNER_CONTEXT = 本地 WSL2 宿主（nproc=20；登记时点 free -h total 15Gi
+  / 可用 9.7Gi、load 0.50/1.80/1.82）；失败时点的 load / 可用内存未留存
+RELEVANT_CONCURRENCY = 同 run 中同公式的 server.requestId.test.ts 并行在跑且
+  通过（整文件 10204ms）；verify:static 阶段先行通过
+CURRENT_CHANGE_CAUSALITY = PROVEN_UNRELATED（STEP 7 (a) VACUOUS：失败 run 的
+  revision 是 0657a763、工作树干净、分支上 0 个提交——失败 run 中不存在任何
+  候选改动，该 run 是施工开工前的基线检查，须写明的 revision 与工作树状态
+  如上。支持性观察：同一树内容（PR #1100 的 head 3fbe6a80）CI 各检查 success
+  （CodeRabbit skipped））
+ROOT_CAUSE_CONFIDENCE = HYPOTHESIS
+ROOT_CAUSE_HYPOTHESIS（碰撞窗口的算术）= 受害用例在 server.shutdown.test.ts:161
+  以 `20_000 + Math.floor(Math.random() * 20_000)` 无占用检查地挑选子进程
+  监听端口；server.requestId.test.ts:82 是同一公式的另一持有者（本次 run 中
+  并行在跑且通过）。本机内核临时端口范围 net.ipv4.ip_local_port_range =
+  24171–26218 整体落在该公式区间 [20000, 40000) 内，24889 同时命中两者：lane
+  内每 worker 的大量出站连接（PostgreSQL / fetch）从该内核范围取源端口，测试
+  公式又会选中同一段。候选持占者两类：(i) 内核为本次 run 出站连接分配的临时
+  源端口（在挑选与 listen 之间被分配且仍活跃）；(ii) 并行 worker 里同公式测试
+  的子进程恰好选中同一端口监听。两类持占者的进程身份均未取得，归属 UNKNOWN
+FIRST_CAUSAL_DIVERGENCE = UNKNOWN（没有把失败 run 与绿色复跑在受控变量下
+  逐段对照）
+CASE_ID = UNASSIGNED（AGGREGATION_BASIS = NONE：本登记册无端口碰撞签名的
+  先例——:4301 的 EADDRINUSE 3000 是 NODE_ENV=development 端口所有权的
+  确定性设计事实（NOT_A_FLAKE），与本条的受管 test profile + 测试自有随机
+  端口公式是不同机制；与固定预算超时家族（OBS-2026-12-14-001 等）也无共享
+  机制）
+NEXT_DIAGNOSTIC_ACTION = 保持 OPEN；复发时先保全失败时点的 ss -ltnp / ss -tnp
+  快照与 per-task 日志再重跑，把持占者身份（内核源端口 vs 同公式测试子进程）
+  判别出来；结构性加固（从内核临时端口范围外挑端口、或 listen 前占用探测与
+  重挑）属测试结构改动，未获授权，不得以重跑变绿、跳过用例或放宽断言替代
+  登记
+```
+
+上下文补充（登记时刻事实）：这次基线门禁是 PR-4 施工工作流（dwfrun-e2044335）
+的开工前检查：脚本按设计在红灯基线上停机而不是带病开工，失败日志在重跑之前
+原样保全（沿 OBS-2026-12-14-001 的教训）。同 SHA 复跑为新的权威 run
+（PR4_GATE_RUN=baseline-r2，EXIT=0）。本条由主控以独立 docs 提交写入 PR-4 分支
+（先例：OBS-2026-12-14-001 随 PR-3 以 ed493da2 合入），未并入任何 case。
+
 ---
 
 ## Non-Flake / Misclassification Lessons（非 Flake / 误分类教训）

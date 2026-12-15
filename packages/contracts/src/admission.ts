@@ -206,9 +206,28 @@ export const ProvisionalRecoveryRequestSchema = z
   })
   .strict();
 
+/**
+ * The one-time federated handoff code (ADR-031 D7.1 :1463-1466): 16
+ * Crockford-base32 characters (digits + letters minus I/L/O/U, ~80 bit).
+ * It is a CREDENTIAL: body only, stored server-side as its SHA-256 hex
+ * digest, remove-redacted from logs (D12).
+ */
+export const FederatedHandoffCodeSchema = z
+  .string()
+  .length(16)
+  .regex(/^[0-9ABCDEFGHJKMNPQRSTVWXYZ]+$/, "Not a Crockford base32 code");
+
+export const FederatedHandoffRecoveryRequestSchema = z
+  .object({
+    examId: z.string().uuid(),
+    handoffCode: FederatedHandoffCodeSchema,
+  })
+  .strict();
+
 export const AdmissionRecoveryRequestSchema = z.union([
   AdmissionRosterRecoveryRequestSchema,
   ProvisionalRecoveryRequestSchema,
+  FederatedHandoffRecoveryRequestSchema,
 ]);
 
 export type AdmissionRecoveryRequest = z.infer<
@@ -233,6 +252,49 @@ export const AdmissionRecoveryApproveRequestSchema = z
 
 export type AdmissionRecoveryApproveRequest = z.infer<
   typeof AdmissionRecoveryApproveRequestSchema
+>;
+
+/**
+ * Federated offline recovery handoff (ADR-031 D7.1 :1456-1494, D13
+ * :2041-2045). The PROPOSAL body pins the console-selected federated session
+ * and its candidate; the RESPONSE carries the plaintext handoff code exactly
+ * ONCE (the server persists only its digest). The CONFIRM body is the
+ * reviewer's statement alone — the reviewer is resolved from the
+ * authenticated context (never a request field, D3.2 :901-903), so
+ * `sessionId` and any reviewer id are deliberately unrepresentable.
+ */
+export const AdmissionRecoveryHandoffProposeRequestSchema = z
+  .object({
+    candidateProfileId: z.string().uuid(),
+    sessionId: z.string().uuid(),
+    verificationBasis: z.string().trim().min(1).max(1_000),
+  })
+  .strict();
+
+export type AdmissionRecoveryHandoffProposeRequest = z.infer<
+  typeof AdmissionRecoveryHandoffProposeRequestSchema
+>;
+
+export const AdmissionRecoveryHandoffProposeResponseSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    expiresAt: z.string().datetime(),
+    handoffCode: FederatedHandoffCodeSchema,
+  })
+  .strict();
+
+export type AdmissionRecoveryHandoffProposeResponse = z.infer<
+  typeof AdmissionRecoveryHandoffProposeResponseSchema
+>;
+
+export const AdmissionRecoveryHandoffConfirmRequestSchema = z
+  .object({
+    verificationBasis: z.string().trim().min(1).max(1_000),
+  })
+  .strict();
+
+export type AdmissionRecoveryHandoffConfirmRequest = z.infer<
+  typeof AdmissionRecoveryHandoffConfirmRequestSchema
 >;
 
 export const AdmissionRecoveryRequestResponseSchema = z
@@ -317,6 +379,7 @@ export const AdmissionCredentialStatusEnum = z.enum([
 export const AdmissionConsoleCredentialKindEnum = z.enum([
   "roster",
   "provisional",
+  "federated",
 ]);
 
 export const AdmissionConsoleCredentialSchema = z.object({

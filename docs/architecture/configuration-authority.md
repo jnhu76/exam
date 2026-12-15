@@ -207,7 +207,8 @@ flowchart TD
 | 23. CAPACITY_RESEARCH | `lib/capacityResearch::isCapacityResearchEnabled`（N-01 P4 例外） | DB plugin instrumentation、capacityResearch route、route registration |
 | 24. SEED_* values | API seed entrypoint 的 admission + DB seed mechanism 自有默认 | dev/E2E seed CLIs、seed orchestrator |
 | 25. DEPLOYMENT_PRODUCT_PRESET（#678 Phase 3 新增） | settings `PRODUCT_PRESET` leaf（standard/minimal 枚举）+ runtimeConfig `product.preset` | 组合根（唯一消费者）→ 唯一 resolver；`GET /system/public-config` 投影、server 启动 preflight（切换检查） |
-| 26. DEPLOYMENT_PRODUCT_CAPABILITIES_APPEND（#645 / ADR-030 D7 新增） | settings `PRODUCT_CAPABILITIES_APPEND` leaf（原始逗号清单字符串；词表/配对校验归 domain，不在此处）+ runtimeConfig `product.appendCapabilities` | 组合根（唯一消费者）：domain `resolveBootstrapCapabilityAppendix` 校验追加清单（`admission.roster`+`attempt.single_device` 为名册组，只在其中一项出现时要求另一项同时声明；`admission.provisional` 可单独追加；未知/未开放追加/重复 fail-closed 报出具体项）→ 合并进 canonical 配置 → 唯一 resolver 校验最终组合；public-config 投影与启动 preflight 读同一实例；重启生效，无运行时写入通道 |
+| 26. DEPLOYMENT_PRODUCT_CAPABILITIES_APPEND（#645 / ADR-030 D7 新增） | settings `PRODUCT_CAPABILITIES_APPEND` leaf（原始逗号清单字符串；词表/配对校验归 domain，不在此处）+ runtimeConfig `product.appendCapabilities` | 组合根（唯一消费者）：domain `resolveBootstrapCapabilityAppendix` 校验追加清单（`admission.roster`+`attempt.single_device` 为名册组，只在其中一项出现时要求另一项同时声明；`admission.provisional`、`admission.federated` 可单独追加；未知/未开放追加/重复 fail-closed 报出具体项）→ 合并进 canonical 配置 → 唯一 resolver 校验最终组合；public-config 投影与启动 preflight 读同一实例；重启生效，无运行时写入通道 |
+| 27. FEDERATION_AUDIENCE（#645 / ADR-031 D3.1 新增） | settings operator trimmed-string leaf（空语义默认）+ `runtimeConfig.resolveFederationConfig` 跨字段守卫 | 联邦 launch（#645 PR-4）：LaunchGrant `aud` 声明的部署权威；追加 `admission.federated` 时必填（缺失启动失败），且 `publicWebOrigin` 须为 https 或纯 loopback origin（host 精确等于 localhost/127.0.0.1/[::1]，无子域放宽；非 loopback http 含 LAN 一律 fail-closed；Cookie `Secure` 仍由 `publicWebOrigin.isSecure` 派生不动）；未追加时空值即合法 |
 
 第 24 行属于 seed mechanism 的独立配置事实，不与其他行共享 resolver。原第 25 行（evidence CLI 的 `ALLOW_UNSAFE_EVIDENCE_TEST_DB`）已随 backup-evidence 子系统移除，与 seed mechanism 的差异不再构成运行时事实。原始资料的“24”计数与 25 行表格的不一致在证据 issue 内未统一，属历史记录，不因本次移除而改写。此外 `NODE_ENV` 的宽松 `AppEnv` 展示投影，与 authoritative `RUNTIME_MODE` 也是不同事实，不能误合并。
 
@@ -240,6 +241,7 @@ flowchart TD
 | `DEADLINE_SCAN_INTERVAL_MS` | settings optional posInt → `heartbeat.deadlineScanIntervalMs` | deadlineScanner；未设时依赖 heartbeat scan |
 | `CORS_ORIGIN` | settings required-in-prod leaf → `resolveCorsOrigin` → `cors.origin` | cors/security plugins；非 prod 可依据 VITE_PORT 默认 |
 | `PUBLIC_WEB_ORIGIN` | settings absolute-origin required-in-prod → `resolvePublicWebOrigin` → `publicWebOrigin.origin/isSecure` | identity/reset links、grade notification、cookie Secure/HSTS/UIR 传输策略 |
+| `FEDERATION_AUDIENCE` | settings operator trimmed-string leaf（默认空）→ `resolveFederationConfig` 跨字段守卫 → `federation.audience` | 联邦 launch 的 `aud` 权威（#645 PR-4 / ADR-031 D3.1）：追加 `admission.federated` 时必填且 `publicWebOrigin` 须 https 或纯 loopback（否则启动失败）；未追加时空值即合法 |
 | `LAUNCHPAD_SETUP_TOKEN` | settings secret leaf → `launchpad.setupToken` | launchpad 初次管理员 bootstrap；未设为拒绝启动流程，不是 API boot failure |
 
 ### 5.2 `SETTINGS.database`（登记存在，但**值解析全部委托**）

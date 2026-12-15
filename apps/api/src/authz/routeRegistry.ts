@@ -1846,6 +1846,41 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       migrationStage: 7,
     },
     {
+      // ADR-031 D7.1 :1456-1462 (#645): the PROPOSE half of the federated
+      // offline recovery handoff. It pins the console-selected federated
+      // session, mints the one-time handoff code (persisted as its digest
+      // only) and records the proposer; the plaintext goes to the operator
+      // once and no session is touched.
+      method: "POST",
+      path: "/exams/:examId/admission-sessions/recovery-handoffs",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionReissue,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.session.recover.propose",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // ADR-031 D7.1 :1467-1476 (#645): the REVIEW half — a DIFFERENT
+      // account re-judges the kill switches under the unified lock order,
+      // revokes the candidate's sessions and approves the request; it never
+      // mints or returns a token.
+      method: "POST",
+      path: "/exams/:examId/admission-sessions/recovery-requests/:requestId/confirm",
+      legacyGate: "Admin",
+      permission: Permission.ExamAdmissionSessionReissueApprove,
+      scope: Scope.Exam,
+      resolver: "exam",
+      auditAction: "admission.session.recover.approve",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
       method: "POST",
       path: "/exams/:examId/roster-admission/enable",
       legacyGate: "Admin",
@@ -1995,6 +2030,234 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       principalScope: "account",
       migrationStage: 6,
     },
+
+    // ── Integration admin surface (ADR-031 D3.2/D5/D12, #645 PR-4 C4.5):
+    //    the operator commands for the federated integration. Organization-
+    //    scoped commands are flat capability gates; the candidate-scoped
+    //    identity commands resolve through the candidate resolver. The two
+    //    rebind review routes declare the Candidate scope of D3.2 but their
+    //    URL resource is the request ROW — the from/to candidates are
+    //    resolved and checked in-handler (server-resolved reviewer,
+    //    D3.2 :901-903). Creating/enabling an issuer and creating an exam
+    //    binding are the ceiling-gated new commitments; provisioning a
+    //    federated candidate is Admin-gated and audited, intentionally
+    //    not ceiling-gated (D3.2 :911-915). The read-only deployment
+    //    surface carries NO audit action (只读无审计, D3.2 :896).
+    {
+      method: "POST",
+      path: "/integration/issuers",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.create",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "PATCH",
+      path: "/integration/issuers/:issuerId",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.update",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "PUT",
+      path: "/integration/issuers/:issuerId/jit",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationJitGrantManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.update",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // D3.3 kill switch: same-transaction batch revocation of the issuer's
+      // sessions; the audit row carries the revoked count + disabled
+      // fingerprint. Not ceiling-gated (disabling is not a new commitment).
+      method: "POST",
+      path: "/integration/issuers/:issuerId/disable",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.disable",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // D3.4 :959-963: rotation + expectedKeyFingerprint confirmation gate
+      // lives in the command; refusal is a 409. Not ceiling-gated.
+      method: "POST",
+      path: "/integration/issuers/:issuerId/enable",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.enable",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // D3.4 :944-958: permission-split trust-root command
+      // (IntegrationIssuerKeyManage); audit carries before/after fingerprints
+      // and the overlap window, never key material.
+      method: "POST",
+      path: "/integration/issuers/:issuerId/key-rotate",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerKeyManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.issuer.key_rotate",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "GET",
+      path: "/integration/deployment",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIssuerManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/integration/issuers/:issuerId/exam-bindings",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationExamBindingManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.exam_binding.create",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "PATCH",
+      path: "/integration/exam-bindings/:bindingId",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationExamBindingManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.exam_binding.update",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "DELETE",
+      path: "/integration/exam-bindings/:bindingId",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationExamBindingManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.exam_binding.revoke",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/integration/candidates/provision",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationFederatedCandidateProvision,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.candidate.provision",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/external-identities",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIdentityBindingBind,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "integration.identity_binding.bind",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/external-identities/:bindingId/unbind",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIdentityBindingUnbind,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "integration.identity_binding.unbind",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/candidates/:id/external-identities/rebind-requests",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIdentityBindingRebindRequest,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "integration.identity_binding.rebind.request",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/integration/identity-binding-rebind-requests/:requestId/approve",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIdentityBindingRebindApprove,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "integration.identity_binding.rebind.approve",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      method: "POST",
+      path: "/integration/identity-binding-rebind-requests/:requestId/cancel",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationIdentityBindingRebindRequest,
+      scope: Scope.Candidate,
+      resolver: "candidate",
+      auditAction: "integration.identity_binding.rebind.cancel",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
   ];
 
 /**
@@ -2030,6 +2293,14 @@ export const SESSION_SURFACE_ROUTES: readonly SessionSurfaceRoute[] = [
   {
     method: "POST",
     path: "/admission-sessions/recovery-claim",
+    principalScope: "public",
+  },
+  {
+    // ADR-031 D7 :1252 / D13 :2048-2053 (#645): the federated LaunchGrant
+    // redemption authenticates the one-time grant, exactly like the
+    // credential entries — no capability declaration.
+    method: "POST",
+    path: "/federation/launch",
     principalScope: "public",
   },
   { method: "GET", path: "/auth/me", principalScope: "session_lifecycle" },

@@ -47,7 +47,11 @@ const freeText = z.string().max(1_000);
  * `roster_entry_id` at read time (ADR-031 D2.2/SI6) — never stored as a
  * second discriminator column.
  */
-const admissionCredentialKindSchema = z.enum(["roster", "provisional"]);
+const admissionCredentialKindSchema = z.enum([
+  "roster",
+  "provisional",
+  "federated",
+]);
 const emptyPayload: AuditPayloadSchema = z.object({}).strict();
 
 // Canonical Incident domain values (ADR-014) — single source: @exam/domain
@@ -1316,6 +1320,323 @@ export const AUDIT_ACTION_DEFINITIONS = {
         userId: identifier,
         reviewerId: identifier,
         basis: bindingBasis,
+      })
+      .strict(),
+  ),
+
+  // ── Federated admission & external integrations (ADR-031 D12, #645 PR-4) ──
+  // Every Mode D action below is a same-transaction actor (D3.2 :911,
+  // D3.3, D6 :1233-1236, D7 :1305-1326, D7.1), so D12 :1921-1922 pins all
+  // of them atomic. Payloads never carry key material, API keys, tokens or
+  // digests (D12 :1943-1951 redlines — strict schemas make them
+  // unrepresentable). PR-5 rows (pull key / result delivery / result pull)
+  // stay unregistered until their own slice.
+  //
+  // LIFECYCLE: "reserved" until the slice's production emitter lands —
+  // the launch route (C4.4), the issuer/exam-binding/identity-binding/
+  // provision commands (C4.5), the issuer lifecycle commands
+  // disable/enable/key_rotate (C4.6) and the federated recovery handoff
+  // pair propose/confirm (D7.1) are active. This matches the
+  // auditArchitecture guard that grounds `active` in the recursive
+  // production emitter inventory (an active action with no emitter would
+  // claim durability semantics no code path can produce; EmailOutbox* is
+  // the standing reserved precedent). The durability contract is NOT
+  // deferred with it.
+  [AuditAction.IntegrationIssuerCreate]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // The audit target row already names the issuer; the payload pins the
+    // issuer anchor without key material (D12 :1926).
+    z.object({ issuerId: identifier }).strict(),
+  ),
+  [AuditAction.IntegrationIssuerUpdate]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D3.2 :887/:889 route JIT grant/revoke audits through issuer.update:
+    // the before/after values are present exactly when JIT changed.
+    z
+      .object({
+        issuerId: identifier,
+        previousAllowJit: z.boolean().optional(),
+        allowJit: z.boolean().optional(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIssuerEnable]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    z.object({ issuerId: identifier }).strict(),
+  ),
+  [AuditAction.IntegrationIssuerDisable]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D3.3: disable revokes the issuer's sessions in the same transaction;
+    // D12 :1926 requires the recorded disabled fingerprint and the revoked
+    // session count (null fingerprint = none was recorded). Never a key.
+    z
+      .object({
+        issuerId: identifier,
+        disabledKeyFingerprint: identifier.nullable(),
+        revokedSessionCount: z.number().int().nonnegative(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIssuerKeyRotate]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D12 :1927: before/after key fingerprints plus the overlap window —
+    // fingerprints are the audit-visible identity of a key; the key itself
+    // (public or private) is unrepresentable. Nulls when there was no
+    // previous key / no overlap window.
+    z
+      .object({
+        issuerId: identifier,
+        previousKeyFingerprint: identifier.nullable(),
+        keyFingerprint: identifier,
+        overlapSeconds: z.number().int().nonnegative().nullable(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationCandidateProvision]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D12 :1929: source='federated', user_id NULL — the strict schema has
+    // no userId and no fields slot, so candidate_profiles.fields cannot
+    // leak into audit.
+    z
+      .object({
+        candidateProfileId: identifier,
+        source: z.literal("federated"),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationExamBindingCreate]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    z
+      .object({
+        issuerId: identifier,
+        examId: identifier,
+        examBindingId: identifier,
+        allowJitEnrollment: z.boolean(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationExamBindingUpdate]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D12 :1930: the JIT enrollment flag before/after values are the E1
+    // second-authorization audit fact.
+    z
+      .object({
+        issuerId: identifier,
+        examId: identifier,
+        examBindingId: identifier,
+        previousAllowJitEnrollment: z.boolean(),
+        allowJitEnrollment: z.boolean(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationExamBindingRevoke]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    z
+      .object({
+        issuerId: identifier,
+        examId: identifier,
+        examBindingId: identifier,
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIdentityBindingBind]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D12 :1931: the stated basis and the profile pointer the binding now
+    // carries (bind's before state is always "no binding").
+    z
+      .object({
+        issuerId: identifier,
+        identityBindingId: identifier,
+        candidateProfileId: identifier,
+        basis: bindingBasis,
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIdentityBindingUnbind]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // Q5.1 unbind precedent: the payload pins the REMOVED pointer.
+    z
+      .object({
+        issuerId: identifier,
+        identityBindingId: identifier,
+        candidateProfileId: identifier,
+        basis: bindingBasis,
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIdentityBindingRebindRequest]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D12 :1932: the request row names the request line id, requested_by
+    // and both profile pointers; no reviewer exists yet at request time.
+    z
+      .object({
+        requestId: identifier,
+        requestedBy: identifier,
+        fromCandidateProfileId: identifier,
+        toCandidateProfileId: identifier,
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIdentityBindingRebindCancel]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    z
+      .object({
+        requestId: identifier,
+        requestedBy: identifier,
+        fromCandidateProfileId: identifier,
+        toCandidateProfileId: identifier,
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIdentityBindingRebindApprove]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D3.2 :901-903: the reviewer is resolved from the request context and
+    // must differ from the requester; D12 :1911-1912 keeps "who requested,
+    // who reviewed" independently reconstructible — CandidateBindingRebind
+    // precedent shape (:1304-1321). D12 :1932: when the `to` profile is
+    // provisional, the ticket-verification evidence rides the same slot as
+    // bindingEventPayload (credentialId, optional — account/roster targets
+    // have no ticket).
+    z
+      .object({
+        requestId: identifier,
+        requestedBy: identifier,
+        reviewerId: identifier,
+        fromCandidateProfileId: identifier,
+        toCandidateProfileId: identifier,
+        credentialId: identifier.optional(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationIdentityBindingRebind]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // The actual rewrite inside the review transaction records the same
+    // both-parties shape as its approval, including the optional
+    // ticket-verification credentialId for a provisional `to` profile
+    // (D12 :1932 / D2.6).
+    z
+      .object({
+        requestId: identifier,
+        requestedBy: identifier,
+        reviewerId: identifier,
+        fromCandidateProfileId: identifier,
+        toCandidateProfileId: identifier,
+        credentialId: identifier.optional(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationLaunchRedeem]: definition(
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    // D12 :1933: the redemption row names issuer/exam/session anchors and
+    // whether an old session was superseded — the actor is the candidate
+    // self; the grant itself is unrepresentable (D12 redlines).
+    z
+      .object({
+        issuerId: identifier,
+        examId: identifier,
+        sessionId: identifier,
+        supersededSessionId: identifier.nullable(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationJitProvision]: definition(
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    // D6 :1233-1236: metadata carries issuerId, launchGrantId, bindingId,
+    // examId and WHICH objects the transaction created; the actor is the
+    // issuer synthetic subject (D12 :1902-1906). Audit failure rolls the
+    // whole launch back.
+    z
+      .object({
+        issuerId: identifier,
+        launchGrantId: identifier,
+        bindingId: identifier,
+        examId: identifier,
+        createdProfile: z.boolean(),
+        createdBinding: z.boolean(),
+        createdEnrollment: z.boolean(),
+      })
+      .strict(),
+  ),
+  [AuditAction.AdmissionSessionRecoverPropose]: definition(
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    // D12 :1937: the handoff proposal records the request line id,
+    // requested_by and the operator's stated basis (D7.1).
+    z
+      .object({
+        examId: identifier,
+        recoveryRequestId: identifier,
+        requestedBy: identifier,
+        verificationBasis: z.string().min(1).optional(),
+      })
+      .strict(),
+  ),
+  [AuditAction.AdmissionSessionRecoverApprove]: definition(
+    "active",
+    "atomic",
+    "credential",
+    "low",
+    // The reviewer-side approval records the same anchors; the reviewer is
+    // the row's actor (resolved from context, never a request field).
+    z
+      .object({
+        examId: identifier,
+        recoveryRequestId: identifier,
+        requestedBy: identifier,
+        verificationBasis: z.string().min(1).optional(),
       })
       .strict(),
   ),
