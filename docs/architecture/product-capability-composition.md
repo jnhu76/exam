@@ -188,9 +188,16 @@ operator.monitoring
   绑定、兑换 LaunchGrant），部署前提（FEDERATION_AUDIENCE 与 https 或纯
   loopback 的 publicWebOrigin，P11）由启动期跨字段守卫 fail-closed 强制
   （配置权威表第 27 行）；
-- `integration.external_result`、structured rubric、multi-grader、camera/AI
-  proctoring、durable offline client 仍是 FUTURE/DEFERRED，不能作为当前
-  enabled 值。
+- `integration.external_result` 已由 ADR-031 D11.1 / #645 PR-5 登记并随其
+  配置切片交付：经启动期静态追加清单**单独**启用（无组成员，独立于名册对），
+  不进入任何 preset 默认值；它对 `admission.federated` 的依赖由唯一 resolver
+  在合并后的最终能力集上判定，缺失即启动失败并点名缺失项；追加时部署配置叶
+  （结果签名私钥 / 非对称闭集算法 / kid、Webhook 目标允许网段、投递循环可调
+  参数）由启动期守卫 fail-closed 强制（配置权威表第 28 行）。登记先于其投递
+  运行时消费方交付：收敛扫描与投递循环落地前，投递运行面保持未接线；
+  ceiling 只挡新增承诺（为签发方配置 Webhook 地址）；
+- structured rubric、multi-grader、camera/AI proctoring、durable offline
+  client 仍是 FUTURE/DEFERRED，不能作为当前 enabled 值。
 
 ## 6. Canonical composition root
 

@@ -35,6 +35,31 @@ services:
       # authority. Empty-semantic default — the API startup guard requires it
       # only when the append list contains admission.federated.
       FEDERATION_AUDIENCE: ${FEDERATION_AUDIENCE:-}
+      # External result delivery (ADR-031 D3.1 :870-873 / D8.4 :1641-1650,
+      # #645 PR-5): the signing private key (deployment secret — inject via
+      # .env.production, never commit), its asymmetric closed-set algorithm
+      # and the kid are required only when the append list contains
+      # integration.external_result; the startup guard fails closed naming
+      # the missing leaf. Empty-semantic defaults otherwise.
+      EXTERNAL_RESULT_SIGNING_PRIVATE_KEY: ${EXTERNAL_RESULT_SIGNING_PRIVATE_KEY:-}
+      EXTERNAL_RESULT_SIGNING_ALGORITHM: ${EXTERNAL_RESULT_SIGNING_ALGORITHM:-}
+      EXTERNAL_RESULT_SIGNING_KID: ${EXTERNAL_RESULT_SIGNING_KID:-}
+      # Outbound webhook target allow list (comma-separated CIDRs): empty =
+      # only public webhook targets pass; private targets need an explicit
+      # subnet (loopback/link-local/metadata stay rejected regardless).
+      EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS: ${EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS:-}
+      # Delivery loop tunables; the design defaults are owned by
+      # settings.ts (D8.4 :1641-1650) and are not repeated here.
+      EXTERNAL_RESULT_RETRY_BASE_SECONDS: ${EXTERNAL_RESULT_RETRY_BASE_SECONDS:-}
+      EXTERNAL_RESULT_RETRY_MULTIPLIER: ${EXTERNAL_RESULT_RETRY_MULTIPLIER:-}
+      EXTERNAL_RESULT_RETRY_CAP_SECONDS: ${EXTERNAL_RESULT_RETRY_CAP_SECONDS:-}
+      EXTERNAL_RESULT_MAX_ATTEMPTS: ${EXTERNAL_RESULT_MAX_ATTEMPTS:-}
+      EXTERNAL_RESULT_SEND_TIMEOUT_MS: ${EXTERNAL_RESULT_SEND_TIMEOUT_MS:-}
+      EXTERNAL_RESULT_SCAN_INTERVAL_MS: ${EXTERNAL_RESULT_SCAN_INTERVAL_MS:-}
+      EXTERNAL_RESULT_MAX_PROCESSING_PER_ISSUER: ${EXTERNAL_RESULT_MAX_PROCESSING_PER_ISSUER:-}
+      EXTERNAL_RESULT_BATCH_SIZE: ${EXTERNAL_RESULT_BATCH_SIZE:-}
+      EXTERNAL_RESULT_LOCK_TIMEOUT_MS: ${EXTERNAL_RESULT_LOCK_TIMEOUT_MS:-}
+      EXTERNAL_RESULT_SHUTDOWN_TIMEOUT_MS: ${EXTERNAL_RESULT_SHUTDOWN_TIMEOUT_MS:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
       TZ: ${TZ:-Asia/Shanghai}
       REDIS_URL: ${REDIS_URL:-}

@@ -40077,7 +40077,8 @@
                               "admission.federated",
                               "attempt.single_device",
                               "result.publication",
-                              "operator.monitoring"
+                              "operator.monitoring",
+                              "integration.external_result"
                             ]
                           }
                         }

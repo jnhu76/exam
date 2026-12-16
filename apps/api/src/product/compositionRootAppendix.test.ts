@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
 import { resetRuntimeConfigForTest } from "../config/runtimeConfig.js";
 import {
   getProductCapabilityProjection,
@@ -23,9 +24,38 @@ describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
   // The ADR-031 D3.1 deployment prerequisites (federation audience +
   // transport-policy origin) are read by the runtime-config layer whenever
   // the append contains admission.federated; tests that exercise that slice
-  // set them explicitly and the suite restores the entry values.
+  // set them explicitly and the suite restores the entry values. The
+  // external-result slice (PR-5, D3.1 :870-873) reads its signing leaves +
+  // allowed-networks leaf the same way whenever the append contains
+  // integration.external_result.
   const ORIGINAL_FEDERATION_AUDIENCE = process.env.FEDERATION_AUDIENCE;
   const ORIGINAL_PUBLIC_WEB_ORIGIN = process.env.PUBLIC_WEB_ORIGIN;
+  const ORIGINAL_EXTERNAL_RESULT_SIGNING_PRIVATE_KEY =
+    process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY;
+  const ORIGINAL_EXTERNAL_RESULT_SIGNING_ALGORITHM =
+    process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM;
+  const ORIGINAL_EXTERNAL_RESULT_SIGNING_KID =
+    process.env.EXTERNAL_RESULT_SIGNING_KID;
+  const ORIGINAL_EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS =
+    process.env.EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS;
+
+  // The D3.1 external-result signing prerequisites: a throwaway test-only
+  // RSA key (never a real deployment secret), a closed-set algorithm and a
+  // kid, mirroring the launchGrant.test.ts keypair fixture idiom.
+  const EXTERNAL_RESULT_RSA_KEY = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const TEST_SIGNING_PRIVATE_KEY = EXTERNAL_RESULT_RSA_KEY.privateKey.export({
+    type: "pkcs8",
+    format: "pem",
+  }) as string;
+  const TEST_SIGNING_KID = "exam-result-key-2026-12";
+
+  function setExternalResultSigningEnv(): void {
+    process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY = TEST_SIGNING_PRIVATE_KEY;
+    process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM = "RS256";
+    process.env.EXTERNAL_RESULT_SIGNING_KID = TEST_SIGNING_KID;
+  }
 
   function useDeploymentEnv(
     preset: string | undefined,
@@ -51,6 +81,19 @@ describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
       ["PRODUCT_CAPABILITIES_APPEND", ORIGINAL_APPEND],
       ["FEDERATION_AUDIENCE", ORIGINAL_FEDERATION_AUDIENCE],
       ["PUBLIC_WEB_ORIGIN", ORIGINAL_PUBLIC_WEB_ORIGIN],
+      [
+        "EXTERNAL_RESULT_SIGNING_PRIVATE_KEY",
+        ORIGINAL_EXTERNAL_RESULT_SIGNING_PRIVATE_KEY,
+      ],
+      [
+        "EXTERNAL_RESULT_SIGNING_ALGORITHM",
+        ORIGINAL_EXTERNAL_RESULT_SIGNING_ALGORITHM,
+      ],
+      ["EXTERNAL_RESULT_SIGNING_KID", ORIGINAL_EXTERNAL_RESULT_SIGNING_KID],
+      [
+        "EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS",
+        ORIGINAL_EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS,
+      ],
     ] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -194,16 +237,72 @@ describe("bootstrap capability append channel (#645 / ADR-030 D7)", () => {
     );
   });
 
-  it("fails startup resolution on an unknown entry, naming the offender", () => {
-    // admission.federated left this negative when the PR-4 runtime slice
-    // registered it; integration.external_result stays future until PR-5.
+  it("fails startup resolution on the external-result append without its D3.1 signing prerequisites, naming the missing leaf", () => {
+    // integration.external_result left the "unknown or future" negative when
+    // the PR-5 slice registered it (ADR-031 D11.1); the startup gate now
+    // fails on the D3.1 :870-871 configuration prerequisites instead — the
+    // signing private key / algorithm / kid must all be present when the
+    // capability is appended, whatever else the append declares.
+    for (const key of [
+      "EXTERNAL_RESULT_SIGNING_PRIVATE_KEY",
+      "EXTERNAL_RESULT_SIGNING_ALGORITHM",
+      "EXTERNAL_RESULT_SIGNING_KID",
+    ]) {
+      delete process.env[key];
+    }
     useDeploymentEnv(
       undefined,
       "admission.roster,attempt.single_device,integration.external_result",
     );
     expect(() => getResolvedProductConfiguration()).toThrow(
-      /Unknown or future product capability in the append list: "integration\.external_result"/,
+      /EXTERNAL_RESULT_SIGNING_PRIVATE_KEY/,
     );
+  });
+
+  it("appends the external-result capability together with federated admission, other capabilities staying off (D11.1 / #645 PR-5)", () => {
+    // The D3.1 prerequisites of BOTH slices: the federation audience +
+    // transport origin and the external-result signing leaves satisfy the
+    // runtime-config guards, so the composition root resolves with the
+    // capability enabled (EXSEM-19: the append channel is the only way it
+    // reaches a deployment).
+    process.env.FEDERATION_AUDIENCE = "https://issuer.example";
+    process.env.PUBLIC_WEB_ORIGIN = "http://localhost:3000";
+    setExternalResultSigningEnv();
+    useDeploymentEnv(
+      undefined,
+      "admission.federated,integration.external_result",
+    );
+    try {
+      const resolved = getResolvedProductConfiguration();
+      expect(resolved.presentation).toBe("standard");
+      expect(resolved.allows("admission.federated")).toBe(true);
+      expect(resolved.allows("integration.external_result")).toBe(true);
+      // Both new capabilities are their own append channels: the roster
+      // pair and provisional admission stay off.
+      expect(resolved.allows("admission.roster")).toBe(false);
+      expect(resolved.allows("attempt.single_device")).toBe(false);
+      expect(resolved.allows("admission.provisional")).toBe(false);
+      expect(getProductCapabilityProjection().enabled).toContain(
+        "integration.external_result",
+      );
+    } finally {
+      restoreEntryEnv();
+    }
+  });
+
+  it("fails startup resolution when integration.external_result is appended without admission.federated, naming the dependency (D11.1)", () => {
+    // With the signing prerequisites satisfied the vocabulary and config
+    // gates pass, and the ONE domain resolver fails closed on the merged
+    // final set — external_result cannot stand alone without federated.
+    setExternalResultSigningEnv();
+    useDeploymentEnv(undefined, "integration.external_result");
+    try {
+      expect(() => getResolvedProductConfiguration()).toThrow(
+        /admission\.federated/,
+      );
+    } finally {
+      restoreEntryEnv();
+    }
   });
 
   it("appends federated admission on its own (D11.1 / #645 PR-4 runtime slice)", () => {

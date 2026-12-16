@@ -17,12 +17,13 @@ import {
  * never by a second authority. Expected values are pinned here as literals.
  */
 describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
-  it("exposes the trial pair plus the independently appendable provisional and federated admission", () => {
+  it("exposes the trial pair plus the independently appendable provisional, federated and external-result capabilities", () => {
     expect(BOOTSTRAP_CAPABILITY_APPENDIX).toEqual([
       "admission.roster",
       "attempt.single_device",
       "admission.provisional",
       "admission.federated",
+      "integration.external_result",
     ]);
     for (const capability of BOOTSTRAP_CAPABILITY_APPENDIX) {
       expect(SUPPORTED_PRODUCT_CAPABILITIES).toContain(capability);
@@ -71,6 +72,26 @@ describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
     ]);
   });
 
+  it("resolves the external-result capability on its own (no append group, ADR-031 D11.1 / PR-5)", () => {
+    // integration.external_result belongs to NO append group: like
+    // provisional and federated admission it is independently appendable.
+    // Its dependency on admission.federated is a RESOLVER-level judgment on
+    // the merged final set (tested below), not a group pairing at this
+    // vocabulary boundary.
+    expect(
+      resolveBootstrapCapabilityAppendix(["integration.external_result"]),
+    ).toEqual(["integration.external_result"]);
+  });
+
+  it("resolves the external-result capability together with federated admission in catalog order", () => {
+    expect(
+      resolveBootstrapCapabilityAppendix([
+        "integration.external_result",
+        "admission.federated",
+      ]),
+    ).toEqual(["admission.federated", "integration.external_result"]);
+  });
+
   it("resolves provisional together with the full roster pair in catalog order", () => {
     expect(
       resolveBootstrapCapabilityAppendix([
@@ -116,16 +137,17 @@ describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
   });
 
   it("rejects an unknown or future capability, naming the offender", () => {
-    // admission.federated left this negative when PR-4 registered it; the
-    // external-result id stays future until PR-5 (ADR-031 D11.1).
+    // admission.federated left this negative when PR-4 registered it and
+    // integration.external_result left it when PR-5 registered it
+    // (ADR-031 D11.1); a still-unregistered name keeps the oracle honest.
     expect(() =>
       resolveBootstrapCapabilityAppendix([
         "admission.roster",
         "attempt.single_device",
-        "integration.external_result",
+        "proctor.camera",
       ]),
     ).toThrow(
-      /Unknown or future product capability in the append list: "integration\.external_result"/,
+      /Unknown or future product capability in the append list: "proctor\.camera"/,
     );
   });
 
@@ -218,5 +240,58 @@ describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
       "attempt.single_device",
       "result.publication",
     ]);
+  });
+
+  it("fails the final resolution when integration.external_result is appended without admission.federated, naming the dependency (ADR-031 D11.1)", () => {
+    // D11.1 :1829-1831: the dependency is judged on the MERGED FINAL
+    // capability set by the ONE resolver (the question.text_response →
+    // grading.manual precedent), not at the vocabulary boundary — the
+    // appendix resolves fine on its own and the merged combination fails
+    // closed naming the missing dependency.
+    const appendix = resolveBootstrapCapabilityAppendix([
+      "integration.external_result",
+    ]);
+
+    const standardPlusExternalResult = () =>
+      resolveDeploymentProductConfiguration({
+        ...STANDARD_PRODUCT_CONFIGURATION,
+        enabled: [...STANDARD_PRODUCT_CONFIGURATION.enabled, ...appendix],
+      });
+    expect(standardPlusExternalResult).toThrow(/admission\.federated/);
+
+    const minimalPlusExternalResult = () =>
+      resolveDeploymentProductConfiguration({
+        ...MINIMAL_PRODUCT_CONFIGURATION,
+        enabled: [...MINIMAL_PRODUCT_CONFIGURATION.enabled, ...appendix],
+      });
+    expect(minimalPlusExternalResult).toThrow(/admission\.federated/);
+  });
+
+  it("resolves the external-result capability only together with federated admission, on either preset (ADR-031 D11.1)", () => {
+    // The dependency holds on the merged final set: appending BOTH ids
+    // resolves under either preset; the roster pair and provisional stay
+    // off (external_result is its own append channel, no group membership).
+    const appendix = resolveBootstrapCapabilityAppendix([
+      "admission.federated",
+      "integration.external_result",
+    ]);
+
+    const standardResolved = resolveDeploymentProductConfiguration({
+      ...STANDARD_PRODUCT_CONFIGURATION,
+      enabled: [...STANDARD_PRODUCT_CONFIGURATION.enabled, ...appendix],
+    });
+    expect(standardResolved.allows("admission.federated")).toBe(true);
+    expect(standardResolved.allows("integration.external_result")).toBe(true);
+    expect(standardResolved.allows("admission.roster")).toBe(false);
+    expect(standardResolved.allows("attempt.single_device")).toBe(false);
+    expect(standardResolved.allows("admission.provisional")).toBe(false);
+
+    const minimalResolved = resolveDeploymentProductConfiguration({
+      ...MINIMAL_PRODUCT_CONFIGURATION,
+      enabled: [...MINIMAL_PRODUCT_CONFIGURATION.enabled, ...appendix],
+    });
+    expect(minimalResolved.presentation).toBe("minimal");
+    expect(minimalResolved.allows("integration.external_result")).toBe(true);
+    expect(minimalResolved.allows("admission.federated")).toBe(true);
   });
 });

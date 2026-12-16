@@ -258,6 +258,49 @@ export interface EmailWorkerConfig {
 }
 
 /**
+ * External result delivery deployment configuration (ADR-031 D3.1 :870-873
+ * + D8.4 :1641-1650, #645 PR-5). The signing key is the deployment's
+ * outbound result-JWS private key (secret, environment-injected, never
+ * version-controlled); `signingAlgorithm` is an asymmetric closed-set member
+ * or "" when unset; `signingKid` is what upstream trust stores select by
+ * (D8.5). `webhookAllowedCidrs` defaults to [] — only public webhook targets
+ * pass; private targets must fall inside an explicitly listed subnet
+ * (loopback/link-local/metadata stay rejected regardless, D8.4 :1651-1657).
+ * All three signing values are REQUIRED when `integration.external_result`
+ * is appended (D3.1 fail-closed guard below, keyed on the append list, never
+ * the run mode) and empty-semantic otherwise — a deployment that never
+ * appends the capability starts normally with ""/[] and the design-default
+ * loop tunables.
+ */
+export interface ExternalResultConfig {
+  signingPrivateKey: string;
+  signingAlgorithm: "RS256" | "ES256" | "";
+  signingKid: string;
+  webhookAllowedCidrs: readonly string[];
+  /** Bounded exponential backoff (D8.4 :1641-1642): base seconds. */
+  retryBaseSeconds: number;
+  /** Backoff multiplier per retry. */
+  retryMultiplier: number;
+  /** Backoff cap seconds. */
+  retryCapSeconds: number;
+  /** Max delivery attempts per row before `dead` (D8.4 :1641). */
+  maxAttempts: number;
+  /** Outbound per-send timeout (D8.4 :1656: default 10s, no unbounded try). */
+  sendTimeoutMs: number;
+  /** Convergence scan cadence — the visible→enqueue latency bound. */
+  scanIntervalMs: number;
+  /**
+   * Per-issuer in-flight delivery cap (D8.4 :1658-1666): a claim-side
+   * filter semantic, never an out-of-row lock.
+   */
+  maxProcessingPerIssuer: number;
+  batchSize: number;
+  lockTimeoutMs: number;
+  /** One term of the #351 shutdown budget (see emailWorker above). */
+  shutdownTimeoutMs: number;
+}
+
+/**
  * Launchpad first-install configuration.
  *
  * The setup token is a deployment bootstrap secret: high entropy, body-only
@@ -313,6 +356,7 @@ export interface AppRuntimeConfig {
   timezone: TimezoneConfig;
   email: EmailConfig;
   emailWorker: EmailWorkerConfig;
+  externalResult: ExternalResultConfig;
   publicWebOrigin: PublicWebOriginConfig;
   federation: FederationConfig;
   launchpad: LaunchpadConfig;
@@ -363,15 +407,20 @@ function resolveDatabaseUrl(env: NodeJS.ProcessEnv, _mode: AppMode): string {
  * time.
  */
 export function parseTrustedProxyCidrs(raw: string | undefined): string[] {
-  if (raw === undefined || raw.trim() === "") return [];
-  const entries: string[] = [];
-  for (const part of raw.split(",")) {
-    const entry = part.trim();
-    if (entry === "") continue;
-    assertCidrEntry(entry);
-    entries.push(entry);
-  }
-  return entries;
+  return parseCidrList(raw, "TRUSTED_PROXY_CIDRS");
+}
+
+/**
+ * Parse `EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS` (#645 PR-5, ADR-031 D3.1
+ * :872-873) into the outbound webhook target allow list. Same parsing
+ * discipline as the trusted-proxy list (shared `parseCidrList`), with this
+ * leaf's name in every failure. Empty ⇒ [] — only public webhook targets
+ * pass; private targets must fall inside an explicitly listed subnet.
+ */
+export function parseExternalResultWebhookAllowedCidrs(
+  raw: string | undefined,
+): string[] {
+  return parseCidrList(raw, "EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS");
 }
 
 /**
@@ -395,7 +444,7 @@ export function parseProductCapabilitiesAppend(
   return entries;
 }
 
-function assertCidrEntry(entry: string): void {
+function assertCidrEntry(entry: string, envName: string): void {
   let address: ipaddr.IPv4 | ipaddr.IPv6;
   let prefixLength: number;
   try {
@@ -407,17 +456,18 @@ function assertCidrEntry(entry: string): void {
     }
   } catch {
     throw new RuntimeConfigError(
-      `TRUSTED_PROXY_CIDRS: "${entry}" is not a valid IP or CIDR entry`,
+      `${envName}: "${entry}" is not a valid IP or CIDR entry`,
     );
   }
-  // INVARIANT (#546 bounded trusted-proxy model): a /0 entry trusts every
-  // address, so any untrusted direct client could control the forwarded
-  // identity — trustProxy would degenerate to "trust all". There is no
-  // bounded-proxy reading of 0.0.0.0/0 or ::/0, so they are machine-rejected
-  // instead of left to operator discipline.
+  // INVARIANT (#546 bounded trusted-proxy model; the same bounded reading
+  // applies to the webhook allow list): a /0 entry trusts every address, so
+  // there is no bounded reading of 0.0.0.0/0 or ::/0 — machine-reject both
+  // instead of leaving it to operator discipline. A webhook allow-all entry
+  // cannot admit loopback anyway (that is rejected regardless, D8.4
+  // :1651-1657), but private targets must be enumerated, not wildcarded.
   if (prefixLength === 0) {
     throw new RuntimeConfigError(
-      `TRUSTED_PROXY_CIDRS: "${entry}" trusts every address — trust-all CIDRs (prefix /0) are forbidden because they allow untrusted direct clients to control forwarded identity`,
+      `${envName}: "${entry}" trusts every address — trust-all CIDRs (prefix /0) are forbidden because they allow untrusted direct clients to control forwarded identity`,
     );
   }
   const bytes = address.toByteArray();
@@ -432,9 +482,26 @@ function assertCidrEntry(entry: string): void {
       Number((masked >> BigInt((byteCount - 1 - i) * 8)) & 0xffn),
     );
     throw new RuntimeConfigError(
-      `TRUSTED_PROXY_CIDRS: "${entry}" has host bits set — use the subnet base "${ipaddr.fromByteArray(baseBytes).toString()}/${prefixLength}"`,
+      `${envName}: "${entry}" has host bits set — use the subnet base "${ipaddr.fromByteArray(baseBytes).toString()}/${prefixLength}"`,
     );
   }
+}
+
+/**
+ * Shared comma-list CIDR parsing: empty/blank ⇒ [], empty fragments skipped,
+ * each surviving entry validated with the calling leaf's name in every
+ * failure so the operator sees the offending surface.
+ */
+function parseCidrList(raw: string | undefined, envName: string): string[] {
+  if (raw === undefined || raw.trim() === "") return [];
+  const entries: string[] = [];
+  for (const part of raw.split(",")) {
+    const entry = part.trim();
+    if (entry === "") continue;
+    assertCidrEntry(entry, envName);
+    entries.push(entry);
+  }
+  return entries;
 }
 
 /**
@@ -726,6 +793,7 @@ export function loadRuntimeConfig(
     appendCapabilities,
     publicWebOrigin,
   );
+  const externalResult = resolveExternalResultConfig(s, appendCapabilities);
 
   return {
     app: { mode, isProduction, isTestLike },
@@ -788,6 +856,7 @@ export function loadRuntimeConfig(
     timezone: { timezone: s.app.APP_TIMEZONE },
     email,
     emailWorker: resolveEmailWorkerConfig(s, email),
+    externalResult,
     publicWebOrigin,
     federation,
     launchpad: {
@@ -868,6 +937,79 @@ function resolveFederationConfig(
     );
   }
   return { audience };
+}
+
+/**
+ * External result deployment guard (ADR-031 D3.1 :870-873, #645 PR-5).
+ * Appending `integration.external_result` makes a NEW product commitment
+ * (configuring issuer webhooks and enqueueing deliveries), so the signing
+ * prerequisites fail startup unless ALL hold:
+ *   - EXTERNAL_RESULT_SIGNING_PRIVATE_KEY is non-empty — the deployment's
+ *     outbound result-JWS signing key (D8.5; environment-injected, never
+ *     version-controlled);
+ *   - EXTERNAL_RESULT_SIGNING_ALGORITHM is set — the settings enum leaf
+ *     already confines it to the asymmetric closed set RS256 | ES256
+ *     (D3.1 :828 ruling), so "" here means unset;
+ *   - EXTERNAL_RESULT_SIGNING_KID is non-empty — upstream trust stores
+ *     select the verification key by this kid (D8.5), so an unnamed key
+ *     cannot be rotated against.
+ *
+ * INVARIANT: the guard keys on the append list, never on the run mode (the
+ * federation guard's P11 invariant) — no NODE_ENV / APP_MODE value engages
+ * or bypasses it. Without the append the empty-semantic defaults are normal:
+ * a deployment that never appends the capability starts with ""/[] values.
+ */
+function resolveExternalResultConfig(
+  s: ResolvedSettings,
+  appendCapabilities: readonly string[],
+): ExternalResultConfig {
+  const config: ExternalResultConfig = {
+    signingPrivateKey: s.externalResult.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY,
+    signingAlgorithm: s.externalResult.EXTERNAL_RESULT_SIGNING_ALGORITHM ?? "",
+    signingKid: s.externalResult.EXTERNAL_RESULT_SIGNING_KID,
+    webhookAllowedCidrs: parseExternalResultWebhookAllowedCidrs(
+      s.externalResult.EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS,
+    ),
+    retryBaseSeconds: s.externalResult.EXTERNAL_RESULT_RETRY_BASE_SECONDS,
+    retryMultiplier: s.externalResult.EXTERNAL_RESULT_RETRY_MULTIPLIER,
+    retryCapSeconds: s.externalResult.EXTERNAL_RESULT_RETRY_CAP_SECONDS,
+    maxAttempts: s.externalResult.EXTERNAL_RESULT_MAX_ATTEMPTS,
+    sendTimeoutMs: s.externalResult.EXTERNAL_RESULT_SEND_TIMEOUT_MS,
+    scanIntervalMs: s.externalResult.EXTERNAL_RESULT_SCAN_INTERVAL_MS,
+    maxProcessingPerIssuer:
+      s.externalResult.EXTERNAL_RESULT_MAX_PROCESSING_PER_ISSUER,
+    batchSize: s.externalResult.EXTERNAL_RESULT_BATCH_SIZE,
+    lockTimeoutMs: s.externalResult.EXTERNAL_RESULT_LOCK_TIMEOUT_MS,
+    shutdownTimeoutMs: s.externalResult.EXTERNAL_RESULT_SHUTDOWN_TIMEOUT_MS,
+  };
+  if (!appendCapabilities.includes("integration.external_result")) {
+    return config;
+  }
+  if (config.signingPrivateKey === "") {
+    throw new RuntimeConfigError(
+      "EXTERNAL_RESULT_SIGNING_PRIVATE_KEY is required when " +
+        "integration.external_result is appended (ADR-031 D3.1): the " +
+        "deployment result-signing key signs every outbound result JWS " +
+        "(D8.5) and must be injected via the environment",
+    );
+  }
+  if (config.signingAlgorithm === "") {
+    throw new RuntimeConfigError(
+      "EXTERNAL_RESULT_SIGNING_ALGORITHM is required when " +
+        "integration.external_result is appended (ADR-031 D3.1): the " +
+        "signing algorithm must be an asymmetric member of the closed set " +
+        '("RS256" or "ES256")',
+    );
+  }
+  if (config.signingKid === "") {
+    throw new RuntimeConfigError(
+      "EXTERNAL_RESULT_SIGNING_KID is required when " +
+        "integration.external_result is appended (ADR-031 D3.1): upstream " +
+        "trust stores select the verification key by this kid (D8.5), so a " +
+        "deployment key cannot rotate without one",
+    );
+  }
+  return config;
 }
 
 let cachedConfig: AppRuntimeConfig | null = null;

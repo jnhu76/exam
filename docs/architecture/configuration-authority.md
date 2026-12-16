@@ -176,9 +176,9 @@ flowchart TD
 
 **关键边界**：当 `APP_MODE` **仅写在根 `.env` 内**且进程没有提前导出 mode，loader 的准入判断会先把进程视为 development，读取文件，后续 runtime resolver 再看到文件内的模式。这是 #733 审计承认的**当前法律**，不是 managed runner 的受支持启动方式；managed test/e2e/ci/production 必须由自己的启动 owner 提前注入 `APP_MODE`。
 
-## 4. 权威归属总表（原始 registry 25 行；现表 26 行，含 #678 Phase 3 与 #645/ADR-030 D7 新增 2 行）
+## 4. 权威归属总表（原始 registry 25 行；现表 28 行，含 #678 Phase 3 与 #645 新增 3 行）
 
-本节逐行保留 [#744 Artifact 1](https://github.com/jnhu76/exam/issues/744#issuecomment-6050737949) 中的 registry 记录。该证据正文与 #733 closeout 摘要均标称“24”，但实际表格有 25 个数据行；计数差异是**证据的记录不一致**，这里显式披露，不能为了让统计漂亮而把本来不同的两个 owner 合并。原第 25 行（`ALLOW_UNSAFE_EVIDENCE_TEST_DB`，owner 为 backup-evidence CLI）已随该子系统整体移除，不再属于运行时配置事实；其余 24 行仍逐行保留。第 25 行是 #678 ADR-022 Phase 3（静态部署产品预设）按 §9 维护流程新增的事实行，第 26 行是 #645 / ADR-030 D7（启动期静态能力追加清单）按同一维护流程新增的事实行，二者均不属于被审计的原始 registry。**分组复合事实**只是审计分类，不暗示一个 env key 必然等于一个 fact。
+本节逐行保留 [#744 Artifact 1](https://github.com/jnhu76/exam/issues/744#issuecomment-6050737949) 中的 registry 记录。该证据正文与 #733 closeout 摘要均标称“24”，但实际表格有 25 个数据行；计数差异是**证据的记录不一致**，这里显式披露，不能为了让统计漂亮而把本来不同的两个 owner 合并。原第 25 行（`ALLOW_UNSAFE_EVIDENCE_TEST_DB`，owner 为 backup-evidence CLI）已随该子系统整体移除，不再属于运行时配置事实；其余 24 行仍逐行保留。第 25 行是 #678 ADR-022 Phase 3（静态部署产品预设）按 §9 维护流程新增的事实行，第 26 行是 #645 / ADR-030 D7（启动期静态能力追加清单）、第 27 行是 #645 / ADR-031 D3.1（FEDERATION_AUDIENCE）、第 28 行是 #645 / ADR-031 D3.1+D8（外部结果投递配置族，PR-5）按同一维护流程新增的事实行，均不属于被审计的原始 registry。**分组复合事实**只是审计分类，不暗示一个 env key 必然等于一个 fact。
 
 | 语义事实 / 族 | 唯一权威（或明确 owner pair） | 主要实际消费者 |
 | --- | --- | --- |
@@ -209,6 +209,7 @@ flowchart TD
 | 25. DEPLOYMENT_PRODUCT_PRESET（#678 Phase 3 新增） | settings `PRODUCT_PRESET` leaf（standard/minimal 枚举）+ runtimeConfig `product.preset` | 组合根（唯一消费者）→ 唯一 resolver；`GET /system/public-config` 投影、server 启动 preflight（切换检查） |
 | 26. DEPLOYMENT_PRODUCT_CAPABILITIES_APPEND（#645 / ADR-030 D7 新增） | settings `PRODUCT_CAPABILITIES_APPEND` leaf（原始逗号清单字符串；词表/配对校验归 domain，不在此处）+ runtimeConfig `product.appendCapabilities` | 组合根（唯一消费者）：domain `resolveBootstrapCapabilityAppendix` 校验追加清单（`admission.roster`+`attempt.single_device` 为名册组，只在其中一项出现时要求另一项同时声明；`admission.provisional`、`admission.federated` 可单独追加；未知/未开放追加/重复 fail-closed 报出具体项）→ 合并进 canonical 配置 → 唯一 resolver 校验最终组合；public-config 投影与启动 preflight 读同一实例；重启生效，无运行时写入通道 |
 | 27. FEDERATION_AUDIENCE（#645 / ADR-031 D3.1 新增） | settings operator trimmed-string leaf（空语义默认）+ `runtimeConfig.resolveFederationConfig` 跨字段守卫 | 联邦 launch（#645 PR-4）：LaunchGrant `aud` 声明的部署权威；追加 `admission.federated` 时必填（缺失启动失败），且 `publicWebOrigin` 须为 https 或纯 loopback origin（host 精确等于 localhost/127.0.0.1/[::1]，无子域放宽；非 loopback http 含 LAN 一律 fail-closed；Cookie `Secure` 仍由 `publicWebOrigin.isSecure` 派生不动）；未追加时空值即合法 |
+| 28. EXTERNAL_RESULT_DELIVERY_CONFIG（#645 / ADR-031 D3.1+D8 新增，PR-5） | `settings.externalResult` 叶族（结果签名私钥/算法/kid、Webhook 目标允许网段、投递循环可调参数；全部空语义默认）+ `runtimeConfig.resolveExternalResultConfig` 跨字段守卫（键在 append 清单，绝不在 run mode） | 外部结果投递（#645 PR-5）：追加 `integration.external_result` 时签名私钥/算法（RS256\|ES256 非对称闭集）/kid 必填，缺失启动失败点名缺失叶；允许网段默认空=只许公网目标；循环参数取 D8.4 设计默认（30s×2 上限 1h、至多 24 次、单次 10s）；投递收敛扫描与循环落地后成为其消费方 |
 
 第 24 行属于 seed mechanism 的独立配置事实，不与其他行共享 resolver。原第 25 行（evidence CLI 的 `ALLOW_UNSAFE_EVIDENCE_TEST_DB`）已随 backup-evidence 子系统移除，与 seed mechanism 的差异不再构成运行时事实。原始资料的“24”计数与 25 行表格的不一致在证据 issue 内未统一，属历史记录，不因本次移除而改写。此外 `NODE_ENV` 的宽松 `AppEnv` 展示投影，与 authoritative `RUNTIME_MODE` 也是不同事实，不能误合并。
 
@@ -304,7 +305,22 @@ flowchart TD
 
 `emailWorker.concurrency` **当前固定为 1，不是独立 env leaf**；不要擅自造出 `EMAIL_WORKER_CONCURRENCY` authority。
 
-### 5.6 不属于 `settings.ts` 的合法事实与外部消费
+### 5.6 `SETTINGS.externalResult`（外部结果投递部署配置，#645 / ADR-031 D3.1+D8）
+
+requiredness 全部是**跨字段关系**：`resolveExternalResultConfig` 守卫仅在 `PRODUCT_CAPABILITIES_APPEND` 含 `integration.external_result` 时要求签名三叶（缺失启动失败并点名缺失叶），键在 append 清单、绝不在 run mode；未追加部署以空语义默认正常启动。
+
+| 原始键 | 权威与投影 | 谁使用 |
+| --- | --- | --- |
+| `EXTERNAL_RESULT_SIGNING_PRIVATE_KEY` | settings secret leaf（不 trim，PEM 字节原样回显；空语义默认）→ `resolveExternalResultConfig` 守卫 → `externalResult.signingPrivateKey` | 出站结果 JWS 签名私钥（D3.1 :870 / D8.5）：追加时必填；只经环境注入、不进版本控制，以显式参数传入签名机制 |
+| `EXTERNAL_RESULT_SIGNING_ALGORITHM` | settings enum leaf（`RS256` \| `ES256` 非对称闭集，未设解析为 undefined）→ 守卫投影 ""/闭集值 → `externalResult.signingAlgorithm` | 结果 JWS 签名算法（D3.1 :828 裁决）：追加时必填；HS256/none 等对称或空值一律 fail-closed |
+| `EXTERNAL_RESULT_SIGNING_KID` | settings trimmed leaf（空语义默认）→ 守卫 → `externalResult.signingKid` | 结果 JWS `kid`（D8.5）：上游可信公钥集合按 kid 选钥；追加时必填，轮换=改部署配置并重启 |
+| `EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS` | settings trimmed leaf（原始逗号清单）→ `parseExternalResultWebhookAllowedCidrs` → `externalResult.webhookAllowedCidrs` | 出站 Webhook 目标允许网段（D3.1 :872-873）：默认空=只许公网目标，私网目标必须落入所列子网；loopback/链路本地/云元数据无论配置一律拒绝（D8.4） |
+| `EXTERNAL_RESULT_RETRY_BASE_SECONDS` / `_RETRY_MULTIPLIER` / `_RETRY_CAP_SECONDS` / `_MAX_ATTEMPTS` / `_SEND_TIMEOUT_MS` | settings posInt → `externalResult.retry*/maxAttempts/sendTimeoutMs` | 投递退避与单次超时（D8.4 :1641-1650 设计默认 30s / ×2 / 1h / 24 次 / 10s） |
+| `EXTERNAL_RESULT_SCAN_INTERVAL_MS` | settings posInt → `externalResult.scanIntervalMs` | 收敛扫描周期：可见→入队延迟的上界（配置值，不是时效契约） |
+| `EXTERNAL_RESULT_MAX_PROCESSING_PER_ISSUER` | settings posInt → `externalResult.maxProcessingPerIssuer` | 按签发方在途投递上限（D8.4 :1658-1666）：领取侧过滤语义，不是行外锁 |
+| `EXTERNAL_RESULT_BATCH_SIZE` / `_LOCK_TIMEOUT_MS` / `_SHUTDOWN_TIMEOUT_MS` | settings posInt → `externalResult.batchSize/lockTimeoutMs/shutdownTimeoutMs` | 与 emailWorker 同形：批量领取、锁超时回收、关停预算（#351 预算的一项） |
+
+### 5.7 不属于 `settings.ts` 的合法事实与外部消费
 
 | 原始键或键族 | 真正 owner | 具体消费者 / 不应误判原因 |
 | --- | --- | --- |

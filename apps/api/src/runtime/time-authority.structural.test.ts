@@ -97,6 +97,11 @@ const ALLOWLIST: { path: string; reason: string }[] = [
       "Uses baseRepo now() for email_outbox createdAt/updatedAt storage stamps only (non-business). Retry/sent instants are passed in explicitly by EmailOutboxService, which owns the injected clock; the repo never reads the wall clock for outbox lifecycle decisions.",
   },
   {
+    path: "packages/db/src/repository/externalResultOutboxRepo.ts",
+    reason:
+      "Uses baseRepo now() for external_result_outbox createdAt/updatedAt storage stamps only (non-business). Delivery instants are passed in explicitly by callers which own the injected clock (claimDue input.now, recoverAbandoned nowDate, markSent evidence.sentAt, markRetryWait nextAttemptAt); the repo never reads the wall clock for delivery lifecycle decisions. Mirrors the emailOutboxRepo entry.",
+  },
+  {
     path: "packages/db/src/repository/attemptRepo.ts",
     reason:
       "refreshLastActivityIfInProgress uses SQL now() for updatedAt storage stamp only; the business-time lastActivityAt uses the caller-supplied now param (ADR-006 compliant).",

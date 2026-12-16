@@ -842,6 +842,52 @@ export const SETTINGS = {
     EMAIL_WORKER_HEARTBEAT_STALE_MS: posIntLeaf(60000),
     EMAIL_WORKER_SHUTDOWN_TIMEOUT_MS: posIntLeaf(8000),
   },
+  externalResult: {
+    // External result delivery deployment configuration (ADR-031 D3.1
+    // :870-873 + D8.4 :1641-1650, #645 PR-5). Empty-semantic defaults
+    // throughout (compose forwards `${EXTERNAL_RESULT_...:-}`): requiredness
+    // is a CROSS-FIELD relation owned by the runtimeConfig guard
+    // (resolveExternalResultConfig), which fails startup only when the
+    // append list contains integration.external_result — never a leaf-level
+    // required/expansion form, mirroring FEDERATION_AUDIENCE.
+    //
+    // Signing prerequisites (D3.1 :870-871): the outbound result-JWS private
+    // key (secret; untrimmed like the other signing keys — exact PEM bytes
+    // are echoed, never normalized; explicit parameter into the signing
+    // mechanism, never version-controlled), its asymmetric closed-set
+    // algorithm (D3.1 :828 ruling — RS256 | ES256, no symmetric member) and
+    // the kid upstream trust stores select verification keys by.
+    EXTERNAL_RESULT_SIGNING_PRIVATE_KEY: secretStringLeaf("", false),
+    EXTERNAL_RESULT_SIGNING_ALGORITHM: enumLeaf(
+      ["RS256", "ES256"] as const,
+      null,
+    ),
+    EXTERNAL_RESULT_SIGNING_KID: stringLeaf("", { trim: true }),
+    // Outbound webhook target allow list (D3.1 :872-873): raw comma list of
+    // CIDRs/bare IPs; splitting and entry validation are runtime policy.
+    // Empty default = only public webhook targets pass; private targets
+    // must fall inside an explicitly listed subnet (loopback/link-local/
+    // metadata stay rejected regardless — D8.4 :1651-1657).
+    EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS: stringLeaf("", { trim: true }),
+    // Delivery loop tunables (D8.4 :1641-1650): bounded exponential backoff
+    // base 30s × multiplier 2 capped at 1h, at most 24 attempts, 10s
+    // per-send timeout — the defaults are design values, operator-tunable.
+    EXTERNAL_RESULT_RETRY_BASE_SECONDS: posIntLeaf(30),
+    EXTERNAL_RESULT_RETRY_MULTIPLIER: posIntLeaf(2),
+    EXTERNAL_RESULT_RETRY_CAP_SECONDS: posIntLeaf(3600),
+    EXTERNAL_RESULT_MAX_ATTEMPTS: posIntLeaf(24),
+    EXTERNAL_RESULT_SEND_TIMEOUT_MS: posIntLeaf(10000),
+    // Scan cadence mirrors the heartbeat/deadline scanner default; batch /
+    // lease / shutdown mirror the sibling emailWorker loop. The per-issuer
+    // processing cap is the claim-side filter default (D8.4 :1658-1666) —
+    // a claim-side filter semantic, never an out-of-row lock. The shutdown
+    // leaf is one term of the #351 shutdown budget (see emailWorker above).
+    EXTERNAL_RESULT_SCAN_INTERVAL_MS: posIntLeaf(30000),
+    EXTERNAL_RESULT_MAX_PROCESSING_PER_ISSUER: posIntLeaf(4),
+    EXTERNAL_RESULT_BATCH_SIZE: posIntLeaf(20),
+    EXTERNAL_RESULT_LOCK_TIMEOUT_MS: posIntLeaf(300000),
+    EXTERNAL_RESULT_SHUTDOWN_TIMEOUT_MS: posIntLeaf(8000),
+  },
 } as const satisfies SettingsTree;
 
 export type SettingsGroup = {
