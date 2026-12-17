@@ -120,7 +120,20 @@ export const integrationResultsRoutes: FastifyPluginAsync = async (fastify) => {
       schema: {
         querystring: IntegrationResultsQuerySchema,
         response: {
-          200: IntegrationResultsResponseSchema,
+          // The 200 body is the bare projection array. `x-next-cursor` is
+          // declared next to it so the generated OpenAPI exposes the keyset
+          // continuation header to machine readers — the runtime serializer
+          // resolves the body through the `properties` wrapper (D8.6).
+          200: {
+            properties: IntegrationResultsResponseSchema,
+            headers: {
+              "x-next-cursor": {
+                type: "string",
+                description:
+                  "Opaque keyset continuation cursor over (completedAt, externalSubject, attemptNo); present only when another page exists",
+              },
+            },
+          },
           400: ErrorResponseSchema,
           401: ErrorResponseSchema,
         },

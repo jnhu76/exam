@@ -62172,6 +62172,14 @@
         "responses": {
           "200": {
             "description": "Default Response",
+            "headers": {
+              "x-next-cursor": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque keyset continuation cursor over (completedAt, externalSubject, attemptNo); present only when another page exists"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
