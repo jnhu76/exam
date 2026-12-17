@@ -250,6 +250,7 @@ async function seedExam(
 async function seedCandidateProfile(
   db: Database,
   orgId: string,
+  opts: { source?: "federated" | "provisional" } = {},
 ): Promise<string> {
   const profileId = randomUUID();
   const now = new Date();
@@ -258,7 +259,7 @@ async function seedCandidateProfile(
     organizationId: orgId,
     userId: null,
     fields: PROFILE_PII_FIELDS,
-    source: "federated",
+    source: opts.source ?? "federated",
     createdAt: now,
     updatedAt: now,
   });
@@ -688,6 +689,50 @@ describe("external result convergence scan", () => {
     expect(row!.status).toBe("pending");
     expect(row!.payload).toEqual(expectedPayload(lane));
     expect(row!.attemptNo).toBe(1);
+  });
+
+  it("delivers nothing for a graded visible provisional candidate without an external identity binding (D2.8 :813-814)", async () => {
+    // INVARIANT (D2.8 :813-814): provisional candidates never enter external
+    // result delivery unless an external identity is bound afterwards
+    // (D2.6 — then D8.3's enqueue rules apply). The candidate set is
+    // binding-driven (D8.3 :1587-1589), so the missing identity binding
+    // alone keeps the candidate out of the scan: every other due condition
+    // holds here — immediate mode, graded + fully_graded (visible), enabled
+    // issuer with a webhook, active exam binding.
+    const orgId = await createOrg(db);
+    const examId = await seedExam(db, orgId);
+    const profileId = await seedCandidateProfile(db, orgId, {
+      source: "provisional",
+    });
+    const enrollmentId = await seedEnrollment(db, {
+      orgId,
+      examId,
+      candidateProfileId: profileId,
+      attemptCount: 1,
+    });
+    await seedAttempt(db, {
+      orgId,
+      examId,
+      enrollmentId,
+      candidateProfileId: profileId,
+      attemptNo: 1,
+    });
+    const lane = await createIssuer(db, orgId);
+    await seedExamBinding(db, orgId, examId, lane);
+    // Deliberately NO seedIdentityBinding: the provisional candidate holds
+    // no external identity binding with this issuer.
+
+    await scanOrganization(orgId);
+
+    expect(await listOrgDeliveries(db, orgId)).toEqual([]);
+    expect(
+      await findDeliveryRow(db, {
+        orgId,
+        issuerId: lane.issuerId,
+        externalExamKey: lane.externalExamKey,
+        externalSubject: lane.externalSubject,
+      }),
+    ).toBeNull();
   });
 
   it("enqueues one row per issuer when two issuers bind the same candidate and exam", async () => {
