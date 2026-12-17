@@ -218,7 +218,7 @@ export const PERMISSION_METADATA = {
     category: PermissionCategory.Assignment,
   },
 
-  // Federated admission & external integrations (ADR-031 D3.2, #645 PR-4)
+  // Federated admission & external integrations (ADR-031 D3.2, #645 PR-4/C5.8)
   [Permission.IntegrationIssuerManage]: {
     category: PermissionCategory.Integration,
   },
@@ -247,6 +247,15 @@ export const PERMISSION_METADATA = {
     category: PermissionCategory.Integration,
   },
   [Permission.ExamAdmissionSessionReissueApprove]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationPullKeyManage]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationResultDeliveryView]: {
+    category: PermissionCategory.Integration,
+  },
+  [Permission.IntegrationResultDeliveryRequeue]: {
     category: PermissionCategory.Integration,
   },
 } as const satisfies Record<PermissionKey, PermissionMetadata>;

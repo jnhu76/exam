@@ -387,7 +387,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 183 primary routes (158 protected + 25 non-protected)", () => {
+  it("the full composition reconciles to 188 primary routes (163 protected + 25 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -408,14 +408,17 @@ describe("whole-application authorization route regression lock", () => {
     // key-rotate) move the protected count to 158.
     // C4.7 (#645): the D7.1 recovery handoff pair (propose + confirm) moves
     // the protected count to 160.
+    // C5.8 (#645): the external-result admin commands (pull-key rotation,
+    // the delivery diagnostics read face, dead-letter requeue) move the
+    // protected count to 163.
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
-    ).toBe(160);
+    ).toBe(163);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
       25,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(185);
+    expect(capturedRoutes.length, "total primary routes").toBe(188);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {
@@ -716,6 +719,28 @@ describe("whole-application authorization route regression lock", () => {
         permission: Permission.IntegrationIdentityBindingRebindRequest,
         auditAction: "integration.identity_binding.rebind.cancel",
       },
+      // C5.8 external-result admin commands (D3.2 :886/:895): pull-key
+      // rotation (threat-matrix row 12) and the dead-letter requeue are
+      // operator writes with their own D12 audit actions; the delivery
+      // diagnostics list is a read face with NO audit action (只读无审计,
+      // same precedent as the deployment info surface below).
+      {
+        method: "POST",
+        url: "/api/integration/issuers/:issuerId/pull-key-rotate",
+        permission: Permission.IntegrationPullKeyManage,
+        auditAction: "integration.pull_key.rotate",
+      },
+      {
+        method: "GET",
+        url: "/api/integration/result-deliveries",
+        permission: Permission.IntegrationResultDeliveryView,
+      },
+      {
+        method: "POST",
+        url: "/api/integration/result-deliveries/:deliveryId/requeue",
+        permission: Permission.IntegrationResultDeliveryRequeue,
+        auditAction: "integration.result_delivery.requeue",
+      },
     ];
 
     it("every integration admin route is registered, capability-gated, and declared in the registry with its audit action", () => {
@@ -757,13 +782,17 @@ describe("whole-application authorization route regression lock", () => {
       }
     });
 
-    it("the read-only deployment info surface declares no audit action (只读无审计)", () => {
-      const declared = ROUTE_PERMISSION_REGISTRY.find(
-        (entry) =>
-          entry.method === "GET" && entry.path === "/integration/deployment",
-      );
-      expect(declared).toBeDefined();
-      expect(declared!.auditAction).toBeUndefined();
+    it("the read-only surfaces (deployment info, delivery diagnostics) declare no audit action (只读无审计)", () => {
+      for (const path of [
+        "/integration/deployment",
+        "/integration/result-deliveries",
+      ]) {
+        const declared = ROUTE_PERMISSION_REGISTRY.find(
+          (entry) => entry.method === "GET" && entry.path === path,
+        );
+        expect(declared, `GET ${path} must be declared`).toBeDefined();
+        expect(declared!.auditAction).toBeUndefined();
+      }
     });
   });
 });

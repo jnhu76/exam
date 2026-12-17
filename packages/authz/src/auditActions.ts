@@ -254,14 +254,18 @@ export const AuditAction = {
   AdmissionSessionRecoverApprove: "admission.session.recover.approve",
   // External result delivery dispositions (ADR-031 D12 :1951-1953, #645
   // PR-5): dead and cancel are emitted by the delivery loop with the
-  // system:external-result-delivery synthetic actor, so they register here
-  // in the same commit as their production emitter
-  // (apps/api/src/plugins/externalResultLoop.ts). The remaining PR-5 rows —
-  // integration.pull_key.rotate, integration.result_delivery.requeue and
-  // integration.result.pull — stay OUT of this closed set until their own
-  // slices register them with their emitters (R3 ruling).
+  // system:external-result-delivery synthetic actor; the requeue is the
+  // operator command on a dead letter (D12 :1949) and the pull-key rotation
+  // the operator command on an issuer's Pull API key (D12 :1942) — both
+  // emitted by the integrationAdmin routes. Each registered in the same
+  // commit as its production emitter (externalResultLoop.ts /
+  // integrationAdmin.ts). The remaining PR-5 row — integration.result.pull —
+  // stays OUT of this closed set until the Pull route slice registers it
+  // with its emitter (R3 ruling).
   IntegrationResultDeliveryDead: "integration.result_delivery.dead",
   IntegrationResultDeliveryCancel: "integration.result_delivery.cancel",
+  IntegrationPullKeyRotate: "integration.pull_key.rotate",
+  IntegrationResultDeliveryRequeue: "integration.result_delivery.requeue",
 } as const;
 
 export type AuditActionKey = (typeof AuditAction)[keyof typeof AuditAction];

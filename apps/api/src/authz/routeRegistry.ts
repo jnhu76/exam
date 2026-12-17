@@ -2258,6 +2258,54 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
       principalScope: "account",
       migrationStage: 7,
     },
+    {
+      // C5.8 external-result admin commands (D3.2 :886/:895). Pull-key
+      // rotation: the plaintext is returned ONCE and only the SHA-256 digest
+      // is stored (D8.6); the audit carries the rotation time, never key
+      // material (D12 :1942). Not ceiling-gated (D3.2 :912-915 R2 list).
+      method: "POST",
+      path: "/integration/issuers/:issuerId/pull-key-rotate",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationPullKeyManage,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.pull_key.rotate",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // Delivery diagnostics (D8.4 :1643-1644): dead letters are visible to
+      // the operator console so they can be triaged and requeued. 只读无审计 —
+      // no audit action, same as the deployment info surface above.
+      method: "GET",
+      path: "/integration/result-deliveries",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationResultDeliveryView,
+      scope: Scope.Organization,
+      resolver: "organization",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
+    {
+      // Dead-letter requeue (D8.4 :1645-1646): resets a dead delivery to
+      // pending; the audit records the operator and the delivery charge
+      // (D12 :1949). Not ceiling-gated (R2).
+      method: "POST",
+      path: "/integration/result-deliveries/:deliveryId/requeue",
+      legacyGate: "Admin",
+      permission: Permission.IntegrationResultDeliveryRequeue,
+      scope: Scope.Organization,
+      resolver: "organization",
+      auditAction: "integration.result_delivery.requeue",
+      sensitive: true,
+      proctorAccess: "admin_only",
+      principalScope: "account",
+      migrationStage: 7,
+    },
   ];
 
 /**

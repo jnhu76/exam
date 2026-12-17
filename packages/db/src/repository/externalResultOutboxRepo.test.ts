@@ -1629,6 +1629,101 @@ describe("externalResultOutboxRepo", () => {
       expect(row!.cancelReason).toBeNull();
     });
   });
+  describe("listDeliveries (controlled diagnostic read face, D8.4, #645 C5.8)", () => {
+    it("lists the tenant's rows with issuer/status filters and never carries the payload snapshot", async () => {
+      const repo = await setupRepo();
+      const world = await createDeliveryWorld(db);
+      const secondIssuer = await createIssuer(db, world.orgId);
+      // Distinct createdAt stamps pin the newest-first window ordering below.
+      const dead = await seedDelivery(db, world, {
+        status: "dead",
+        attemptCount: 24,
+        payload: { marker: "repo-list-secret-payload" },
+        createdAt: new Date("2026-06-01T00:00:03Z"),
+      });
+      const pending = await seedDelivery(db, world, {
+        status: "pending",
+        attemptNo: 2,
+        createdAt: new Date("2026-06-01T00:00:02Z"),
+      });
+      const secondIssuerRow = await seedDelivery(db, world, {
+        issuerId: secondIssuer.issuerId,
+        externalSubject: secondIssuer.externalSubject,
+        externalExamKey: secondIssuer.externalExamKey,
+        status: "dead",
+        createdAt: new Date("2026-06-01T00:00:01Z"),
+      });
+      const otherOrg = await createDeliveryWorld(db);
+
+      const ctx = { organizationId: world.orgId };
+
+      // Unfiltered: every row of THIS org, none of the other org's.
+      const all = await repo.listDeliveries(ctx);
+      expect(all.map((row) => row.id).sort()).toEqual(
+        [dead.id, pending.id, secondIssuerRow.id].sort(),
+      );
+
+      // status filter: the dead-letter view (D8.4 死信可见).
+      const deadOnly = await repo.listDeliveries(ctx, { status: "dead" });
+      expect(deadOnly.map((row) => row.id).sort()).toEqual(
+        [dead.id, secondIssuerRow.id].sort(),
+      );
+
+      // issuer filter.
+      const issuerRows = await repo.listDeliveries(ctx, {
+        issuerId: secondIssuer.issuerId,
+      });
+      expect(issuerRows.map((row) => row.id)).toEqual([secondIssuerRow.id]);
+
+      // The projection is CONTROLLED: the immutable payload snapshot is never
+      // part of the diagnostic read face (the route cannot leak what the repo
+      // does not return).
+      for (const row of all) {
+        expect(row).not.toHaveProperty("payload");
+      }
+
+      // Org scoping: the other org's rows are invisible.
+      const otherOrgRows = await repo.listDeliveries({
+        organizationId: otherOrg.orgId,
+      });
+      expect(otherOrgRows.map((row) => row.id)).not.toContain(dead.id);
+    });
+
+    it("bounds the read to a newest-first window (default and hard cap 100)", async () => {
+      const repo = await setupRepo();
+      const world = await createDeliveryWorld(db);
+      const secondIssuer = await createIssuer(db, world.orgId);
+      const newest = await seedDelivery(db, world, {
+        status: "dead",
+        createdAt: new Date("2026-06-01T00:00:03Z"),
+      });
+      const middle = await seedDelivery(db, world, {
+        status: "pending",
+        attemptNo: 2,
+        createdAt: new Date("2026-06-01T00:00:02Z"),
+      });
+      await seedDelivery(db, world, {
+        issuerId: secondIssuer.issuerId,
+        externalSubject: secondIssuer.externalSubject,
+        externalExamKey: secondIssuer.externalExamKey,
+        status: "dead",
+        createdAt: new Date("2026-06-01T00:00:01Z"),
+      });
+
+      const ctx = { organizationId: world.orgId };
+
+      // limit windows the NEWEST rows first (createdAt DESC ordering).
+      const windowed = await repo.listDeliveries(ctx, { limit: 2 });
+      expect(windowed.map((row) => row.id)).toEqual([newest.id, middle.id]);
+
+      // The cap clamps oversized caller values instead of serializing the
+      // whole table (auditLogRepo.listFiltered discipline); the default
+      // window covers a small org without an explicit limit (proved by the
+      // unfiltered call in the case above).
+      const clamped = await repo.listDeliveries(ctx, { limit: 1_000 });
+      expect(clamped).toHaveLength(3);
+    });
+  });
 });
 
 /**

@@ -115,9 +115,7 @@ describe("catalog — closed-union integrity", () => {
     // their ADR-pinned dotted values. EXSEM-19 discipline unchanged — catalog
     // registration is not a supported-capability claim; the runtime slice
     // (federation routes) consumes these keys, and first-round grants are
-    // Admin-only (D3.2 :907-910, pinned in presets.test.ts). The PR-5 keys
-    // (IntegrationPullKeyManage, IntegrationResultDeliveryView/Requeue) stay
-    // OUT of this pin and out of the catalog until their own slice.
+    // Admin-only (D3.2 :907-910, pinned in presets.test.ts).
     expect(Permission.IntegrationIssuerManage).toBe(
       "integration.issuer.manage",
     );
@@ -145,6 +143,26 @@ describe("catalog — closed-union integrity", () => {
     );
     expect(Permission.ExamAdmissionSessionReissueApprove).toBe(
       "exam.admission.session.reissue.approve",
+    );
+  });
+
+  it("declares the external-result admin permission vocabulary (#645 PR-5 C5.8, D3.2 :886/:895)", () => {
+    // Drift guard for the C5.8 slice of the D3.2 table: pull-key generation /
+    // rotation (threat-matrix row 12) and the delivery view / requeue pair
+    // enter the closed catalog with their ADR-pinned dotted values. Same
+    // EXSEM-19 discipline — catalog registration is not a supported-capability
+    // claim (the deployment ceiling integration.external_result stays the
+    // product-commitment gate), first-round grants stay Admin-only, and each
+    // key's runtime consumer (the three integrationAdmin routes) registers in
+    // the same commit.
+    expect(Permission.IntegrationPullKeyManage).toBe(
+      "integration.pull_key.manage",
+    );
+    expect(Permission.IntegrationResultDeliveryView).toBe(
+      "integration.result_delivery.view",
+    );
+    expect(Permission.IntegrationResultDeliveryRequeue).toBe(
+      "integration.result_delivery.requeue",
     );
   });
 });

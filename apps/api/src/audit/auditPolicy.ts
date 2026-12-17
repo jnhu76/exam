@@ -1332,8 +1332,10 @@ export const AUDIT_ACTION_DEFINITIONS = {
   // D3.3, D6 :1233-1236, D7 :1305-1326, D7.1), so D12 :1921-1922 pins all
   // of them atomic. Payloads never carry key material, API keys, tokens or
   // digests (D12 :1943-1951 redlines — strict schemas make them
-  // unrepresentable). PR-5 rows (pull key / result delivery / result pull)
-  // stay unregistered until their own slice.
+  // unrepresentable). The PR-5 delivery rows register with their emitters:
+  // dead/cancel with the loop (C5.7), pull-key rotation/requeue with the
+  // integrationAdmin commands (C5.8); integration.result.pull stays
+  // unregistered until the Pull route slice.
   //
   // LIFECYCLE: "reserved" until the slice's production emitter lands —
   // the launch route (C4.4), the issuer/exam-binding/identity-binding/
@@ -1645,12 +1647,15 @@ export const AUDIT_ACTION_DEFINITIONS = {
   ),
 
   // ── External result delivery dispositions (ADR-031 D12 :1951-1953, #645
-  // PR-5) ── Both are emitted by the delivery loop with the
+  // PR-5) ── Dead and cancel are emitted by the delivery loop with the
   // system:external-result-delivery synthetic actor, composed atomically
   // with the fenced terminal/cancelled transition in the caller's
-  // transaction. Metadata carries the delivery charge (attemptCount) and the
-  // closed error-category or cancel_reason — the strict schemas make the
-  // redlined content (upstream response body, key material, tokens)
+  // transaction. The rotation and requeue rows below are the OPERATOR
+  // commands on the integrationAdmin surface (D12 :1942/:1949), composed
+  // atomically with their command transaction. Metadata carries the delivery
+  // charge (attemptCount) and the closed error-category or cancel_reason;
+  // rotation records only the rotation time — the strict schemas make the
+  // redlined content (upstream response body, API keys, digests, tokens)
   // unrepresentable.
   [AuditAction.IntegrationResultDeliveryDead]: definition(
     "active",
@@ -1681,6 +1686,36 @@ export const AUDIT_ACTION_DEFINITIONS = {
           "exam_binding_revoked",
           "identity_binding_unbound",
         ]),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationPullKeyRotate]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D12 :1942: the rotation records WHEN the issuer's Pull API key was
+    // replaced — the API key and its digest are unrepresentable (strict
+    // schema), the plaintext exists only in the one-time response.
+    z
+      .object({
+        issuerId: identifier,
+        rotatedAt: z.string().datetime(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationResultDeliveryRequeue]: definition(
+    "active",
+    "atomic",
+    "operational",
+    "low",
+    // D12 :1949: the operator requeue carries the delivery charge
+    // (attemptCount); no upstream response body slot exists.
+    z
+      .object({
+        deliveryId: identifier,
+        issuerId: identifier,
+        attemptCount: z.number().int().nonnegative(),
       })
       .strict(),
   ),

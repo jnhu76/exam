@@ -31,11 +31,10 @@ describe("AUDIT-M1 audit action catalog — shape", () => {
     // Drift guard for the ADR-031 D12 table (:1924-1937) — the PR-4 Mode D
     // rows. Every action here is a same-transaction actor (D3.2 :911, D3.3,
     // D6 :1233-1236, D7 :1305-1326, D7.1), so auditPolicy must register each
-    // as atomic (pinned in apps/api auditPolicy.test.ts). The PR-5 rows
-    // (integration.pull_key.rotate, integration.result_delivery.*,
-    // integration.result.pull) stay OUT of the closed set until their own
-    // slice (R3 ruling) — their absence is pinned by the generic guards and
-    // the auditPolicy negative below.
+    // as atomic (pinned in apps/api auditPolicy.test.ts). The remaining PR-5
+    // row (integration.result.pull) stays OUT of the closed set until its own
+    // slice (R3 ruling) — its absence is pinned by the generic guards and the
+    // auditPolicy negative below.
     expect(AuditAction.IntegrationIssuerCreate).toBe(
       "integration.issuer.create",
     );
@@ -99,11 +98,7 @@ describe("AUDIT-M1 audit action catalog — shape", () => {
     // D12 :1951-1953 (audit action table): dead and cancel are emitted by the
     // delivery loop with the system synthetic actor, so both register in the
     // same commit as their production emitter (externalResultLoop) — the
-    // auditArchitecture ACTIVE_WITH_ZERO_CALLSITES=0 discipline. The
-    // remaining PR-5 rows (integration.pull_key.rotate,
-    // integration.result_delivery.requeue, integration.result.pull) stay OUT
-    // of the closed set until their own slices (C5.8 / C5.9) register them
-    // with their emitters.
+    // auditArchitecture ACTIVE_WITH_ZERO_CALLSITES=0 discipline.
     expect(AuditAction.IntegrationResultDeliveryDead).toBe(
       "integration.result_delivery.dead",
     );
@@ -112,10 +107,25 @@ describe("AUDIT-M1 audit action catalog — shape", () => {
     );
     expect(isAuditAction("integration.result_delivery.dead")).toBe(true);
     expect(isAuditAction("integration.result_delivery.cancel")).toBe(true);
-    // The not-yet-shipped PR-5 rows stay unregistered — registration happens
-    // with each action's emitter commit, never ahead of it.
-    expect(isAuditAction("integration.pull_key.rotate")).toBe(false);
-    expect(isAuditAction("integration.result_delivery.requeue")).toBe(false);
+  });
+
+  it("declares the external-result admin actions registered with their emitters (#645 PR-5 C5.8, D12 :1942/:1949)", () => {
+    // D12's C5.8 rows: the pull-key rotation and the dead-letter requeue are
+    // operator commands on the integrationAdmin surface, so both register in
+    // the same commit as their production emitters (the three C5.8 routes) —
+    // same ACTIVE_WITH_ZERO_CALLSITES=0 discipline as the loop dispositions
+    // above. integration.result.pull stays OUT of the closed set until the
+    // Pull route slice (C5.9) registers it with its emitter.
+    expect(AuditAction.IntegrationPullKeyRotate).toBe(
+      "integration.pull_key.rotate",
+    );
+    expect(AuditAction.IntegrationResultDeliveryRequeue).toBe(
+      "integration.result_delivery.requeue",
+    );
+    expect(isAuditAction("integration.pull_key.rotate")).toBe(true);
+    expect(isAuditAction("integration.result_delivery.requeue")).toBe(true);
+    // The not-yet-shipped PR-5 row stays unregistered — registration happens
+    // with its emitter commit, never ahead of it.
     expect(isAuditAction("integration.result.pull")).toBe(false);
   });
 });

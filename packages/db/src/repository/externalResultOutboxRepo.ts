@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, lte, sql } from "drizzle-orm";
 import { externalResultOutbox } from "../schema/pg.js";
 import type { ExternalResultOutboxStatus } from "../schema/pg.js";
 import { executeInTransaction } from "../types.js";
@@ -35,6 +35,18 @@ import { now, resolveOrganizationId } from "./baseRepo.js";
  * `processing` row is recovered back to `pending` keeping its charge.
  */
 export type ExternalResultOutboxRow = typeof externalResultOutbox.$inferSelect;
+
+/**
+ * The controlled diagnostic projection (D8.4 :1643-1644, #645 C5.8): a
+ * delivery row WITHOUT its payload snapshot. The immutable projection is the
+ * delivery wire's property (Webhook JWS / Pull); the operator console gets
+ * the state and evidence columns only, so the read face cannot leak the
+ * payload at all.
+ */
+export type ExternalResultDeliveryDiagnosticRow = Omit<
+  ExternalResultOutboxRow,
+  "payload"
+>;
 
 /** Closed set of cancel reasons (the table's CHECK constraint). */
 export type ExternalResultCancelReason =
@@ -568,6 +580,123 @@ export function createExternalResultOutboxRepo(db: Database) {
     }));
   }
 
+  /**
+   * Controlled diagnostic read face (D8.4 :1643-1644, #645 C5.8): the
+   * operator console lists a tenant's delivery rows — filterable by issuer
+   * and/or status, newest first within a bounded window (default and hard
+   * cap 100) — so dead letters are visible for triage and requeue. Returns
+   * the {@link ExternalResultDeliveryDiagnosticRow} projection: the payload
+   * snapshot is structurally absent, so no caller of this face can echo it.
+   */
+  async function listDeliveries(
+    ctx: TenantContext,
+    options: {
+      issuerId?: string;
+      status?: ExternalResultOutboxStatus;
+      limit?: number;
+    } = {},
+  ): Promise<ExternalResultDeliveryDiagnosticRow[]> {
+    const orgId = resolveOrganizationId(ctx);
+    const conditions = [eq(externalResultOutbox.organizationId, orgId)];
+    if (options.issuerId !== undefined) {
+      conditions.push(eq(externalResultOutbox.issuerId, options.issuerId));
+    }
+    if (options.status !== undefined) {
+      conditions.push(eq(externalResultOutbox.status, options.status));
+    }
+    // Bounded read (the auditLogRepo.listFiltered discipline): the delivery
+    // table grows linearly with graded attempts × issuers, so the console
+    // window defaults to — and can never exceed — 100 newest rows.
+    const limit = Math.max(1, Math.min(options.limit ?? 100, 100));
+    return await db
+      .select({
+        id: externalResultOutbox.id,
+        organizationId: externalResultOutbox.organizationId,
+        issuerId: externalResultOutbox.issuerId,
+        externalSubject: externalResultOutbox.externalSubject,
+        externalExamKey: externalResultOutbox.externalExamKey,
+        attemptNo: externalResultOutbox.attemptNo,
+        resultVersion: externalResultOutbox.resultVersion,
+        status: externalResultOutbox.status,
+        attemptCount: externalResultOutbox.attemptCount,
+        maxAttempts: externalResultOutbox.maxAttempts,
+        lockedAt: externalResultOutbox.lockedAt,
+        lockedBy: externalResultOutbox.lockedBy,
+        nextAttemptAt: externalResultOutbox.nextAttemptAt,
+        sentAt: externalResultOutbox.sentAt,
+        lastStatusCode: externalResultOutbox.lastStatusCode,
+        lastError: externalResultOutbox.lastError,
+        cancelReason: externalResultOutbox.cancelReason,
+        createdAt: externalResultOutbox.createdAt,
+        updatedAt: externalResultOutbox.updatedAt,
+      })
+      .from(externalResultOutbox)
+      .where(and(...conditions))
+      .orderBy(
+        desc(externalResultOutbox.createdAt),
+        asc(externalResultOutbox.id),
+      )
+      .limit(limit);
+  }
+
+  /**
+   * The dead-letter requeue write face (D8.4 :1645-1646, #645 C5.8): resets
+   * a `dead` row to `pending` — lock evidence and any scheduled retry
+   * cleared so the next claim round picks it up — while keeping the claim
+   * charge (the bounded-retry budget is not reset). Runs on the CALLER's
+   * transaction so the D12 requeue audit composes and rolls back with the
+   * transition. The row is taken FOR UPDATE first, so concurrent requeues
+   * serialize: the loser observes the already-pending state as a conflict.
+   * Cross-organization ids read as missing.
+   */
+  async function requeueDead(
+    tx: TransactionDatabase,
+    ctx: TenantContext,
+    deliveryId: string,
+  ): Promise<
+    | { outcome: "missing" }
+    | { outcome: "conflict"; status: ExternalResultOutboxStatus }
+    | { outcome: "requeued"; row: ExternalResultOutboxRow }
+  > {
+    const orgId = resolveOrganizationId(ctx);
+    const [locked] = await tx
+      .select()
+      .from(externalResultOutbox)
+      .for("update")
+      .where(
+        and(
+          eq(externalResultOutbox.organizationId, orgId),
+          eq(externalResultOutbox.id, deliveryId),
+        ),
+      );
+    if (!locked) {
+      return { outcome: "missing" };
+    }
+    if (locked.status !== "dead") {
+      return { outcome: "conflict", status: locked.status };
+    }
+    const [updated] = await tx
+      .update(externalResultOutbox)
+      .set({
+        status: "pending",
+        lockedAt: null,
+        lockedBy: null,
+        nextAttemptAt: null,
+        updatedAt: now(),
+      })
+      .where(
+        and(
+          eq(externalResultOutbox.organizationId, orgId),
+          eq(externalResultOutbox.id, deliveryId),
+          eq(externalResultOutbox.status, "dead"),
+        ),
+      )
+      .returning();
+    return updated
+      ? { outcome: "requeued", row: updated }
+      : { outcome: "missing" };
+  }
+
   return {
     enqueueDue,
     claimDue,
@@ -578,6 +707,8 @@ export function createExternalResultOutboxRepo(db: Database) {
     markCancelledFenced,
     releaseFenced,
     classifyAndDispose,
+    listDeliveries,
+    requeueDead,
   };
 }
 

@@ -1396,10 +1396,10 @@ const zhCN = {
         "candidate.binding.unbind": "解绑考生账号",
         "candidate.binding.rebind": "更正考生绑定",
         // Federated admission & external integrations (ADR-031 D12, #645
-        // PR-4). The PR-5 delivery-disposition rows (result_delivery.dead /
-        // .cancel) land with their delivery-loop emitter; the remaining PR-5
-        // rows (pull key rotate / delivery requeue / result pull) land with
-        // their own slices.
+        // PR-4). The PR-5 rows land with their own emitters: result_delivery.
+        // dead/.cancel with the delivery loop (C5.7), pull key rotate /
+        // delivery requeue with the integrationAdmin commands (C5.8); result
+        // pull lands with the Pull route slice (C5.9).
         "integration.issuer.create": "创建签发方",
         "integration.issuer.update": "更新签发方",
         "integration.issuer.enable": "启用签发方",
@@ -1423,6 +1423,9 @@ const zhCN = {
         // #645 PR-5) — emitted by the delivery loop's system actor.
         "integration.result_delivery.dead": "外部结果投递死信",
         "integration.result_delivery.cancel": "取消外部结果投递",
+        // Operator commands (D12 :1942/:1949, #645 PR-5 C5.8).
+        "integration.pull_key.rotate": "轮换拉取密钥",
+        "integration.result_delivery.requeue": "重排外部结果投递",
       },
       filterTargets: {
         all: "全部目标",
