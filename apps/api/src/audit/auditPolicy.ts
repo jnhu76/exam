@@ -1334,8 +1334,8 @@ export const AUDIT_ACTION_DEFINITIONS = {
   // digests (D12 :1943-1951 redlines — strict schemas make them
   // unrepresentable). The PR-5 delivery rows register with their emitters:
   // dead/cancel with the loop (C5.7), pull-key rotation/requeue with the
-  // integrationAdmin commands (C5.8); integration.result.pull stays
-  // unregistered until the Pull route slice.
+  // integrationAdmin commands (C5.8), and integration.result.pull with the
+  // Pull route (C5.9) — the read and its audit share one transaction.
   //
   // LIFECYCLE: "reserved" until the slice's production emitter lands —
   // the launch route (C4.4), the issuer/exam-binding/identity-binding/
