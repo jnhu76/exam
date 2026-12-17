@@ -316,6 +316,70 @@ describe("D8.4 outbound webhook client — target address policy (SSRF)", () => 
     expect(mapped.errorCategory).toBe("target_not_allowed");
   });
 
+  it('rejects the reserved 0.0.0.0/8 "this network" segment unconditionally', async () => {
+    const { deliverExternalResultWebhook } = await client();
+    // RFC 1122 §3.2.1.3 reserves 0.0.0.0/8 as "this network" and mainline
+    // Linux routes the whole segment to lo via the local routing table
+    // (`local 0.0.0.0/8 dev lo`), so a non-zero member is loopback-equivalent
+    // as a connection target — the D8.4 :1653 loopback red line refuses it
+    // regardless of any allowlist. The category assertion is
+    // kernel-independent: before the fix these addresses classify as public,
+    // so the send degrades into a connection failure (network_error or
+    // timeout, or a real loopback hit on a mainline kernel) — never
+    // target_not_allowed.
+    for (const host of ["0.1.2.3", "0.0.0.5", "0.255.255.254"]) {
+      const outcome = await deliverExternalResultWebhook({
+        webhookEndpointUrl: witness.url(host, 80, "/hook"),
+        body: FAKE_JWS,
+        deliveryId: `delivery-reserved-${host}`,
+        allowedCidrs: ["0.0.0.0/0"],
+        timeoutMs: 500,
+      });
+      expect(outcome.classification, `host ${host}`).toBe("dead");
+      expect(outcome.errorCategory, `host ${host}`).toBe("target_not_allowed");
+      expect(
+        witness.countWhere((req) => (req.host ?? "").startsWith("0.")),
+        `witness ${host}`,
+      ).toBe(0);
+    }
+    // The IPv4-mapped literal IS the same address — normalization must not
+    // smuggle the segment past the check.
+    const mapped = await deliverExternalResultWebhook({
+      webhookEndpointUrl: witness.url("[::ffff:0.1.2.3]", 80, "/hook"),
+      body: FAKE_JWS,
+      deliveryId: "delivery-reserved-mapped",
+      allowedCidrs: ["0.0.0.0/0"],
+      timeoutMs: 500,
+    });
+    expect(mapped.classification).toBe("dead");
+    expect(mapped.errorCategory).toBe("target_not_allowed");
+  });
+
+  it("rejects the deprecated IPv4-compatible form after normalization", async () => {
+    const { deliverExternalResultWebhook } = await client();
+    // ::a.b.c.d (top 96 bits zero, deprecated by RFC 4291 §2.5.5.1) is the
+    // IPv4-compatible form. The same invariant as the mapped form must hold:
+    // the embedded IPv4 is judged before anything else, or ::127.0.0.1
+    // smuggles loopback, ::0.1.2.3 smuggles the reserved segment and
+    // ::10.0.0.9 smuggles an unadmitted private target through the public
+    // branch. Kernel-independent for the same reason as above.
+    for (const host of ["[::127.0.0.1]", "[::0.1.2.3]", "[::10.0.0.9]"]) {
+      const outcome = await deliverExternalResultWebhook({
+        webhookEndpointUrl: witness.url(host, port, "/hook"),
+        body: FAKE_JWS,
+        deliveryId: `delivery-compatible-${host}`,
+        allowedCidrs: [],
+        timeoutMs: 500,
+      });
+      expect(outcome.classification, `host ${host}`).toBe("dead");
+      expect(outcome.errorCategory, `host ${host}`).toBe("target_not_allowed");
+      expect(
+        witness.countWhere((req) => (req.host ?? "").includes(host)),
+        `witness ${host}`,
+      ).toBe(0);
+    }
+  });
+
   it("rejects a private-network target outside the deployment allowed CIDRs", async () => {
     const { deliverExternalResultWebhook } = await client();
     for (const allowlist of [[], allowedCidrs]) {

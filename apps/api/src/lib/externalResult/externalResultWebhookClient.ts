@@ -25,11 +25,12 @@ import type { ClientRequest } from "node:http";
  *   - Address policy runs BEFORE any byte leaves the process: loopback,
  *     link-local (which carries the cloud-metadata endpoint), the CGNAT
  *     shared-address range 100.64.0.0/10 (which carries non-link-local
- *     cloud metadata), the IPv6 metadata range and unspecified addresses
- *     are refused unconditionally; RFC1918 and IPv6 ULA targets are only
- *     allowed when they fall inside the deployment's allowed CIDRs (empty
- *     list = public targets only). IPv4 embedded in IPv6 is normalized
- *     before every check.
+ *     cloud metadata), the IPv6 metadata range, unspecified addresses and
+ *     the reserved 0.0.0.0/8 "this network" segment are refused
+ *     unconditionally; RFC1918 and IPv6 ULA targets are only allowed when
+ *     they fall inside the deployment's allowed CIDRs (empty list = public
+ *     targets only). IPv4 embedded in IPv6 — mapped or the deprecated
+ *     compatible form — is normalized before every check.
  *   - The upstream response body is consumed and discarded — never parsed,
  *     logged or persisted; the outcome carries only the status code and a
  *     fixed error category (the D12 log/last_error red line).
@@ -101,6 +102,7 @@ type AddressScope =
   | "link_local"
   | "metadata"
   | "unspecified"
+  | "reserved"
   | "private"
   | "public";
 
@@ -168,6 +170,12 @@ function analyzeIpv4(value: bigint): AddressScope {
   if (value >> 20n === 0xac1n) return "private"; // 172.16.0.0/12
   if (value >> 16n === 0xc0a8n) return "private"; // 192.168.0.0/16
   if (value === 0n) return "unspecified";
+  // 0.0.0.0/8 "this network" (RFC 1122 §3.2.1.3) minus the exact
+  // unspecified address: reserved as a host target, and mainline Linux
+  // routes the whole segment to lo via the local routing table
+  // (`local 0.0.0.0/8 dev lo`), which makes it loopback-equivalent — the
+  // D8.4 :1653 red line refuses it regardless of any allowlist.
+  if (value >> 24n === 0n) return "reserved";
   return "public";
 }
 
@@ -193,6 +201,15 @@ function analyzeAddress(address: string): AnalyzedAddress | null {
   }
   if (value === 0n) return { scope: "unspecified", bits: 128, value };
   if (value === 1n) return { scope: "loopback", bits: 128, value }; // ::1
+  if (value >> 32n === 0n) {
+    // IPv4-compatible form (::a.b.c.d, deprecated by RFC 4291 §2.5.5.1) —
+    // the top 96 bits are zero, so judge the embedded IPv4 under the same
+    // invariant as the mapped form: the embedded host must never smuggle a
+    // refused IPv4 range (or the reserved 0.0.0.0/8 segment) past the
+    // check. :: and ::1 were already classified above.
+    const embedded = value & ((1n << 32n) - 1n);
+    return { scope: analyzeIpv4(embedded), bits: 32, value: embedded };
+  }
   if (value >> 118n === 0x3fan)
     return { scope: "link_local", bits: 128, value }; // fe80::/10
   if (value >> 96n === 0xfd000ec2n)
@@ -227,10 +244,11 @@ function cidrContains(cidr: ParsedCidr, target: AnalyzedAddress): boolean {
 /**
  * The D8.4 :1653-1654 address policy, evaluated BEFORE any connection:
  * loopback, link-local (cloud metadata), the CGNAT shared-address metadata
- * range, the IPv6 metadata range and unspecified addresses are refused
- * unconditionally; private (RFC1918, IPv6 ULA) targets must fall inside the
- * deployment's allowed CIDRs; public targets pass. An unparseable allowlist
- * entry never matches (fail-closed).
+ * range, the IPv6 metadata range, unspecified addresses and the reserved
+ * 0.0.0.0/8 "this network" segment are refused unconditionally; private
+ * (RFC1918, IPv6 ULA) targets must fall inside the deployment's allowed
+ * CIDRs; public targets pass. An unparseable allowlist entry never matches
+ * (fail-closed).
  */
 function targetAllowed(
   target: AnalyzedAddress,
@@ -241,6 +259,7 @@ function targetAllowed(
     case "link_local":
     case "metadata":
     case "unspecified":
+    case "reserved":
       return false;
     case "private":
       return allowedCidrs.some((entry) => {
