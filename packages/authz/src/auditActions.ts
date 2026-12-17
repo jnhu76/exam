@@ -259,13 +259,18 @@ export const AuditAction = {
   // the operator command on an issuer's Pull API key (D12 :1942) — both
   // emitted by the integrationAdmin routes. Each registered in the same
   // commit as its production emitter (externalResultLoop.ts /
-  // integrationAdmin.ts). The remaining PR-5 row — integration.result.pull —
-  // stays OUT of this closed set until the Pull route slice registers it
-  // with its emitter (R3 ruling).
+  // integrationAdmin.ts). The Pull read row (D12 :1951) registers with its
+  // own emitter, the Pull route's read transaction (integrationResults.ts,
+  // #645 C5.9).
   IntegrationResultDeliveryDead: "integration.result_delivery.dead",
   IntegrationResultDeliveryCancel: "integration.result_delivery.cancel",
   IntegrationPullKeyRotate: "integration.pull_key.rotate",
   IntegrationResultDeliveryRequeue: "integration.result_delivery.requeue",
+  // Pull read (D8.6 :1748-1753 / D12 :1951): actor issuer:<issuerId>,
+  // target the external_issuers row — the audit row IS the record that a
+  // leaked key cannot pull results without a trace. Metadata carries the
+  // query anchors and shape facts, never result content.
+  IntegrationResultPull: "integration.result.pull",
 } as const;
 
 export type AuditActionKey = (typeof AuditAction)[keyof typeof AuditAction];

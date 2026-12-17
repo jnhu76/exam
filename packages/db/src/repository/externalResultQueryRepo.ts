@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, sql } from "drizzle-orm";
 import {
   examAttempts,
   examEnrollments,
@@ -31,9 +31,10 @@ import type { ExternalIssuerRow } from "./externalIssuerRepo.js";
  *
  * OWNERSHIP: the external-result module may not import externalIssuerRepo
  * or the binding repos (D11.3 EXTERNAL_RESULT_ISOLATION), so this
- * repository owns every issuer/binding read the scan and the delivery
- * loop need: the per-organization issuer walk and the loop's
- * webhook_endpoint_url/enabled read point.
+ * repository owns every issuer/binding read the scan, the delivery loop
+ * and the Pull API need: the per-organization issuer walk, the loop's
+ * webhook_endpoint_url/enabled read point, the Pull digest lookup and the
+ * Pull visible-range query.
  */
 
 /** One issuer row of the scan's per-organization walk (due item 4). */
@@ -56,6 +57,16 @@ export interface ExternalResultCandidate {
   identityBinding: ExternalIdentityBindingRow;
   exam: typeof exams.$inferSelect;
   attempt: typeof examAttempts.$inferSelect;
+}
+
+/** One Pull read lane — the same persisted shape as the scan candidate. */
+export type ExternalResultPullCandidate = ExternalResultCandidate;
+
+/** The decoded keyset continuation for {@link listVisibleForPull}. */
+export interface ExternalResultPullCursor {
+  completedAt: Date;
+  externalSubject: string;
+  attemptNo: number;
 }
 
 /**
@@ -195,6 +206,147 @@ export function createExternalResultQueryRepo(db: Database) {
         webhookEndpointUrl: row.webhookEndpointUrl,
         enabled: row.status === "enabled",
       };
+    },
+
+    /**
+     * The Pull API's digest lookup (D8.6 :1706-1714): every issuer row whose
+     * `result_api_key_digest` matches the presented key's SHA-256. Returns
+     * ALL matches — the deployment-wide partial unique index caps this at
+     * one, and the authentication function fail-closes on zero or multiple
+     * rows instead of picking one (D8.6 :1710-1711), so the repository must
+     * not hide a duplicate behind `LIMIT 1`. Deployment-level on purpose:
+     * the issuer row is the tenant anchor, the digest is the credential.
+     */
+    async findByIssuerResultKeyDigest(
+      digest: string,
+    ): Promise<ExternalIssuerRow[]> {
+      return await db
+        .select()
+        .from(externalIssuers)
+        .where(eq(externalIssuers.resultApiKeyDigest, digest))
+        .orderBy(asc(externalIssuers.id));
+    },
+
+    /**
+     * The Pull API's visible range for one issuer lane (D8.6 :1726-1745).
+     * The scope is server-resolved from the due items 1–3 the same way the
+     * convergence scan resolves them: the SQL is driven FROM the issuer's
+     * active exam binding for `externalExamKey`, joined through the SAME
+     * issuer's active identity bindings to the graded attempts of the
+     * resulting (candidate, exam) pairs — never attempts-driven, never
+     * delivery-row-dependent, no ceiling and no webhook requirement. The
+     * visibility gate (due item 1) is deliberately NOT recomputed here: the
+     * SQL only bounds the set to graded attempts WITH a graded_at, and the
+     * caller applies resolveCandidateResultVisibility("own") per row
+     * (EXSEM-018).
+     *
+     * INVARIANT (the graded_at bound): every returned row is anchorable for
+     * the caller's keyset walk. A graded row whose graded_at is null is
+     * classified not_graded by the visibility authority (invisible, so it
+     * can never be projected) AND has no position in the ordering tuple
+     * below — admitting it would let the caller anchor a continuation on a
+     * null completedAt. Filtering it here keeps the raw candidate set
+     * consistent with its own keyset order; such rows join the set once
+     * grading completes (the next full sweep picks them up).
+     *
+     * Rows order by the keyset tuple (gradedAt, externalSubject, attemptNo);
+     * `cursor` resumes strictly AFTER that tuple so pages neither overlap
+     * nor lose rows. `completedSince` is a plain filter on gradedAt, not a
+     * cursor (D8.6 :1732-1740).
+     */
+    async listVisibleForPull(
+      ctx: TenantContext,
+      input: {
+        issuerId: string;
+        externalExamKey: string;
+        externalSubject?: string;
+        completedSince?: Date;
+        limit: number;
+        cursor?: ExternalResultPullCursor;
+      },
+    ): Promise<ExternalResultPullCandidate[]> {
+      return await db
+        .select({
+          issuer: externalIssuers,
+          examBinding: externalExamBindings,
+          identityBinding: externalIdentityBindings,
+          exam: exams,
+          attempt: examAttempts,
+        })
+        .from(externalExamBindings)
+        // The issuer row joins for the projection's frozen `issuer_key` —
+        // deliberately WITHOUT the enabled/webhook pre-filter the scan uses:
+        // the Pull read requires neither (D8.6 :1729-1745).
+        .innerJoin(
+          externalIssuers,
+          eq(externalIssuers.id, externalExamBindings.issuerId),
+        )
+        .innerJoin(exams, eq(exams.id, externalExamBindings.examId))
+        .innerJoin(
+          examEnrollments,
+          and(
+            eq(examEnrollments.examId, externalExamBindings.examId),
+            eq(
+              examEnrollments.organizationId,
+              externalExamBindings.organizationId,
+            ),
+          ),
+        )
+        .innerJoin(
+          externalIdentityBindings,
+          and(
+            eq(
+              externalIdentityBindings.organizationId,
+              externalExamBindings.organizationId,
+            ),
+            eq(
+              externalIdentityBindings.issuerId,
+              externalExamBindings.issuerId,
+            ),
+            eq(
+              externalIdentityBindings.candidateProfileId,
+              examEnrollments.candidateId,
+            ),
+            eq(externalIdentityBindings.status, "active"),
+          ),
+        )
+        .innerJoin(
+          examAttempts,
+          and(
+            eq(examAttempts.enrollmentId, examEnrollments.id),
+            eq(examAttempts.status, "graded"),
+          ),
+        )
+        .where(
+          and(
+            eq(externalExamBindings.organizationId, orgId(ctx)),
+            eq(externalExamBindings.issuerId, input.issuerId),
+            eq(externalExamBindings.externalExamKey, input.externalExamKey),
+            eq(externalExamBindings.status, "active"),
+            // The graded_at anchorability bound (see the method doc): a
+            // graded row without graded_at has no keyset position and is
+            // not_graded-invisible anyway.
+            isNotNull(examAttempts.gradedAt),
+            input.externalSubject === undefined
+              ? undefined
+              : eq(
+                  externalIdentityBindings.externalSubject,
+                  input.externalSubject,
+                ),
+            input.completedSince === undefined
+              ? undefined
+              : gte(examAttempts.gradedAt, input.completedSince),
+            input.cursor === undefined
+              ? undefined
+              : sql`(${examAttempts.gradedAt}, ${externalIdentityBindings.externalSubject}, ${examAttempts.attemptNo}) > (${input.cursor.completedAt.toISOString()}::timestamptz, ${input.cursor.externalSubject}, ${input.cursor.attemptNo})`,
+          ),
+        )
+        .orderBy(
+          asc(examAttempts.gradedAt),
+          asc(externalIdentityBindings.externalSubject),
+          asc(examAttempts.attemptNo),
+        )
+        .limit(input.limit);
     },
   };
 }

@@ -271,6 +271,47 @@ describe("IntegrationResultsQuerySchema (ADR-031 D8.6 :1720-1725)", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("bounds the external anchors to the binding vocabulary (exam key 1–200, subject 1–255)", async () => {
+    // The read audit carries both anchors in same-transaction metadata
+    // (D8.6 :1748-1753), so an unbounded value would surface as a
+    // metadata-overflow 500 instead of the 400 an invalid query owes
+    // (D8.6 :1754-1757). The bounds mirror integrationAdmin.ts:127,140.
+    const { IntegrationResultsQuerySchema } = await externalResultModule();
+    expect(
+      IntegrationResultsQuerySchema.safeParse({
+        externalExamKey: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      IntegrationResultsQuerySchema.safeParse({
+        externalExamKey: "k".repeat(200),
+      }).success,
+    ).toBe(true);
+    expect(
+      IntegrationResultsQuerySchema.safeParse({
+        externalExamKey: "k".repeat(201),
+      }).success,
+    ).toBe(false);
+    expect(
+      IntegrationResultsQuerySchema.safeParse({
+        externalExamKey: "lab-exam-1",
+        externalSubject: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      IntegrationResultsQuerySchema.safeParse({
+        externalExamKey: "lab-exam-1",
+        externalSubject: "s".repeat(255),
+      }).success,
+    ).toBe(true);
+    expect(
+      IntegrationResultsQuerySchema.safeParse({
+        externalExamKey: "lab-exam-1",
+        externalSubject: "s".repeat(256),
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe("IntegrationResultsResponseSchema (ADR-031 D8.6 :1724)", () => {

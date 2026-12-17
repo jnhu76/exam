@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   ROUTE_PERMISSION_REGISTRY,
   SESSION_SURFACE_ROUTES,
+  type PrincipalScope,
+  type SessionSurfaceRoute,
 } from "./routeRegistry.js";
 import { CANDIDATE_SESSION_CAPABILITIES, Permission } from "@exam/authz";
 import { examScopeAllows } from "../types/candidateActor.js";
@@ -11,7 +13,24 @@ import { examScopeAllows } from "../types/candidateActor.js";
  * domain of every route, and only `candidate_runtime` / `session_lifecycle`
  * may accept an admission-session. This is static consistency metadata; the
  * mounted authentication boundary remains the runtime authority.
+ *
+ * ADR-031 D8.6 :1712-1714 / D13 :2062-2066 (#645 C5.9) adds the
+ * `integration` principal domain: the Bearer-key Pull surface
+ * (`GET /integration/results`), declared on the session-surface table
+ * exactly like the public credential entries — no capability declaration,
+ * the mounted `authenticateIntegrationIssuer` boundary is the authority.
  */
+
+// Type-level pins for the D13 declaration site: both lines compile only
+// while the top-level PrincipalScope union AND the SessionSurfaceRoute
+// narrow union admit "integration". The runtime pin below fails first in
+// vitest while the surface entry is missing.
+const integrationScopePin: PrincipalScope = "integration";
+const integrationSurfacePin: SessionSurfaceRoute = {
+  method: "GET",
+  path: "/integration/results",
+  principalScope: "integration",
+};
 
 const CANDIDATE_RUNTIME_ROUTES: ReadonlyArray<[string, string]> = [
   ["GET", "/candidate/exams"],
@@ -68,7 +87,7 @@ describe("route registry principal scope (ADR-030 D9.3)", () => {
     }
   });
 
-  it("declares the session-lifecycle and public surface with no fake capability", () => {
+  it("declares the session-lifecycle, public and integration surface with no fake capability", () => {
     const publicRoutes = SESSION_SURFACE_ROUTES.filter(
       (route) => route.principalScope === "public",
     ).map((route) => `${route.method} ${route.path}`);
@@ -86,8 +105,22 @@ describe("route registry principal scope (ADR-030 D9.3)", () => {
     ).map((route) => `${route.method} ${route.path}`);
     expect(lifecycle).toEqual(["GET /auth/me", "POST /auth/logout"]);
 
-    // Public/session routes are NOT capability registry entries: the old
-    // fake `ExamTake @ Scope.Exam` declaration on redeem is gone.
+    // ADR-031 D8.6 :1712-1714 / D13 :2062-2066 (#645 C5.9): the Pull
+    // surface authenticates the ISSUER (Bearer key digest, no Cookie) — its
+    // own principal domain on the session-surface table, no capability
+    // declaration. The type pins above compile only while both unions admit
+    // "integration".
+    expect(integrationScopePin).toBe("integration");
+    expect(integrationSurfacePin.path).toBe("/integration/results");
+    const integration = SESSION_SURFACE_ROUTES.filter(
+      (route) => route.principalScope === "integration",
+    ).map((route) => `${route.method} ${route.path}`);
+    expect(integration).toEqual(["GET /integration/results"]);
+
+    // Public/session/integration routes are NOT capability registry entries:
+    // the old fake `ExamTake @ Scope.Exam` declaration on redeem is gone,
+    // and the pull surface stays out of the registry (D8.6 :1714) — it has
+    // no capability gate, and a registry entry would fake one.
     for (const route of SESSION_SURFACE_ROUTES) {
       expect(
         ROUTE_PERMISSION_REGISTRY.some(
@@ -96,6 +129,13 @@ describe("route registry principal scope (ADR-030 D9.3)", () => {
         `${route.method} ${route.path}`,
       ).toBe(false);
     }
+    expect(
+      ROUTE_PERMISSION_REGISTRY.some(
+        (entry) =>
+          entry.method === "GET" && entry.path === "/integration/results",
+      ),
+      "the pull surface must not be a capability registry entry (no fake capability declaration)",
+    ).toBe(false);
   });
 });
 

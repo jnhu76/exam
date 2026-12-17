@@ -1719,6 +1719,27 @@ export const AUDIT_ACTION_DEFINITIONS = {
       })
       .strict(),
   ),
+  [AuditAction.IntegrationResultPull]: definition(
+    "active",
+    "atomic",
+    "privacy_access",
+    "low",
+    // D12 :1951 (D8.6 :1748-1753): the Pull read row is written in the same
+    // transaction as the read itself — a leaked key cannot pull results
+    // without a trace. Metadata carries the query anchors (issuerId,
+    // externalExamKey, the optional externalSubject filter) and the shape
+    // facts (resultCount, paged); the strict schema leaves no slot for any
+    // result content (scores, pass/fail, completion instants).
+    z
+      .object({
+        issuerId: identifier,
+        externalExamKey: z.string().min(1),
+        externalSubject: z.string().min(1).optional(),
+        resultCount: z.number().int().nonnegative(),
+        paged: z.boolean(),
+      })
+      .strict(),
+  ),
 } as const satisfies Record<AuditActionKey, AuditActionDefinition>;
 
 export type AuditActionForDurability<Durability extends AuditDurability> = {

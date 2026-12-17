@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { schema } from "../schema/pg.js";
 import { getWorkerScopedTestDb } from "../testDb.js";
@@ -660,5 +661,319 @@ describe("externalResultQueryRepo", () => {
       });
       expect(unknownTarget).toBeNull();
     });
+  });
+});
+
+describe("findByIssuerResultKeyDigest + listVisibleForPull (the Pull read path, D8.6 :1706-1745)", () => {
+  let db: Database;
+  let cleanupDb: (() => Promise<void>) | undefined;
+  let repo: ExternalResultQueryRepo;
+
+  beforeAll(async () => {
+    const result = await getWorkerScopedTestDb();
+    db = result.db;
+    cleanupDb = result.cleanup;
+  }, 30_000);
+
+  afterAll(async () => {
+    await cleanupDb?.();
+  }, 30_000);
+
+  async function acquireRepo(): Promise<ExternalResultQueryRepo> {
+    const mod = await import("./externalResultQueryRepo.js");
+    return mod.createExternalResultQueryRepo(db);
+  }
+
+  /**
+   * Seeds one graded attempt at an arbitrary gradedAt (cursor/ordering
+   * control); `gradedAt: null` seeds the legacy/partial graded row the
+   * visibility authority classifies not_graded.
+   */
+  async function seedGradedAttemptAt(input: {
+    orgId: string;
+    examId: string;
+    enrollmentId: string;
+    candidateProfileId: string;
+    attemptNo: number;
+    gradedAt: Date | null;
+  }): Promise<string> {
+    const attemptId = randomUUID();
+    const now = new Date();
+    const clockBase = input.gradedAt ?? GRADED_AT;
+    await db.insert(schema.examAttempts).values({
+      id: attemptId,
+      organizationId: input.orgId,
+      examId: input.examId,
+      enrollmentId: input.enrollmentId,
+      candidateId: input.candidateProfileId,
+      attemptNo: input.attemptNo,
+      status: "graded",
+      questionSnapshot: [],
+      answers: [],
+      gradingResult: [],
+      score: 88.5,
+      passed: true,
+      startedAt: new Date(clockBase.getTime() - 3_600_000),
+      submittedAt: new Date(clockBase.getTime() - 60_000),
+      gradedAt: input.gradedAt,
+      gradingStatus: "fully_graded",
+      createdAt: now,
+      updatedAt: now,
+    });
+    return attemptId;
+  }
+
+  it("findByIssuerResultKeyDigest resolves exactly the owning issuer; unknown digests find nothing", async () => {
+    const lane = await createIssuer(db, await createOrg(db));
+    repo = await acquireRepo();
+
+    const digest = randomUUID().replace(/-/g, "").repeat(2);
+    await db
+      .update(schema.externalIssuers)
+      .set({ resultApiKeyDigest: digest })
+      .where(eq(schema.externalIssuers.id, lane.issuerId));
+
+    const matches = await repo.findByIssuerResultKeyDigest(digest);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.id).toBe(lane.issuerId);
+    expect(matches[0]!.organizationId).toBeDefined();
+    expect(matches[0]!.issuerKey).toBe(lane.issuerKey);
+
+    const unknown = await repo.findByIssuerResultKeyDigest(
+      randomUUID().replace(/-/g, "").repeat(2),
+    );
+    expect(unknown).toEqual([]);
+  });
+
+  it("listVisibleForPull is binding-driven: another issuer's lane and another org's lane return nothing", async () => {
+    const world = await createBoundGradedWorld(db);
+    const otherOrgWorld = await createBoundGradedWorld(db);
+    repo = await acquireRepo();
+
+    const own = await repo.listVisibleForPull(
+      { organizationId: world.orgId },
+      {
+        issuerId: world.issuerId,
+        externalExamKey: world.externalExamKey,
+        limit: 100,
+      },
+    );
+    expect(own).toHaveLength(1);
+    expect(own[0]!.attempt.id).toBe(world.attemptId);
+    expect(own[0]!.issuer.issuerKey).toBe(world.issuerKey);
+    expect(own[0]!.identityBinding.externalSubject).toBe(world.externalSubject);
+
+    // Another issuer's externalExamKey under this context: unreachable.
+    const foreign = await repo.listVisibleForPull(
+      { organizationId: world.orgId },
+      {
+        issuerId: world.issuerId,
+        externalExamKey: otherOrgWorld.externalExamKey,
+        limit: 100,
+      },
+    );
+    expect(foreign).toEqual([]);
+
+    // The other org's own lane still answers under its own context.
+    const otherOwn = await repo.listVisibleForPull(
+      { organizationId: otherOrgWorld.orgId },
+      {
+        issuerId: otherOrgWorld.issuerId,
+        externalExamKey: otherOrgWorld.externalExamKey,
+        limit: 100,
+      },
+    );
+    expect(otherOwn).toHaveLength(1);
+  });
+
+  it("unbound graded attempts and revoked bindings never enter the pull set", async () => {
+    const world = await createBoundGradedWorld(db);
+    repo = await acquireRepo();
+
+    // A graded attempt of an UNBOUND candidate on the same bound exam.
+    const strangerProfile = await seedCandidateProfile(db, world.orgId);
+    const strangerEnrollment = await seedEnrollment(db, {
+      orgId: world.orgId,
+      examId: world.examId,
+      candidateProfileId: strangerProfile,
+      attemptCount: 1,
+    });
+    await seedGradedAttemptAt({
+      orgId: world.orgId,
+      examId: world.examId,
+      enrollmentId: strangerEnrollment,
+      candidateProfileId: strangerProfile,
+      attemptNo: 1,
+      gradedAt: GRADED_AT,
+    });
+
+    const revokedIdentity = await createBoundGradedWorld(db, {
+      identityBindingStatus: "revoked",
+    });
+    const revokedExam = await createBoundGradedWorld(db, {
+      examBindingStatus: "revoked",
+    });
+
+    const rows = await repo.listVisibleForPull(
+      { organizationId: world.orgId },
+      {
+        issuerId: world.issuerId,
+        externalExamKey: world.externalExamKey,
+        limit: 100,
+      },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.attempt.id).toBe(world.attemptId);
+
+    expect(
+      await repo.listVisibleForPull(
+        { organizationId: revokedIdentity.orgId },
+        {
+          issuerId: revokedIdentity.issuerId,
+          externalExamKey: revokedIdentity.externalExamKey,
+          limit: 100,
+        },
+      ),
+    ).toEqual([]);
+    expect(
+      await repo.listVisibleForPull(
+        { organizationId: revokedExam.orgId },
+        {
+          issuerId: revokedExam.issuerId,
+          externalExamKey: revokedExam.externalExamKey,
+          limit: 100,
+        },
+      ),
+    ).toEqual([]);
+  });
+
+  it("orders by (gradedAt, externalSubject, attemptNo), limits, resumes after the cursor tuple, and filters by completedSince", async () => {
+    const orderedWorld = await createBoundGradedWorld(db);
+    repo = await acquireRepo();
+    // Replace the world's default attempt (fixed GRADED_AT) with a trio whose
+    // gradedAt ascends with attemptNo — the keyset ordering's happy shape.
+    await db
+      .delete(schema.examAttempts)
+      .where(eq(schema.examAttempts.enrollmentId, orderedWorld.enrollmentId));
+    const base = new Date("2026-06-30T10:00:00.000Z");
+    const times = [
+      new Date(base.getTime()),
+      new Date(base.getTime() + 60_000),
+      new Date(base.getTime() + 120_000),
+    ];
+    for (const [attemptNo, gradedAt] of times.entries()) {
+      await seedGradedAttemptAt({
+        orgId: orderedWorld.orgId,
+        examId: orderedWorld.examId,
+        enrollmentId: orderedWorld.enrollmentId,
+        candidateProfileId: orderedWorld.profileId,
+        attemptNo: attemptNo + 1,
+        gradedAt,
+      });
+    }
+
+    const page1 = await repo.listVisibleForPull(
+      { organizationId: orderedWorld.orgId },
+      {
+        issuerId: orderedWorld.issuerId,
+        externalExamKey: orderedWorld.externalExamKey,
+        limit: 2,
+      },
+    );
+    expect(page1.map((row) => row.attempt.attemptNo)).toEqual([1, 2]);
+
+    const last = page1[page1.length - 1]!;
+    const page2 = await repo.listVisibleForPull(
+      { organizationId: orderedWorld.orgId },
+      {
+        issuerId: orderedWorld.issuerId,
+        externalExamKey: orderedWorld.externalExamKey,
+        limit: 2,
+        cursor: {
+          completedAt: last.attempt.gradedAt as Date,
+          externalSubject: last.identityBinding.externalSubject,
+          attemptNo: last.attempt.attemptNo,
+        },
+      },
+    );
+    expect(page2.map((row) => row.attempt.attemptNo)).toEqual([3]);
+
+    const since = await repo.listVisibleForPull(
+      { organizationId: orderedWorld.orgId },
+      {
+        issuerId: orderedWorld.issuerId,
+        externalExamKey: orderedWorld.externalExamKey,
+        limit: 100,
+        completedSince: times[1]!,
+      },
+    );
+    expect(since.map((row) => row.attempt.attemptNo)).toEqual([2, 3]);
+  });
+
+  it("graded attempts with a null graded_at are outside the pull set — no keyset tuple, never anchorable (#645 review)", async () => {
+    const world = await createBoundGradedWorld(db);
+    repo = await acquireRepo();
+
+    // Legacy/partial graded rows: status='graded', graded_at IS NULL. The
+    // visibility authority classifies them not_graded (invisible, EXSEM-018),
+    // and they carry no position in the (gradedAt, externalSubject, attemptNo)
+    // keyset order — the caller anchors every continuation on the last
+    // examined row's tuple, so an unanchorable row must never enter the raw
+    // candidate set.
+    const legacy = await seedGradedAttemptAt({
+      orgId: world.orgId,
+      examId: world.examId,
+      enrollmentId: world.enrollmentId,
+      candidateProfileId: world.profileId,
+      attemptNo: 2,
+      gradedAt: null,
+    });
+    await seedGradedAttemptAt({
+      orgId: world.orgId,
+      examId: world.examId,
+      enrollmentId: world.enrollmentId,
+      candidateProfileId: world.profileId,
+      attemptNo: 3,
+      gradedAt: null,
+    });
+
+    const rows = await repo.listVisibleForPull(
+      { organizationId: world.orgId },
+      {
+        issuerId: world.issuerId,
+        externalExamKey: world.externalExamKey,
+        limit: 100,
+      },
+    );
+    expect(rows.map((row) => row.attempt.attemptNo)).toEqual([1]);
+
+    // The unanchorable rows do not consume page capacity either — a page of
+    // capacity 1 still delivers the one anchorable row, never a null-graded
+    // row the caller could not anchor on.
+    const capacity = await repo.listVisibleForPull(
+      { organizationId: world.orgId },
+      {
+        issuerId: world.issuerId,
+        externalExamKey: world.externalExamKey,
+        limit: 1,
+      },
+    );
+    expect(capacity.map((row) => row.attempt.attemptNo)).toEqual([1]);
+
+    // Not a permanent loss: once grading completes, the row joins the set on
+    // the next full sweep; the still-ungraded sibling stays out.
+    await db
+      .update(schema.examAttempts)
+      .set({ gradedAt: GRADED_AT })
+      .where(eq(schema.examAttempts.id, legacy));
+    const sweep = await repo.listVisibleForPull(
+      { organizationId: world.orgId },
+      {
+        issuerId: world.issuerId,
+        externalExamKey: world.externalExamKey,
+        limit: 100,
+      },
+    );
+    expect(sweep.map((row) => row.attempt.attemptNo)).toEqual([1, 2]);
   });
 });

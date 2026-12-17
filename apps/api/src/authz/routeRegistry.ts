@@ -52,7 +52,8 @@ export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE" | "PUT";
 export type LegacyGate = "Admin" | "Candidate" | "Admin+Candidate" | "public";
 
 /**
- * Principal domain a route accepts (ADR-030 D9.3, 2026-12-11 correction).
+ * Principal domain a route accepts (ADR-030 D9.3, 2026-12-11 correction;
+ * ADR-031 D8.6 :1712-1714 / D13 :2062-2066 adds `integration`).
  *
  * - `account`: `auth-token` only. A presented `admission-session` is treated
  *   as unauthenticated (the runtime boundary is `authenticateAccount`).
@@ -61,6 +62,10 @@ export type LegacyGate = "Admin" | "Candidate" | "Admin+Candidate" | "public";
  * - `session_lifecycle`: `/auth/me` and `/auth/logout` only — both cookie
  *   families, without constructing a `CandidateActor`.
  * - `public`: no authentication boundary.
+ * - `integration`: the external Pull surface only — `GET /integration/results`
+ *   authenticates the ISSUER by its Bearer API key digest
+ *   (`authenticateIntegrationIssuer`), no Cookie of either family is read and
+ *   no `CandidateActor` or account context is produced.
  *
  * This is declarative metadata for consistency tests; the mounted boundary is
  * the runtime authority.
@@ -69,7 +74,8 @@ export type PrincipalScope =
   | "account"
   | "candidate_runtime"
   | "session_lifecycle"
-  | "public";
+  | "public"
+  | "integration";
 
 /**
  * Route-specific eligibility denial policy for exam-eligibility routes.
@@ -2310,21 +2316,25 @@ export const ROUTE_PERMISSION_REGISTRY: readonly RoutePermissionRegistryEntry[] 
 
 /**
  * Principal-domain declarations for the non-capability surface (ADR-030
- * D9.3): the public admission entries and the two session-lifecycle routes.
+ * D9.3; ADR-031 D8.6 :1712-1714 / D13 :2062-2066 adds the integration face):
+ * the public admission entries, the two session-lifecycle routes and the
+ * external Pull surface.
  *
  * These routes carry no capability declaration — that is the point. The
  * public redemption/recovery entries authenticate the CREDENTIAL, and
  * `/auth/me` + `/auth/logout` resolve a session principal without a
- * `CandidateActor`. The runtime boundaries remain the authority; this table
- * makes the declared principal domain explicit for consistency tests (only
- * `candidate_runtime` and `session_lifecycle` may accept an
- * `admission-session` cookie).
+ * `CandidateActor`; `GET /integration/results` authenticates the ISSUER by
+ * its Bearer API key digest — a non-Cookie, non-account principal, so its
+ * own principal scope. The runtime boundaries remain the authority; this
+ * table makes the declared principal domain explicit for consistency tests
+ * (only `candidate_runtime` and `session_lifecycle` may accept an
+ * `admission-session` cookie; the integration face reads no cookie at all).
  */
 export interface SessionSurfaceRoute {
   method: HttpMethod;
   /** Full API-relative path (module grouping included). */
   path: string;
-  principalScope: "public" | "session_lifecycle";
+  principalScope: "public" | "session_lifecycle" | "integration";
 }
 
 export const SESSION_SURFACE_ROUTES: readonly SessionSurfaceRoute[] = [
@@ -2353,4 +2363,14 @@ export const SESSION_SURFACE_ROUTES: readonly SessionSurfaceRoute[] = [
   },
   { method: "GET", path: "/auth/me", principalScope: "session_lifecycle" },
   { method: "POST", path: "/auth/logout", principalScope: "session_lifecycle" },
+  {
+    // ADR-031 D8.6 :1712-1714 / D13 :2062-2066 (#645 C5.9): the Pull surface
+    // authenticates the ISSUER (Bearer API key digest, no Cookie) via the
+    // mounted `authenticateIntegrationIssuer` boundary — declared here like
+    // the credential entries, never in ROUTE_PERMISSION_REGISTRY: it has no
+    // capability gate, and a registry entry would fake one (D8.6 :1714).
+    method: "GET",
+    path: "/integration/results",
+    principalScope: "integration",
+  },
 ];

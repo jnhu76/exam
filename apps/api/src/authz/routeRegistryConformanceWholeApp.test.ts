@@ -309,6 +309,11 @@ describe("whole-application authorization route regression lock", () => {
       ["GET", "/api/notifications/unread-count"],
       ["POST", "/api/notifications/:id/read"],
       ["POST", "/api/notifications/read-all"],
+      // ADR-031 D8.6 :1712-1714 / D13 :2062-2066 (#645 C5.9): the external
+      // Pull surface authenticates the ISSUER by its Bearer key digest — no
+      // capability gate exists for it, and the registry must not fake one
+      // (declared on SESSION_SURFACE_ROUTES as principalScope "integration").
+      ["GET", "/api/integration/results"],
     ];
     return set.some(([m, u]) => m === method && url === u);
   }
@@ -387,7 +392,7 @@ describe("whole-application authorization route regression lock", () => {
     ).toEqual([]);
   });
 
-  it("the full composition reconciles to 188 primary routes (163 protected + 25 non-protected)", () => {
+  it("the full composition reconciles to 189 primary routes (163 protected + 26 non-protected)", () => {
     const protectedCount = capturedRoutes.filter(
       (r) => categorize(r) === "protected",
     ).length;
@@ -411,14 +416,17 @@ describe("whole-application authorization route regression lock", () => {
     // C5.8 (#645): the external-result admin commands (pull-key rotation,
     // the delivery diagnostics read face, dead-letter requeue) move the
     // protected count to 163.
+    // C5.9 (#645): GET /integration/results is an authenticate-only entry
+    // (the issuer's Bearer key digest is the proof; no capability gate,
+    // D8.6 :1714) — it moves the non-protected count to 26.
     expect(
       protectedCount,
       "protected (capability/ownership-gated) routes",
     ).toBe(163);
     expect(nonProtectedCount, "non-protected (auth-only + public) routes").toBe(
-      25,
+      26,
     );
-    expect(capturedRoutes.length, "total primary routes").toBe(188);
+    expect(capturedRoutes.length, "total primary routes").toBe(189);
   });
 
   it("every protected route's capability gate carries a valid catalog permission (no ad-hoc permission strings)", () => {

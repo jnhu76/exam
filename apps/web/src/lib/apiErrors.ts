@@ -86,6 +86,7 @@ const ERROR_CODE_KEYS: Record<ErrorCode, keyof typeof zhCN.errors.codes> = {
   ADMISSION_SESSION_ACTIVE: "admissionSessionActive",
   LAUNCH_GRANT_INVALID: "launchGrantInvalid",
   EXTERNAL_IDENTITY_CONFLICT: "externalIdentityConflict",
+  INTEGRATION_UNAUTHORIZED: "integrationUnauthorized",
 };
 
 /**

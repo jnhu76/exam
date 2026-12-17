@@ -375,32 +375,50 @@ export function lifecycleStateWriteViolations(files) {
 //
 // ADR-031 D11.3 (2026-12-14 ruling) extends the same table for Mode D: the
 // roster-admission guarded surface includes the shipped federation
-// repositories; the federated-admission module itself stays read-only on
-// exam facts, and LaunchGrant verification is funneled to one owner plus the
-// federated launch route via a file-exact allowlist. The external-result
-// rules ship with their own slice (their root files do not exist yet).
+// repositories AND the external-result outbox repository; the
+// federated-admission module itself stays read-only on exam facts, and
+// LaunchGrant verification plus external-result signing are funneled to one
+// owner plus their legal callers via file-exact allowlists. The
+// EXTERNAL_RESULT_ISOLATION rule and the funnel's signExternalResult half
+// ship with the external-result slice, whose last root
+// (routes/integrationResults.ts) exists as of #645 C5.9.
 
-const ROSTER_ADMISSION_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/repository\\/(?:admissionSessionRepo|admissionCredentialRepo|admissionRecoveryRepo|examRosterRepo|candidateBindingRepo|externalIssuerRepo|externalIdentityBindingRepo|externalExamBindingRepo|launchGrantRepo)(?:\\/[^"']*)?["']`;
+const ROSTER_ADMISSION_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/repository\\/(?:admissionSessionRepo|admissionCredentialRepo|admissionRecoveryRepo|examRosterRepo|candidateBindingRepo|externalIssuerRepo|externalIdentityBindingRepo|externalExamBindingRepo|launchGrantRepo|externalResultOutboxRepo)(?:\\/[^"']*)?["']`;
 const ROSTER_TABLE_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/schema(?:\\/[^"']*)?["']`;
-// ADR-031 D11.3 (2026-12-14 ruling, Mode D slice): the alternation above now
-// names the four shipped federation repositories (externalResultOutboxRepo
-// stays with the external-result slice); candidate-runtime and attempt-lease
-// additionally never see the @exam/auth LaunchGrant subpath or the
-// lib/federation orchestration.
+// ADR-031 D11.3 (2026-12-14 ruling, Mode D slice): the alternation above
+// names the four shipped federation repositories plus the external-result
+// outbox repository; candidate-runtime and attempt-lease additionally never
+// see the @exam/auth LaunchGrant / result-signature subpaths or the
+// lib/federation / lib/externalResult orchestration.
 const FEDERATED_LAUNCHGRANT_AUTH_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/auth\\/launchGrant(?:\\/[^"']*)?["']`;
+const FEDERATED_SIGNATURE_AUTH_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/auth\\/externalResultSignature(?:\\/[^"']*)?["']`;
 const FEDERATION_LIB_IMPORT = `${IMPORT_POSITION_ANCHOR}["'][^"']*lib\\/federation(?:\\/[^"']*)?["']`;
+const EXTERNAL_RESULT_LIB_IMPORT = `${IMPORT_POSITION_ANCHOR}["'][^"']*lib\\/externalResult(?:\\/[^"']*)?["']`;
 const EXAM_ENGINE_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/exam-engine(?:\\/[^"']*)?["']`;
+// ADR-031 D11.3 (external-result slice): the external-result module's own
+// admission-repository ban. Single-column alternation on purpose — it must
+// NOT share ROSTER_ADMISSION_IMPORT, which after this slice's extension also
+// names externalResultOutboxRepo, the module's own legal repository.
+const EXTERNAL_RESULT_ADMISSION_IMPORT = `${IMPORT_POSITION_ANCHOR}["']@exam\\/db\\/repository\\/(?:admissionSessionRepo|admissionCredentialRepo|admissionRecoveryRepo|examRosterRepo|candidateBindingRepo|externalIssuerRepo|externalIdentityBindingRepo|externalExamBindingRepo|launchGrantRepo)(?:\\/[^"']*)?["']`;
+// ADR-031 D11.2/D11.3: the candidate-runtime module surface — the modules
+// that serve the candidate request path (attempt routes, attempt
+// orchestrators, the lease, the session policy and the CandidateActor type).
+// The external-result module never imports any of them. Keyword + free-tail
+// shape (same contract as FEDERATION_LIB_IMPORT) so relative `.js`-suffixed
+// specifiers match too.
+const CANDIDATE_RUNTIME_MODULE_IMPORT = `${IMPORT_POSITION_ANCHOR}["'][^"']*(?:lib\\/attemptLease|lib\\/examSessionPolicy|types\\/candidateActor|routes\\/attempts|orchestrators)[^"']*["']`;
 // Member-call anchors, not import positions (ADR-031 D11.3: the same line
 // carries `examRepo` and `.update(` / `.delete(`; cross-line spellings and
 // renamed handles stay review-owned).
 const EXAM_REPO_WRITE_CALL = /\bexamRepo\b[^\n]*\.(?:update|delete)\(/;
 const VERIFY_LAUNCH_GRANT_CALL = /\bverifyLaunchGrant\(/;
+const SIGN_EXTERNAL_RESULT_CALL = /\bsignExternalResult\(/;
 
 export const MODULE_BOUNDARY_RULES = Object.freeze([
   Object.freeze({
     rule: "CANDIDATE_RUNTIME_ROSTER_ISOLATION",
     rationale:
-      "candidate-runtime consumes CandidateActor only — it must not import roster-admission or federated-admission repositories/tables, the LaunchGrant verification mechanism, or branch on candidate_session (ADR-030 D9.1/D9.2; ADR-031 D11.3)",
+      "candidate-runtime consumes CandidateActor only — it must not import roster-admission or federated-admission repositories/tables, the LaunchGrant verification / external-result signing mechanisms, or branch on candidate_session (ADR-030 D9.1/D9.2; ADR-031 D11.3)",
     roots: Object.freeze([
       "apps/api/src/routes/attempts.candidate.ts",
       "apps/api/src/routes/attempts.shared.ts",
@@ -409,15 +427,23 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
     patterns: Object.freeze([
       Object.freeze([
         new RegExp(ROSTER_ADMISSION_IMPORT),
-        "candidate-runtime must not import roster-admission or federated-admission repositories",
+        "candidate-runtime must not import roster-admission, federated-admission or external-result repositories",
       ]),
       Object.freeze([
         new RegExp(FEDERATED_LAUNCHGRANT_AUTH_IMPORT),
         "candidate-runtime must not import the @exam/auth LaunchGrant subpath",
       ]),
       Object.freeze([
+        new RegExp(FEDERATED_SIGNATURE_AUTH_IMPORT),
+        "candidate-runtime must not import the @exam/auth external-result signature subpath",
+      ]),
+      Object.freeze([
         new RegExp(FEDERATION_LIB_IMPORT),
         "candidate-runtime must not import lib/federation",
+      ]),
+      Object.freeze([
+        new RegExp(EXTERNAL_RESULT_LIB_IMPORT),
+        "candidate-runtime must not import lib/externalResult",
       ]),
       Object.freeze([
         new RegExp(ROSTER_TABLE_IMPORT),
@@ -474,6 +500,7 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
       "apps/api/src/routes/auth.ts",
       "apps/api/src/routes/federation.ts",
       "apps/api/src/routes/integrationAdmin.ts",
+      "apps/api/src/routes/integrationResults.ts",
     ]),
     patterns: Object.freeze([
       Object.freeze([
@@ -507,19 +534,74 @@ export const MODULE_BOUNDARY_RULES = Object.freeze([
     ]),
   }),
   Object.freeze({
+    rule: "EXTERNAL_RESULT_ISOLATION",
+    rationale:
+      "external-result only reads exam facts and writes its own outbox and audit rows — it must not import any admission repository or candidate-runtime module, so delivery and Pull code can never enter the candidate request path (ADR-031 D11.2/D11.3, #645 C5.9)",
+    roots: Object.freeze([
+      "apps/api/src/lib/externalResult",
+      "apps/api/src/plugins/externalResultLoop.ts",
+      "apps/api/src/routes/integrationResults.ts",
+    ]),
+    patterns: Object.freeze([
+      Object.freeze([
+        new RegExp(EXTERNAL_RESULT_ADMISSION_IMPORT),
+        "external-result must not import any admission repository (its own outbox/query repositories are outside this alternation)",
+      ]),
+      Object.freeze([
+        new RegExp(CANDIDATE_RUNTIME_MODULE_IMPORT),
+        "external-result must not import candidate-runtime modules",
+      ]),
+    ]),
+  }),
+  Object.freeze({
     rule: "SIGNATURE_VERIFICATION_FUNNEL",
     rationale:
-      "LaunchGrant verification is funneled through verifyLaunchGrant — the member-call anchor may appear only in the allowlisted owner implementation and the federated launch route (ADR-031 D11.2/D11.3)",
+      "LaunchGrant verification is funneled through verifyLaunchGrant and external-result signing through signExternalResult — each member-call anchor carries its own file-exact allow (the owner implementation plus its legal callers: the federated launch route; the delivery loop), and one anchor's allow never exempts the other's (ADR-031 D11.2/D11.3)",
     roots: Object.freeze(["apps/api/src"]),
-    allow: Object.freeze([
-      "apps/api/src/lib/federation/launchGrantVerifier.ts",
-      "apps/api/src/routes/federation.ts",
-    ]),
     patterns: Object.freeze([
       Object.freeze([
         VERIFY_LAUNCH_GRANT_CALL,
         "verifyLaunchGrant( is only allowed in the allowlisted owner and launch route",
+        Object.freeze([
+          "apps/api/src/lib/federation/launchGrantVerifier.ts",
+          "apps/api/src/routes/federation.ts",
+        ]),
+      ]),
+      Object.freeze([
+        SIGN_EXTERNAL_RESULT_CALL,
+        "signExternalResult( is only allowed in the allowlisted owner and the delivery loop",
+        Object.freeze([
+          "apps/api/src/lib/externalResult/webhookJws.ts",
+          "apps/api/src/plugins/externalResultLoop.ts",
+        ]),
       ]),
     ]),
   }),
 ]);
+
+/**
+ * Per-file evaluation of one MODULE_BOUNDARY_RULES entry — the exemption
+ * semantics scripts/check-architecture.mjs applies, exported so the
+ * regression witness pins the semantics itself instead of restating it
+ * (same checker-and-tests-import-one-table contract as the tables above).
+ *
+ * INVARIANT: the allow is file-exact and evaluated PER PATTERN. A pattern
+ * may carry its own allow (third tuple member — e.g. the funnel anchors,
+ * whose owner+caller sets are per mechanism); without one, the rule-level
+ * `allow` applies to every pattern of the rule. A file exempt for one
+ * anchor is still scanned for the others — a rule-level skip before the
+ * pattern loop is the defect shape that let one mechanism's callers
+ * mutually exempt the other's anchor (ADR-031 D11.3, #645 C5.9 review).
+ * The diagnostic format (`path: message (RULE)`) is consumed by gate
+ * kill-cases and must not drift.
+ */
+export function moduleBoundaryFileViolations(rule, normalizedPath, text) {
+  const violations = [];
+  for (const [pattern, message, patternAllow] of rule.patterns) {
+    if ((patternAllow ?? rule.allow)?.includes(normalizedPath)) continue;
+    if (pattern.test(text)) {
+      violations.push(`${normalizedPath}: ${message} (${rule.rule})`);
+    }
+  }
+  return violations;
+}

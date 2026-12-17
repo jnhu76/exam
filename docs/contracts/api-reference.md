@@ -12,7 +12,7 @@
 >
 > See `api-contract.md` for the full runtime-first API contract policy,
 > error envelope, and ErrorCode conventions.
-> **Phase realignment note**: `docs/SPEC.md` and `docs/roadmap/phase-roadmap.md` are authoritative for product phase scope. Phase 1 current product roles are Admin + Candidate only. The API reference below has been updated to reflect Phase 1 permissions. Fields like `queue`, `restrictIp` remain in response schemas as structural residue from the exam model but are not Phase 1 product paths. `controlFlags.retakePolicy` and `controlFlags.scoreStrategy` are implemented Phase 2 gate items (retake policy + score strategy). Optional multiTenant, SuperAdmin, tenant switcher, organizationSlug login, pass-to-proceed, service tokens, and external integration are Phase 4 capabilities unless explicitly re-scoped.
+> **Phase realignment note**: `docs/SPEC.md` and `docs/roadmap/phase-roadmap.md` are authoritative for product phase scope. Phase 1 current product roles are Admin + Candidate only. The API reference below has been updated to reflect Phase 1 permissions. Fields like `queue`, `restrictIp` remain in response schemas as structural residue from the exam model but are not Phase 1 product paths. `controlFlags.retakePolicy` and `controlFlags.scoreStrategy` are implemented Phase 2 gate items (retake policy + score strategy). Optional multiTenant, SuperAdmin, tenant switcher, organizationSlug login, pass-to-proceed, and service tokens are Phase 4 capabilities unless explicitly re-scoped. Federated admission (Mode D launch, ADR-031 D7) and the external-result integration (issuer registration, result Webhook/Pull, ADR-031 D8) have shipped — see the 考生准入 and 外部结果集成 sections below.
 
 ## 概述
 
@@ -1009,6 +1009,40 @@
 **响应** (409): 有效账号会话 `ACCOUNT_SESSION_ACTIVE`；已有有效准入会话但指向另一（考生，考试）`ADMISSION_SESSION_ACTIVE`（两者都不消费 grant）。
 
 **响应** (503): `AUTHZ_UNAVAILABLE` / `RATE_LIMIT_UNAVAILABLE`（fail-closed）。
+
+---
+
+## 外部结果集成（签发方通道，ADR-031 D8）
+
+Exam 是结果的唯一权威，没有入站结果接口（EXSEM-010）：结果只经 Webhook（推送）与 Pull（拉取）两条单向出站通道流出，二者输出同一个规范结果投影——`schemaVersion`（恒 `1`）、`issuer`（`issuer_key`）、`externalSubject`、`externalExamKey`、`attemptNo`（该考生在本考试的 attempt 序号）、`totalScore`、`passed`、`resultVersion`（当前恒为 `1`；未来引入结果更正时递增并以新行投递）、`completedAt`（该 attempt 阅卷完成的服务器时刻）。投影只含事实字段：无内部主键、无姓名或档案字段、无题目级结果；及格判定由 Exam 独占。
+
+### GET /integration/results（Pull）
+
+**认证**: `Authorization: Bearer <api key>`。每签发方一把高熵密钥，服务端只存 SHA-256 摘要（`result_api_key_digest`），明文只在签发方管理面的生成/轮换响应里返回一次；同一时刻每签发方至多一把有效密钥，轮换即替换摘要、旧密钥立即失效。摘要按部署级唯一约束保证不重复；认证按摘要解析，命中零行或多行一律同形 `401 INTEGRATION_UNAUTHORIZED`（未知、已禁用签发方、密钥不匹配、摘要多行不可区分），不泄露存在性。
+
+**查询参数**:
+- `externalExamKey`（必填）：本签发方的考试绑定键；
+- `externalSubject`（可选）：按外部身份过滤；
+- `completedSince`（可选，ISO 8601）：按 `completedAt` 过滤。它只是过滤器、**不是增量游标**——`manual` 发布、人工阅卷完成、迟到的绑定都会让 `completedAt` 早于"变得可见"的时刻，按它做增量拉取会漏结果；
+- `limit`（可选，默认 `100`，硬上限 `500`）：超过 `500` 返回 `400 VALIDATION_ERROR`，不静默截断；
+- `cursor`（可选）：键集分页续游标，按 `(completedAt, externalSubject, attemptNo)` 排序；畸形游标返回 `400 INVALID_CURSOR`。
+
+**范围（服务器解析，不取自请求）**: 本签发方的 active 考试绑定 × 考生持有本签发方的 active 身份绑定 × 此刻对考生自己可见（与考生查分同一可见性权威——`manual` 未发布、人工阅卷未完成的结果不会流出）。不要求配置 Webhook 地址、不依赖投递行；跨签发方、跨机构的结果一律为空结果。端点不做部署能力判定：能力撤回后既有签发方与结果仍可拉取。
+
+**响应** (200): 投影数组（即上述规范投影，逐元素九字段），`Cache-Control: no-store`；存在后续页时下一游标经 `x-next-cursor` 响应头传递（正文是裸数组，无信封）。翻页无重叠、无丢失；未追加该能力的部署不存在任何签发方，一切调用同形 401。
+
+**读取审计**: 每次成功调用与读取同事务写一行 `integration.result.pull`（actor `issuer:<issuerId>`，target 为签发方行；metadata 含 `issuerId`、`externalExamKey`、`externalSubject`（如给出）、返回条数与是否分页，不含任何结果内容）。泄露的 API key 因此不能无痕拉取成绩。
+
+### 结果 Webhook（推送）
+
+投递目标只取签发方行配置的 `webhook_endpoint_url`；请求为 `POST`、`Content-Type: application/jwt`、body 是 JWS 紧凑序列化，另带 `X-Exam-Delivery-Id` 头（值等于 `jti`，仅路由提示非权威）。JWS 声明：`typ=exam-result+jwt`；`kid`=部署结果签名密钥标识；`iss`=部署 federation audience；`aud`=目标 `issuer_key`（恰一个）；`jti`=投递标识；`iat`=投递行创建时刻（入队时刻，不是投送时刻）；**无 `exp`**（结果是事件不是凭据）。签名不提供机密性——目标为 `http://` 时的明文暴露由部署者显式选择。投递为至少一次：重试与重排发送同一载荷、同一投递标识，但 ES256 签名字节不保证相同——接收方不得比较字节，也不得以 `iat` 判断新鲜度。响应映射：2xx 即送达；408/429/5xx、网络错误、超时按指数退避重试（默认基数 30s、倍率 2、上限 1h、至多 24 次）；其余 4xx 与一切 3xx 直接死信。
+
+### 集成方义务
+
+- 证书校验：Webhook 的 `https` 目标必须校验证书；Exam 不提供关闭校验的配置。
+- JWS 验证：钉死 `alg`（与签发方登记一致的非对称算法）与 `aud`（等于自己的 `issuer_key`）；按 `kid` 在可信公钥集合里选钥——轮换窗口内同一 `kid` 集合须同时容纳新旧公钥。
+- 去重与合并：按 `jti` 去重；按 `(externalSubject, attemptNo, resultVersion)` 幂等合并（同一键的新版本取代旧版本，不产生重复行）。
+- 可靠同步：按固定周期调用 Pull 对 `externalExamKey` 全量对账（以同一组键幂等合并）。**只订阅 Webhook、从不调用 Pull 不构成可靠同步**：绑定在入队后被撤销重建或改绑时，Webhook 可能以新的关联键重复投递同一结果，`jti` 去重挡不住这种重复。
 
 ---
 

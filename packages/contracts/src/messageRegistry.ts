@@ -91,6 +91,11 @@ export const errorMessages = {
   // bound to a different candidate profile; the operator command fails
   // without disclosing the other profile.
   EXTERNAL_IDENTITY_CONFLICT: "外部身份已绑定到其他考生档案",
+  // ADR-031 D8.6 :1754-1756 (#645 C5.9): every Pull authentication failure —
+  // unknown issuer, disabled issuer, key mismatch, digest multi-hit —
+  // returns THIS one code and message; any distinction would be an oracle.
+  // The consumer is the external integrator's Pull client, not a browser.
+  INTEGRATION_UNAUTHORIZED: "集成凭证无效或已停用",
 } as const;
 
 /** Union type of all valid error message codes. */

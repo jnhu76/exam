@@ -9,6 +9,7 @@ import {
   forbiddenImportPattern,
   forbiddenRuntimeDependencies,
   lifecycleStateWriteViolations,
+  moduleBoundaryFileViolations,
 } from "../config/architecture-policy.mjs";
 import {
   deriveBuildablePackages,
@@ -188,13 +189,16 @@ for (const rule of MODULE_BOUNDARY_RULES) {
   for (const file of ruleFiles) {
     if (file.endsWith("testHelpers.ts") || file.includes(".test.")) continue;
     const normalized = file.split("\\").join("/");
-    if (rule.allow?.includes(normalized)) continue;
-    const text = await readFile(file, "utf8");
-    for (const [pattern, message] of rule.patterns) {
-      if (pattern.test(text)) {
-        violations.push(`${normalized}: ${message} (${rule.rule})`);
-      }
-    }
+    // Exemption is per pattern, never per file: a file in one anchor's
+    // allowlist is still scanned for the rule's other anchors (the
+    // evaluation semantics live with the table in the policy module).
+    violations.push(
+      ...moduleBoundaryFileViolations(
+        rule,
+        normalized,
+        await readFile(file, "utf8"),
+      ),
+    );
   }
 }
 

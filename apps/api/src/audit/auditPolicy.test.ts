@@ -710,8 +710,7 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
   // durability=atomic for all of them. The PR-5 delivery rows register with
   // their own emitters and are pinned by their own describes below (dead/
   // cancel with the loop, pull-key rotation/requeue with the admin
-  // commands); integration.result.pull stays unregistered until the Pull
-  // route slice.
+  // commands, the pull read row with the Pull route).
   const MODE_D_ACTIONS = [
     "integration.issuer.create",
     "integration.issuer.update",
@@ -999,17 +998,17 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
     });
   });
 
-  it("leaves the not-yet-shipped PR-5 result-integration rows unregistered", () => {
+  it("registers the pull read row with its emitter — the Pull route slice (D8.6 :1748-1753, #645 C5.9)", () => {
     // The delivery-disposition pair (dead / cancel) registered with the
     // delivery loop (#645 PR-5 C5.7) and the admin-command pair (pull-key
     // rotation / requeue) with the integrationAdmin routes (#645 PR-5 C5.8);
-    // the remaining PR-5 row registers only when the Pull route slice ships
-    // its emitter.
+    // the last PR-5 row registers with the Pull route's own read
+    // transaction, which ships in this slice.
     for (const action of ["integration.result.pull"]) {
       expect(
         action in AUDIT_ACTION_DEFINITIONS,
-        `${action} belongs to a later PR-5 slice and must stay unregistered here`,
-      ).toBe(false);
+        `${action} must have an auditPolicy definition (ADR-031 D12 :1951)`,
+      ).toBe(true);
     }
   });
 });
@@ -1285,6 +1284,91 @@ describe("ADR-031 D12 — external result pull-key rotation and requeue actions 
           issuerId: "issuer-1",
         },
       ),
+    ).toThrow();
+  });
+});
+
+describe("ADR-031 D12 — external result pull read action (#645 PR-5 C5.9)", () => {
+  // The last PR-5 row of the D12 table (:1951): the Pull route writes
+  // integration.result.pull in the same transaction as the read (D8.6
+  // :1748-1753), actor issuer:<issuerId>, target the external_issuers row —
+  // lifecycle active (the emitter lands in this commit; the
+  // auditArchitecture guard grounds `active` in the production emitter
+  // inventory) and durability atomic. Metadata carries the query anchors and
+  // the shape facts (externalExamKey, result count, paged) and NEVER result
+  // content — the strict schema makes score-shaped fields unrepresentable.
+
+  it("registers the pull read action as active + atomic (D12 :1921-1922)", () => {
+    expect(
+      "integration.result.pull" in AUDIT_ACTION_DEFINITIONS,
+      "integration.result.pull must have an auditPolicy definition (ADR-031 D12)",
+    ).toBe(true);
+    const definition =
+      AUDIT_ACTION_DEFINITIONS["integration.result.pull" as AuditActionKey];
+    expect(definition, "integration.result.pull definition").toBeDefined();
+    expect(definition?.lifecycle, "integration.result.pull lifecycle").toBe(
+      "active",
+    );
+    expect(definition?.durability, "integration.result.pull durability").toBe(
+      "atomic",
+    );
+  });
+
+  it("pull metadata carries the query anchors and shape facts; result content is not representable (D12 :1951)", () => {
+    // Registration gate first: the shape assertions below are meaningful
+    // only once the definition exists.
+    expect(
+      "integration.result.pull" in AUDIT_ACTION_DEFINITIONS,
+      "integration.result.pull must have an auditPolicy definition (ADR-031 D12)",
+    ).toBe(true);
+    const payload = {
+      issuerId: "issuer-1",
+      externalExamKey: "exam-key-1",
+      externalSubject: "subject-1",
+      resultCount: 3,
+      paged: true,
+    };
+    expect(
+      validateAuditPayload(
+        "integration.result.pull" as AuditActionKey,
+        payload,
+      ),
+    ).toMatchObject(payload);
+    // The subject filter is optional; the anchors and shape facts are not.
+    expect(
+      validateAuditPayload("integration.result.pull" as AuditActionKey, {
+        issuerId: "issuer-1",
+        externalExamKey: "exam-key-1",
+        resultCount: 0,
+        paged: false,
+      }),
+    ).toMatchObject({ resultCount: 0, paged: false });
+    expect(() =>
+      validateAuditPayload("integration.result.pull" as AuditActionKey, {
+        issuerId: "issuer-1",
+        externalExamKey: "exam-key-1",
+      }),
+    ).toThrow();
+    expect(() =>
+      validateAuditPayload("integration.result.pull" as AuditActionKey, {
+        externalExamKey: "exam-key-1",
+        resultCount: 1,
+        paged: false,
+      }),
+    ).toThrow();
+    // D12 red line: result content has no slot — a strict schema rejects
+    // score-shaped fields.
+    expect(() =>
+      validateAuditPayload("integration.result.pull" as AuditActionKey, {
+        ...payload,
+        totalScore: 88.5,
+      }),
+    ).toThrow();
+    expect(() =>
+      validateAuditPayload("integration.result.pull" as AuditActionKey, {
+        ...payload,
+        passed: true,
+      }),
     ).toThrow();
   });
 });

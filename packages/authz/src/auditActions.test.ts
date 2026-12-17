@@ -32,9 +32,9 @@ describe("AUDIT-M1 audit action catalog — shape", () => {
     // rows. Every action here is a same-transaction actor (D3.2 :911, D3.3,
     // D6 :1233-1236, D7 :1305-1326, D7.1), so auditPolicy must register each
     // as atomic (pinned in apps/api auditPolicy.test.ts). The remaining PR-5
-    // row (integration.result.pull) stays OUT of the closed set until its own
-    // slice (R3 ruling) — its absence is pinned by the generic guards and the
-    // auditPolicy negative below.
+    // rows registered with their own emitters in their own slices (loop
+    // dispositions + admin commands in C5.7/C5.8, the pull read row in
+    // C5.9) — pinned in the describes below.
     expect(AuditAction.IntegrationIssuerCreate).toBe(
       "integration.issuer.create",
     );
@@ -114,8 +114,7 @@ describe("AUDIT-M1 audit action catalog — shape", () => {
     // operator commands on the integrationAdmin surface, so both register in
     // the same commit as their production emitters (the three C5.8 routes) —
     // same ACTIVE_WITH_ZERO_CALLSITES=0 discipline as the loop dispositions
-    // above. integration.result.pull stays OUT of the closed set until the
-    // Pull route slice (C5.9) registers it with its emitter.
+    // above.
     expect(AuditAction.IntegrationPullKeyRotate).toBe(
       "integration.pull_key.rotate",
     );
@@ -124,9 +123,15 @@ describe("AUDIT-M1 audit action catalog — shape", () => {
     );
     expect(isAuditAction("integration.pull_key.rotate")).toBe(true);
     expect(isAuditAction("integration.result_delivery.requeue")).toBe(true);
-    // The not-yet-shipped PR-5 row stays unregistered — registration happens
-    // with its emitter commit, never ahead of it.
-    expect(isAuditAction("integration.result.pull")).toBe(false);
+  });
+
+  it("declares the pull read action registered with its emitter (#645 PR-5 C5.9, D12 :1951)", () => {
+    // D12's last PR-5 row: the Pull route writes integration.result.pull in
+    // the read transaction (D8.6 :1748-1753), actor issuer:<issuerId>, and
+    // registers in the same commit as that emitter (the
+    // auditArchitecture ACTIVE_WITH_ZERO_CALLSITES=0 discipline).
+    expect(AuditAction.IntegrationResultPull).toBe("integration.result.pull");
+    expect(isAuditAction("integration.result.pull")).toBe(true);
   });
 });
 

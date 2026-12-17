@@ -41,12 +41,16 @@ export type ExternalResultProjection = z.infer<
  * (manual late publication and late bindings would be missed). limit
  * defaults to 100 with the hard 500 cap — the over-cap failure maps to 400
  * VALIDATION_ERROR at the route, never a silent truncate. cursor is the
- * keyset continuation. Numeric params coerce per the repo's query-schema
- * convention (common.ts PaginationParamsSchema).
+ * keyset continuation. The externalExamKey/externalSubject bounds mirror the
+ * binding vocabulary the admin surface enforces (integrationAdmin.ts:127,140:
+ * exam key 1–200, subject 1–255) — the audit row carries both anchors, so an
+ * unbounded value would turn a malformed query into a same-transaction
+ * metadata-overflow 500 instead of 400. Numeric params coerce per the repo's
+ * query-schema convention (common.ts PaginationParamsSchema).
  */
 export const IntegrationResultsQuerySchema = z.object({
-  externalExamKey: z.string(),
-  externalSubject: z.string().optional(),
+  externalExamKey: z.string().min(1).max(200),
+  externalSubject: z.string().min(1).max(255).optional(),
   completedSince: z.string().datetime().optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   cursor: z.string().optional(),

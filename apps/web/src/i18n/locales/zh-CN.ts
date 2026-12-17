@@ -291,6 +291,9 @@ const zhCN = {
       admissionSessionActive: "当前浏览器已有进行中的会话，请先退出当前会话",
       launchGrantInvalid: "启动链接无效或已过期，请回到发起系统重新进入",
       externalIdentityConflict: "外部身份已绑定到其他考生档案",
+      // ADR-031 D8.6 :1754-1756 (#645 C5.9): the Pull auth failure is one
+      // opaque code for the external integrator — no browser surface exists.
+      integrationUnauthorized: "集成凭证无效或已停用",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -1426,6 +1429,9 @@ const zhCN = {
         // Operator commands (D12 :1942/:1949, #645 PR-5 C5.8).
         "integration.pull_key.rotate": "轮换拉取密钥",
         "integration.result_delivery.requeue": "重排外部结果投递",
+        // Pull read (D12 :1951, #645 PR-5 C5.9) — the issuer's authenticated
+        // result read, written in the read transaction.
+        "integration.result.pull": "拉取外部结果",
       },
       filterTargets: {
         all: "全部目标",

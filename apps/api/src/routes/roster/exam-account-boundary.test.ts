@@ -108,7 +108,10 @@ const POLICY_PATH = join(REPO_ROOT, "config", "architecture-policy.mjs");
 interface ModuleBoundaryRule {
   readonly rule: string;
   readonly roots: readonly string[];
-  readonly patterns: readonly (readonly [RegExp, string])[];
+  // A pattern may carry a third member: its own file-exact allow (the
+  // SIGNATURE_VERIFICATION_FUNNEL anchors do). Without one, the rule-level
+  // `allow` governs every pattern of the rule.
+  readonly patterns: readonly (readonly [RegExp, string, ...unknown[]])[];
   readonly allow?: readonly string[];
 }
 
@@ -133,6 +136,20 @@ function boundaryRule(name: string): ModuleBoundaryRule {
 
 function flags(entry: ModuleBoundaryRule, text: string): boolean {
   return entry.patterns.some(([pattern]) => pattern.test(text));
+}
+
+/**
+ * The file-exact allow governing the pattern matching `witness` — the
+ * pattern's own allow when it carries one, else the rule-level allow. One
+ * anchor's allow never exempts another anchor's file.
+ */
+function patternAllow(
+  entry: ModuleBoundaryRule,
+  witness: string,
+): readonly string[] | undefined {
+  const found = entry.patterns.find(([pattern]) => pattern.test(witness));
+  const allow = found?.[2];
+  return Array.isArray(allow) ? allow : entry.allow;
 }
 
 const FEDERATION_REPOSITORIES = [
@@ -240,7 +257,7 @@ describe("federated-admission module boundary rules (ADR-031 D11.3)", () => {
     ).toBe(false);
   });
 
-  it("adds SIGNATURE_VERIFICATION_FUNNEL with the verifyLaunchGrant( file allowlist", () => {
+  it("adds SIGNATURE_VERIFICATION_FUNNEL with the verifyLaunchGrant( per-pattern file allowlist", () => {
     const entry = boundaryRule("SIGNATURE_VERIFICATION_FUNNEL");
     expect([...entry.roots]).toEqual(["apps/api/src"]);
     expect(
@@ -251,19 +268,28 @@ describe("federated-admission module boundary rules (ADR-031 D11.3)", () => {
       flags(entry, "const { claims } = verifyLaunchGrantToken(input);"),
       "the @exam/auth mechanism name deliberately avoids the anchor",
     ).toBe(false);
+    const verifyAllow = patternAllow(entry, "await verifyLaunchGrant(");
     expect(
-      entry.allow?.includes(
+      verifyAllow?.includes(
         "apps/api/src/lib/federation/launchGrantVerifier.ts",
       ),
-      "the funnel owner is file-allowlisted",
+      "the funnel owner is file-allowlisted on its own pattern",
     ).toBe(true);
     expect(
-      entry.allow?.includes("apps/api/src/routes/federation.ts"),
-      "the federated launch caller is file-allowlisted",
+      verifyAllow?.includes("apps/api/src/routes/federation.ts"),
+      "the federated launch caller is file-allowlisted on its own pattern",
     ).toBe(true);
     expect(
-      entry.allow?.includes("apps/api/src/lib/federation"),
+      verifyAllow?.includes("apps/api/src/lib/federation"),
       "allow is file-exact, never a directory",
+    ).toBe(false);
+    expect(
+      verifyAllow?.includes("apps/api/src/lib/externalResult/webhookJws.ts"),
+      "the signing mechanism's files are NOT exempt from the verify anchor — the allow is per pattern",
+    ).toBe(false);
+    expect(
+      verifyAllow?.includes("apps/api/src/plugins/externalResultLoop.ts"),
+      "the delivery loop is NOT exempt from the verify anchor — the allow is per pattern",
     ).toBe(false);
   });
 });
