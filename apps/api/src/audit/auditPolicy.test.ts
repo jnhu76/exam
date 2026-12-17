@@ -997,17 +997,18 @@ describe("ADR-031 D12 — Mode D integration audit actions (#645 PR-4)", () => {
     });
   });
 
-  it("leaves the PR-5 result-integration rows unregistered in this slice", () => {
+  it("leaves the not-yet-shipped PR-5 result-integration rows unregistered", () => {
+    // The delivery-disposition pair (dead / cancel) registered with its
+    // production emitter (the delivery loop, #645 PR-5); the remaining PR-5
+    // rows register only when their own slices ship their emitters.
     for (const action of [
       "integration.pull_key.rotate",
-      "integration.result_delivery.dead",
-      "integration.result_delivery.cancel",
       "integration.result_delivery.requeue",
       "integration.result.pull",
     ]) {
       expect(
         action in AUDIT_ACTION_DEFINITIONS,
-        `${action} belongs to the PR-5 slice and must stay unregistered here`,
+        `${action} belongs to a later PR-5 slice and must stay unregistered here`,
       ).toBe(false);
     }
   });
@@ -1085,6 +1086,110 @@ describe("auditPolicy — federated credential kind (ADR-031 SI6/D12, #645 C4.4)
         sessionId: "session-fed-1",
         credentialKind: "account",
       }),
+    ).toThrow();
+  });
+});
+
+describe("ADR-031 D12 — external result delivery disposition actions (#645 PR-5)", () => {
+  // The first PR-5 group of the D12 audit action table (:1951-1953): dead and
+  // cancel are emitted by the delivery loop (externalResultLoop plugin) with
+  // the system:external-result-delivery synthetic actor, each as a
+  // same-transaction write composed with the fenced status transition — so
+  // both register lifecycle=active (the emitter lands in the same commit) and
+  // durability=atomic. Metadata carries attemptCount plus the error category
+  // or the closed-set cancel_reason and NEVER an upstream response body — the
+  // strict schemas make the redlined content unrepresentable.
+  const DELIVERY_DISPOSITION_ACTIONS = [
+    "integration.result_delivery.dead",
+    "integration.result_delivery.cancel",
+  ] as const;
+
+  it("registers both disposition actions as active + atomic (D12 :1921-1922, emitter lands with this slice)", () => {
+    for (const action of DELIVERY_DISPOSITION_ACTIONS) {
+      expect(
+        action in AUDIT_ACTION_DEFINITIONS,
+        `${action} must have an auditPolicy definition (ADR-031 D12)`,
+      ).toBe(true);
+      const definition = AUDIT_ACTION_DEFINITIONS[action as AuditActionKey];
+      expect(definition, `${action} definition`).toBeDefined();
+      expect(definition?.lifecycle, `${action} lifecycle`).toBe("active");
+      expect(definition?.durability, `${action} durability`).toBe("atomic");
+    }
+  });
+
+  it("dead metadata carries attemptCount and the error category; no upstream body slot exists", () => {
+    const payload = {
+      deliveryId: "0b3e6c1e-5f7a-4c2d-9a1b-2e4d6f8a0c3e",
+      issuerId: "issuer-1",
+      attemptCount: 24,
+      errorCategory: "upstream_5xx",
+    };
+    expect(
+      validateAuditPayload(
+        "integration.result_delivery.dead" as AuditActionKey,
+        payload,
+      ),
+    ).toMatchObject(payload);
+    // D12 red line: the upstream response body is not representable — a
+    // strict schema rejects any extra field, including a body-shaped one.
+    expect(() =>
+      validateAuditPayload(
+        "integration.result_delivery.dead" as AuditActionKey,
+        {
+          ...payload,
+          responseBody: "<html>upstream error page</html>",
+        },
+      ),
+    ).toThrow();
+    // attemptCount is the delivery-charge fact and must be present.
+    expect(() =>
+      validateAuditPayload(
+        "integration.result_delivery.dead" as AuditActionKey,
+        {
+          deliveryId: "delivery-1",
+          issuerId: "issuer-1",
+          errorCategory: "timeout",
+        },
+      ),
+    ).toThrow();
+  });
+
+  it("cancel metadata carries the closed-set cancel_reason and no free-form error text", () => {
+    expect(
+      validateAuditPayload(
+        "integration.result_delivery.cancel" as AuditActionKey,
+        {
+          deliveryId: "delivery-2",
+          issuerId: "issuer-1",
+          cancelReason: "exam_binding_revoked",
+        },
+      ),
+    ).toMatchObject({
+      deliveryId: "delivery-2",
+      issuerId: "issuer-1",
+      cancelReason: "exam_binding_revoked",
+    });
+    expect(
+      validateAuditPayload(
+        "integration.result_delivery.cancel" as AuditActionKey,
+        {
+          deliveryId: "delivery-2",
+          issuerId: "issuer-1",
+          cancelReason: "identity_binding_unbound",
+        },
+      ),
+    ).toMatchObject({ cancelReason: "identity_binding_unbound" });
+    // The table's cancel_reason CHECK is a closed set of two — the audit
+    // schema mirrors it.
+    expect(() =>
+      validateAuditPayload(
+        "integration.result_delivery.cancel" as AuditActionKey,
+        {
+          deliveryId: "delivery-2",
+          issuerId: "issuer-1",
+          cancelReason: "operator_was_upset",
+        },
+      ),
     ).toThrow();
   });
 });

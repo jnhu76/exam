@@ -46,6 +46,12 @@ export interface ExternalResultConvergenceScanDeps {
   db: Database;
   /** Deployment ceiling for `integration.external_result` (due item 4). */
   externalResultsEnabled: boolean;
+  /**
+   * The deployment's bounded-retry ceiling (D8.4 :1641,
+   * EXTERNAL_RESULT_MAX_ATTEMPTS), frozen onto every newly enqueued row —
+   * the row is what the delivery loop's dead-letter boundary reads.
+   */
+  maxAttempts: number;
 }
 
 /** What one scan round did (observability only — no caller branches on it). */
@@ -92,6 +98,7 @@ export async function runExternalResultConvergenceScan(
         externalExamKey: candidate.examBinding.externalExamKey,
         attemptNo: candidate.attempt.attemptNo,
         resultVersion: 1,
+        maxAttempts: deps.maxAttempts,
         payload: buildExternalResultProjection({
           issuer,
           examBinding: candidate.examBinding,

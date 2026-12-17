@@ -6,6 +6,9 @@ import {
   IncidentSeverity,
   IncidentType,
 } from "@exam/domain";
+// The delivery error categories are the closed set the outbound webhook
+// client emits — one authority, mirrored into the dead-letter audit schema.
+import { EXTERNAL_RESULT_ERROR_CATEGORIES } from "../lib/externalResult/externalResultWebhookClient.js";
 
 export type AuditLifecycle = "active" | "reserved" | "deprecated";
 export type AuditDurability =
@@ -1637,6 +1640,47 @@ export const AUDIT_ACTION_DEFINITIONS = {
         recoveryRequestId: identifier,
         requestedBy: identifier,
         verificationBasis: z.string().min(1).optional(),
+      })
+      .strict(),
+  ),
+
+  // ── External result delivery dispositions (ADR-031 D12 :1951-1953, #645
+  // PR-5) ── Both are emitted by the delivery loop with the
+  // system:external-result-delivery synthetic actor, composed atomically
+  // with the fenced terminal/cancelled transition in the caller's
+  // transaction. Metadata carries the delivery charge (attemptCount) and the
+  // closed error-category or cancel_reason — the strict schemas make the
+  // redlined content (upstream response body, key material, tokens)
+  // unrepresentable.
+  [AuditAction.IntegrationResultDeliveryDead]: definition(
+    "active",
+    "atomic",
+    "operational",
+    "low",
+    z
+      .object({
+        deliveryId: identifier,
+        issuerId: identifier,
+        attemptCount: z.number().int().nonnegative(),
+        errorCategory: z.enum(EXTERNAL_RESULT_ERROR_CATEGORIES),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationResultDeliveryCancel]: definition(
+    "active",
+    "atomic",
+    "operational",
+    "low",
+    // The cancel_reason closed set mirrors the table's CHECK constraint
+    // (external_result_outbox_cancel_reason_check).
+    z
+      .object({
+        deliveryId: identifier,
+        issuerId: identifier,
+        cancelReason: z.enum([
+          "exam_binding_revoked",
+          "identity_binding_unbound",
+        ]),
       })
       .strict(),
   ),

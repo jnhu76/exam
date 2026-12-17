@@ -51,6 +51,14 @@ export interface EnqueueExternalResultDueInput {
   externalExamKey: string;
   attemptNo: number;
   resultVersion: number;
+  /**
+   * The deployment's bounded-retry ceiling (D8.4 :1641, `EXTERNAL_RESULT_
+   * MAX_ATTEMPTS`), frozen onto the row at enqueue time — the loop's
+   * dead-letter boundary reads the row, so the operator's configured value
+   * must land here (the same threading as emailOutboxRepo.enqueue's
+   * `input.maxAttempts`).
+   */
+  maxAttempts: number;
   payload: ExternalResultProjectionPayload;
 }
 
@@ -88,12 +96,6 @@ export interface ExternalResultCancelledDisposition {
   issuerId: string;
   cancelReason: ExternalResultCancelReason;
 }
-
-/**
- * Design default for new deliveries (ADR-031 D8.4: bounded retries, default
- * 24 attempts; the retry arithmetic itself stays with the delivery loop).
- */
-const DELIVERY_MAX_ATTEMPTS = 24;
 
 /**
  * Maps a raw snake_case database row (from raw SQL) to the outbox row
@@ -187,7 +189,7 @@ export function createExternalResultOutboxRepo(db: Database) {
       ) VALUES (
         ${id}, ${orgId}, ${input.issuerId}, ${JSON.stringify(input.payload)}::jsonb,
         ${input.externalSubject}, ${input.externalExamKey}, ${input.attemptNo}, ${input.resultVersion},
-        'pending', 0, ${DELIVERY_MAX_ATTEMPTS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        'pending', 0, ${input.maxAttempts}, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         ${tsParam}, ${tsParam}
       )
       ON CONFLICT (organization_id, issuer_id, external_exam_key, external_subject, attempt_no, result_version)

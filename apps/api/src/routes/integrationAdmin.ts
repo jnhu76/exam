@@ -22,7 +22,10 @@ import {
 } from "@exam/domain";
 import type { Exam, RequestContext } from "@exam/domain";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
-import { assertFederatedAdmissionCapability } from "../product/admissionCapabilityGuard.js";
+import {
+  assertExternalResultDeliveryCapability,
+  assertFederatedAdmissionCapability,
+} from "../product/admissionCapabilityGuard.js";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { ensureTargetOrg, getRequestContext } from "./helpers.js";
@@ -429,6 +432,11 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
       );
       if (parsed.data.webhookEndpointUrl !== undefined) {
         assertWebhookEndpointUrl(parsed.data.webhookEndpointUrl);
+        // D11.1 :1817-1820: promising a webhook target is a NEW external
+        // result commitment — the deployment ceiling must admit
+        // integration.external_result (authoritative write-guard family,
+        // same-shaped assert as the sibling admission capabilities).
+        assertExternalResultDeliveryCapability();
       }
       const issuer = await executeInTransaction(fastify.db, async (tx) => {
         const row = await createExternalIssuerRepo(tx).create(ctx, {
@@ -455,9 +463,11 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
 
   /**
    * PATCH /integration/issuers/:issuerId — rename / reconfigure the webhook
-   * endpoint through the SAME validation point. The
-   * `integration.external_result` ceiling slot for webhook configuration is
-   * reserved for the PR-5 slice.
+   * endpoint through the SAME validation point. Configuring a webhook target
+   * is a NEW `integration.external_result` commitment, so it passes the
+   * authoritative write-guard family beside the format check (D11.1
+   * :1817-1820); clearing the endpoint, renaming or disabling the issuer is
+   * not a new commitment and stays available under any ceiling (R2).
    */
   fastify.patch(
     "/integration/issuers/:issuerId",
@@ -493,6 +503,8 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
       if (parsedBody.data.webhookEndpointUrl !== undefined) {
         assertWebhookEndpointUrl(parsedBody.data.webhookEndpointUrl);
+        // Same new-commitment ceiling as the create path (D11.1 :1817-1820).
+        assertExternalResultDeliveryCapability();
       }
       const issuer = await executeInTransaction(fastify.db, async (tx) => {
         const row = await createExternalIssuerRepo(tx).updateProfile(ctx, {

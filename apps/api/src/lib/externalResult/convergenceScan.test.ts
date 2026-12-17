@@ -534,7 +534,7 @@ describe("external result convergence scan", () => {
    */
   async function scanOrganization(
     orgId: string,
-    opts: { externalResultsEnabled?: boolean } = {},
+    opts: { externalResultsEnabled?: boolean; maxAttempts?: number } = {},
   ): Promise<void> {
     requireContractModule(
       "runExternalResultConvergenceScan",
@@ -546,6 +546,7 @@ describe("external result convergence scan", () => {
       {
         db,
         externalResultsEnabled: opts.externalResultsEnabled ?? true,
+        maxAttempts: opts.maxAttempts ?? 24,
       },
     );
   }
@@ -585,6 +586,21 @@ describe("external result convergence scan", () => {
     ]) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+
+  it("freezes the deployment maxAttempts onto the newly enqueued row (D8.4 :1641 threading)", async () => {
+    // The row's max_attempts is what the delivery loop's dead-letter
+    // boundary reads, so the scan must carry the CALLER's configured
+    // EXTERNAL_RESULT_MAX_ATTEMPTS onto the row — a distinctive value
+    // proves it is not a repository-hardcoded default.
+    const world = await createScanWorld(db);
+
+    await scanOrganization(world.orgId, { maxAttempts: 7 });
+
+    const row = await findDeliveryRow(db, world);
+    expect(row).not.toBeNull();
+    expect(row!.status).toBe("pending");
+    expect(row!.maxAttempts).toBe(7);
   });
 
   it("does not deliver an unpublished manual-mode result; publishing makes it due on the next round", async () => {

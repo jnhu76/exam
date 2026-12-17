@@ -94,6 +94,30 @@ describe("AUDIT-M1 audit action catalog — shape", () => {
       "admission.session.recover.approve",
     );
   });
+
+  it("declares the PR-5 delivery-disposition actions registered with their emitter (#645 PR-5, D12 first group)", () => {
+    // D12 :1951-1953 (audit action table): dead and cancel are emitted by the
+    // delivery loop with the system synthetic actor, so both register in the
+    // same commit as their production emitter (externalResultLoop) — the
+    // auditArchitecture ACTIVE_WITH_ZERO_CALLSITES=0 discipline. The
+    // remaining PR-5 rows (integration.pull_key.rotate,
+    // integration.result_delivery.requeue, integration.result.pull) stay OUT
+    // of the closed set until their own slices (C5.8 / C5.9) register them
+    // with their emitters.
+    expect(AuditAction.IntegrationResultDeliveryDead).toBe(
+      "integration.result_delivery.dead",
+    );
+    expect(AuditAction.IntegrationResultDeliveryCancel).toBe(
+      "integration.result_delivery.cancel",
+    );
+    expect(isAuditAction("integration.result_delivery.dead")).toBe(true);
+    expect(isAuditAction("integration.result_delivery.cancel")).toBe(true);
+    // The not-yet-shipped PR-5 rows stay unregistered — registration happens
+    // with each action's emitter commit, never ahead of it.
+    expect(isAuditAction("integration.pull_key.rotate")).toBe(false);
+    expect(isAuditAction("integration.result_delivery.requeue")).toBe(false);
+    expect(isAuditAction("integration.result.pull")).toBe(false);
+  });
 });
 
 describe("AUDIT-M1 audit action catalog — guards", () => {

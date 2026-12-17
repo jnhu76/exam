@@ -74,6 +74,11 @@ type ExternalResultOutboxRepo = ReturnType<
 
 const WORKER_A = "external-result-worker-a";
 const WORKER_B = "external-result-worker-b";
+/** Distinctive caller-supplied retry ceiling for the enqueueDue contract
+ * proofs — deliberately NOT the 24 design default, so a row carrying it
+ * proves the value threads from the enqueue input, not a repository
+ * constant (D8.4 :1641, EXTERNAL_RESULT_MAX_ATTEMPTS). */
+const ENQUEUE_MAX_ATTEMPTS = 13;
 const SEED_WORKER = "seed-worker";
 const CLAIM_NOW = new Date("2026-07-01T00:00:00Z");
 const COMPLETED_AT = "2026-06-30T12:00:00.000Z";
@@ -459,6 +464,7 @@ describe("externalResultOutboxRepo", () => {
           externalExamKey: lane.externalExamKey,
           attemptNo: 1,
           resultVersion: 1,
+          maxAttempts: ENQUEUE_MAX_ATTEMPTS,
           payload,
         },
       );
@@ -472,6 +478,9 @@ describe("externalResultOutboxRepo", () => {
       expect(row).not.toBeNull();
       expect(row!.status).toBe("pending");
       expect(row!.attemptCount).toBe(0);
+      // The row's max_attempts is the CALLER's deployment-configured ceiling
+      // (EXTERNAL_RESULT_MAX_ATTEMPTS threading), not a repository constant.
+      expect(row!.maxAttempts).toBe(ENQUEUE_MAX_ATTEMPTS);
       expect(row!.cancelReason).toBeNull();
       expect(row!.lockedAt).toBeNull();
       expect(row!.lockedBy).toBeNull();
@@ -496,6 +505,7 @@ describe("externalResultOutboxRepo", () => {
           externalExamKey: world.externalExamKey,
           attemptNo: 1,
           resultVersion: 1,
+          maxAttempts: ENQUEUE_MAX_ATTEMPTS,
           payload: projectionSnapshot(world),
         },
       );
@@ -542,6 +552,7 @@ describe("externalResultOutboxRepo", () => {
             externalExamKey: world.externalExamKey,
             attemptNo: target.attemptNo,
             resultVersion: 1,
+            maxAttempts: ENQUEUE_MAX_ATTEMPTS,
             payload: projectionSnapshot(world, target.attemptNo),
           },
         );
@@ -577,6 +588,7 @@ describe("externalResultOutboxRepo", () => {
           externalExamKey: world.externalExamKey,
           attemptNo: 1,
           resultVersion: 1,
+          maxAttempts: ENQUEUE_MAX_ATTEMPTS,
           payload,
         },
       );
@@ -609,6 +621,7 @@ describe("externalResultOutboxRepo", () => {
           externalExamKey: world.externalExamKey,
           attemptNo: 1,
           resultVersion: 1,
+          maxAttempts: ENQUEUE_MAX_ATTEMPTS,
           // A corrected snapshot must NOT overwrite the frozen one; a result
           // correction is a NEW row at a new resultVersion (EXSEM-009).
           payload: { ...frozen, totalScore: 42 },

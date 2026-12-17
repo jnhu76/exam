@@ -42,6 +42,11 @@ import { createDeferred, type Deferred } from "../../testing/barrier.js";
 const ORIGINAL_PRESET = process.env.PRODUCT_PRESET;
 const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
 const ORIGINAL_AUDIENCE = process.env.FEDERATION_AUDIENCE;
+const ORIGINAL_RESULT_SIGNING_KEY =
+  process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY;
+const ORIGINAL_RESULT_SIGNING_ALG =
+  process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM;
+const ORIGINAL_RESULT_SIGNING_KID = process.env.EXTERNAL_RESULT_SIGNING_KID;
 
 const FIXED_NOW = new Date("2026-06-01T09:00:00.000Z");
 const HOUR_MS = 60 * 60 * 1_000;
@@ -54,6 +59,16 @@ const PRIVATE_PEM = KEY_PAIR.privateKey.export({
 }) as string;
 const PUBLIC_PEM = KEY_PAIR.publicKey.export({
   type: "spki",
+  format: "pem",
+}) as string;
+// Throwaway deployment result-signing key for the external-result ceiling
+// cases (the signing leaves are required once integration.external_result is
+// appended; the key never leaves this test process).
+const RESULT_SIGNING_KEY_PAIR = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+});
+const RESULT_SIGNING_PRIVATE_PEM = RESULT_SIGNING_KEY_PAIR.privateKey.export({
+  type: "pkcs8",
   format: "pem",
 }) as string;
 const OTHER_KEY_PAIR = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -88,6 +103,23 @@ function useFederatedCeiling(): void {
   resetResolvedProductConfigurationForTest();
 }
 
+/**
+ * The full external-result ceiling: `integration.external_result` appended on
+ * top of the file-default set. Appending the capability makes the three
+ * result-signing leaves REQUIRED at config resolution (D3.1 fail-closed), so
+ * this helper sets them too — the private key is a throwaway in-test RSA key.
+ */
+function useExternalResultCeiling(): void {
+  process.env.PRODUCT_CAPABILITIES_APPEND =
+    "admission.roster,attempt.single_device,admission.provisional,admission.federated,integration.external_result";
+  process.env.FEDERATION_AUDIENCE = AUDIENCE;
+  process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY = RESULT_SIGNING_PRIVATE_PEM;
+  process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM = "RS256";
+  process.env.EXTERNAL_RESULT_SIGNING_KID = "integration-admin-result-key";
+  resetRuntimeConfigForTest();
+  resetResolvedProductConfigurationForTest();
+}
+
 function useDefaultCeiling(): void {
   delete process.env.PRODUCT_CAPABILITIES_APPEND;
   delete process.env.PRODUCT_PRESET;
@@ -103,6 +135,18 @@ function restoreEnv(): void {
   else process.env.PRODUCT_CAPABILITIES_APPEND = ORIGINAL_APPEND;
   if (ORIGINAL_AUDIENCE === undefined) delete process.env.FEDERATION_AUDIENCE;
   else process.env.FEDERATION_AUDIENCE = ORIGINAL_AUDIENCE;
+  if (ORIGINAL_RESULT_SIGNING_KEY === undefined)
+    delete process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY;
+  else
+    process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY =
+      ORIGINAL_RESULT_SIGNING_KEY;
+  if (ORIGINAL_RESULT_SIGNING_ALG === undefined)
+    delete process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM;
+  else
+    process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM = ORIGINAL_RESULT_SIGNING_ALG;
+  if (ORIGINAL_RESULT_SIGNING_KID === undefined)
+    delete process.env.EXTERNAL_RESULT_SIGNING_KID;
+  else process.env.EXTERNAL_RESULT_SIGNING_KID = ORIGINAL_RESULT_SIGNING_KID;
   resetRuntimeConfigForTest();
   resetResolvedProductConfigurationForTest();
 }
@@ -549,30 +593,39 @@ describe("issuer management commands (D3.2 :876-923)", () => {
     "creates an issuer from a consistent trust root with a same-transaction audit",
     { timeout: 20_000 },
     async () => {
-      const payload = createIssuerPayload({
-        webhookEndpointUrl: "https://upstream.example.com/exam-events",
-      });
-      const created = await createIssuer(payload);
-      expect(created.statusCode, created.body).toBe(201);
-      const body = created.json();
-      const rows = await ctx.db
-        .select()
-        .from(schema.externalIssuers)
-        .where(eq(schema.externalIssuers.id, body.id));
-      expect(rows).toHaveLength(1);
-      const row = rows[0]!;
-      expect(row.issuerKey).toBe(payload.issuerKey);
-      expect(row.status).toBe("enabled");
-      expect(row.allowJit).toBe(false);
-      expect(row.algorithm).toBe("RS256");
-      expect(row.keyFingerprint).toBe(hashToken(payload.publicKey as string));
-      expect(row.webhookEndpointUrl).toBe(payload.webhookEndpointUrl);
+      // Configuring a webhook endpoint is a NEW integration.external_result
+      // commitment (D11.1 :1817-1820), so this create carries the full
+      // external-result ceiling; the issuer itself only needs
+      // admission.federated (pinned by the ceiling-refusal case below).
+      useExternalResultCeiling();
+      try {
+        const payload = createIssuerPayload({
+          webhookEndpointUrl: "https://upstream.example.com/exam-events",
+        });
+        const created = await createIssuer(payload);
+        expect(created.statusCode, created.body).toBe(201);
+        const body = created.json();
+        const rows = await ctx.db
+          .select()
+          .from(schema.externalIssuers)
+          .where(eq(schema.externalIssuers.id, body.id));
+        expect(rows).toHaveLength(1);
+        const row = rows[0]!;
+        expect(row.issuerKey).toBe(payload.issuerKey);
+        expect(row.status).toBe("enabled");
+        expect(row.allowJit).toBe(false);
+        expect(row.algorithm).toBe("RS256");
+        expect(row.keyFingerprint).toBe(hashToken(payload.publicKey as string));
+        expect(row.webhookEndpointUrl).toBe(payload.webhookEndpointUrl);
 
-      await ctx.drainAuditWritesStrict();
-      const audits = await auditRows("integration.issuer.create");
-      const ours = audits.filter((entry) => entry.targetId === body.id);
-      expect(ours).toHaveLength(1);
-      expect(ours[0]!.actorId).toBe(ctx.admin.id);
+        await ctx.drainAuditWritesStrict();
+        const audits = await auditRows("integration.issuer.create");
+        const ours = audits.filter((entry) => entry.targetId === body.id);
+        expect(ours).toHaveLength(1);
+        expect(ours[0]!.actorId).toBe(ctx.admin.id);
+      } finally {
+        useFederatedCeiling();
+      }
     },
   );
 
@@ -631,40 +684,48 @@ describe("issuer management commands (D3.2 :876-923)", () => {
   });
 
   it("updates display name and webhook endpoint through the same validation point", async () => {
-    const issuer = await seedIssuer();
-    const updated = await ctx.app.inject({
-      method: "PATCH",
-      url: `/api/integration/issuers/${issuer.issuerId}`,
-      payload: {
-        displayName: "Renamed Upstream",
-        webhookEndpointUrl: "https://upstream.example.com/v2/events",
-      },
-      ...adminCookies(),
-    });
-    expect(updated.statusCode, updated.body).toBe(200);
-    const rows = await ctx.db
-      .select()
-      .from(schema.externalIssuers)
-      .where(eq(schema.externalIssuers.id, issuer.issuerId));
-    expect(rows[0]!.displayName).toBe("Renamed Upstream");
-    expect(rows[0]!.webhookEndpointUrl).toBe(
-      "https://upstream.example.com/v2/events",
-    );
+    // The webhook reconfiguration is a NEW integration.external_result
+    // commitment (D11.1 :1817-1820); renaming alone stays available under any
+    // ceiling (R2).
+    useExternalResultCeiling();
+    try {
+      const issuer = await seedIssuer();
+      const updated = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/integration/issuers/${issuer.issuerId}`,
+        payload: {
+          displayName: "Renamed Upstream",
+          webhookEndpointUrl: "https://upstream.example.com/v2/events",
+        },
+        ...adminCookies(),
+      });
+      expect(updated.statusCode, updated.body).toBe(200);
+      const rows = await ctx.db
+        .select()
+        .from(schema.externalIssuers)
+        .where(eq(schema.externalIssuers.id, issuer.issuerId));
+      expect(rows[0]!.displayName).toBe("Renamed Upstream");
+      expect(rows[0]!.webhookEndpointUrl).toBe(
+        "https://upstream.example.com/v2/events",
+      );
 
-    await ctx.drainAuditWritesStrict();
-    const audits = await auditRows("integration.issuer.update");
-    expect(
-      audits.some((entry) => entry.targetId === issuer.issuerId),
-      "issuer update must carry its own audit row",
-    ).toBe(true);
+      await ctx.drainAuditWritesStrict();
+      const audits = await auditRows("integration.issuer.update");
+      expect(
+        audits.some((entry) => entry.targetId === issuer.issuerId),
+        "issuer update must carry its own audit row",
+      ).toBe(true);
 
-    const invalid = await ctx.app.inject({
-      method: "PATCH",
-      url: `/api/integration/issuers/${issuer.issuerId}`,
-      payload: { webhookEndpointUrl: "https://evil@example.com/hook" },
-      ...adminCookies(),
-    });
-    expect(invalid.statusCode, invalid.body).toBe(400);
+      const invalid = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/integration/issuers/${issuer.issuerId}`,
+        payload: { webhookEndpointUrl: "https://evil@example.com/hook" },
+        ...adminCookies(),
+      });
+      expect(invalid.statusCode, invalid.body).toBe(400);
+    } finally {
+      useFederatedCeiling();
+    }
   });
 
   it("grants and revokes issuer-level JIT with before/after metadata (D3.2 :887)", async () => {
@@ -713,6 +774,79 @@ describe("issuer management commands (D3.2 :876-923)", () => {
       expect(created.json().error.details).toMatchObject({
         capability: "admission.federated",
       });
+    } finally {
+      useFederatedCeiling();
+    }
+  });
+});
+
+describe("external result webhook ceiling (D11.1 :1817-1820, #645 PR-5)", () => {
+  // ADR-031 D11.1: configuring an issuer's webhook_endpoint_url is a NEW
+  // product commitment under `integration.external_result`, so the write
+  // guard joins the authoritative admissionCapabilityGuard family (the same
+  // same-shaped assert discipline as roster/provisional/federated) and both
+  // issuer write paths consume it beside their existing family calls. The
+  // deployment ceiling is deployment-level (not an actor permission): a
+  // ceiling that omits the capability refuses the configuration even for a
+  // full-permission Admin, naming the capability.
+  it(
+    "refuses webhook endpoint configuration when the ceiling omits integration.external_result (create and PATCH)",
+    { timeout: 20_000 },
+    async () => {
+      // The file-default ceiling admits admission.federated but NOT
+      // integration.external_result — registration alone never widens
+      // behavior (EXSEM-19).
+      useFederatedCeiling();
+      try {
+        const created = await createIssuer(
+          createIssuerPayload({
+            webhookEndpointUrl: "https://upstream.example.com/exam-events",
+          }),
+        );
+        expect(created.statusCode, created.body).toBe(400);
+        expect(created.json().error.code).toBe("VALIDATION_ERROR");
+        expect(created.json().error.details).toMatchObject({
+          capability: "integration.external_result",
+        });
+
+        // PATCH carries the same commitment through the same guard family.
+        const issuer = await seedIssuer();
+        const patched = await ctx.app.inject({
+          method: "PATCH",
+          url: `/api/integration/issuers/${issuer.issuerId}`,
+          payload: {
+            webhookEndpointUrl: "https://upstream.example.com/exam-events",
+          },
+          ...adminCookies(),
+        });
+        expect(patched.statusCode, patched.body).toBe(400);
+        expect(patched.json().error.code).toBe("VALIDATION_ERROR");
+        expect(patched.json().error.details).toMatchObject({
+          capability: "integration.external_result",
+        });
+        const rows = await ctx.db
+          .select()
+          .from(schema.externalIssuers)
+          .where(eq(schema.externalIssuers.id, issuer.issuerId));
+        expect(rows[0]!.webhookEndpointUrl).toBeNull();
+      } finally {
+        useFederatedCeiling();
+      }
+    },
+  );
+
+  it("admits webhook endpoint configuration once the ceiling admits integration.external_result", async () => {
+    useExternalResultCeiling();
+    try {
+      const created = await createIssuer(
+        createIssuerPayload({
+          webhookEndpointUrl: "https://upstream.example.com/exam-events",
+        }),
+      );
+      expect(created.statusCode, created.body).toBe(201);
+      expect(created.json().webhookEndpointUrl).toBe(
+        "https://upstream.example.com/exam-events",
+      );
     } finally {
       useFederatedCeiling();
     }

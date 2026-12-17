@@ -252,9 +252,16 @@ export const AuditAction = {
   // the operator's stated basis (D12 :1937).
   AdmissionSessionRecoverPropose: "admission.session.recover.propose",
   AdmissionSessionRecoverApprove: "admission.session.recover.approve",
-  // PR-5 (external result delivery) rows — integration.pull_key.rotate,
-  // integration.result_delivery.dead/.cancel/.requeue, integration.result.pull
-  // — stay OUT of this closed set until their own slice (R3 ruling).
+  // External result delivery dispositions (ADR-031 D12 :1951-1953, #645
+  // PR-5): dead and cancel are emitted by the delivery loop with the
+  // system:external-result-delivery synthetic actor, so they register here
+  // in the same commit as their production emitter
+  // (apps/api/src/plugins/externalResultLoop.ts). The remaining PR-5 rows —
+  // integration.pull_key.rotate, integration.result_delivery.requeue and
+  // integration.result.pull — stay OUT of this closed set until their own
+  // slices register them with their emitters (R3 ruling).
+  IntegrationResultDeliveryDead: "integration.result_delivery.dead",
+  IntegrationResultDeliveryCancel: "integration.result_delivery.cancel",
 } as const;
 
 export type AuditActionKey = (typeof AuditAction)[keyof typeof AuditAction];
