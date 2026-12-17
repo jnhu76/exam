@@ -59263,9 +59263,27 @@
                   "properties": {
                     "federationAudience": {
                       "type": "string"
+                    },
+                    "resultSigning": {
+                      "type": "object",
+                      "properties": {
+                        "alg": {
+                          "type": "string",
+                          "enum": ["RS256", "ES256"]
+                        },
+                        "kid": {
+                          "type": "string"
+                        },
+                        "publicKey": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["alg", "kid", "publicKey"],
+                      "additionalProperties": false,
+                      "nullable": true
                     }
                   },
-                  "required": ["federationAudience"],
+                  "required": ["federationAudience", "resultSigning"],
                   "additionalProperties": false
                 }
               }

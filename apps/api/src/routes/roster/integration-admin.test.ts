@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
+import {
+  createPublicKey,
+  createSign,
+  generateKeyPairSync,
+  randomUUID,
+} from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { hashToken } from "@exam/auth/tokens";
@@ -29,7 +34,8 @@ import { createDeferred, type Deferred } from "../../testing/barrier.js";
 /**
  * Integration admin surface (ADR-031 D3.2/D5.1/D5.2/D12, #645 C4.5): the
  * operator-facing federated integration commands — issuer create/update/JIT,
- * the deployment integration read surface (audience half), exam binding
+ * the deployment integration read surface (audience and result-signing
+ * halves), exam binding
  * create/update/revoke, account-less candidate provision, identity
  * bind/unbind, and the two-step privileged rebind.
  *
@@ -879,6 +885,60 @@ describe("deployment integration info read surface (D3.2 :896)", () => {
       ...teacherCookies(),
     });
     expect(teacher.statusCode, teacher.body).toBe(403);
+  });
+
+  it("exposes the result signing public key, algorithm and kid under the external-result ceiling", async () => {
+    useExternalResultCeiling();
+    try {
+      const read = await ctx.app.inject({
+        method: "GET",
+        url: "/api/integration/deployment",
+        ...adminCookies(),
+      });
+      expect(read.statusCode, read.body).toBe(200);
+      const body = read.json();
+      // D8.5 :1680-1681: the upstream integration selects the verification
+      // key by kid out of its trusted public-key set, so the operator must
+      // be able to read the public key, algorithm and kid out of the
+      // product to hand them upstream.
+      expect(body.resultSigning).toMatchObject({
+        alg: "RS256",
+        kid: "integration-admin-result-key",
+      });
+      expect(typeof body.resultSigning?.publicKey).toBe("string");
+      // The exposed key must parse and be the exact public counterpart of
+      // the configured signing private key (derived at read time from the
+      // same configured material), and the response must never carry the
+      // private half (D12 :1957-1961).
+      const parsed = createPublicKey(body.resultSigning.publicKey);
+      const exposedDer = parsed.export({ type: "spki", format: "der" });
+      const expectedDer = createPublicKey(RESULT_SIGNING_PRIVATE_PEM).export({
+        type: "spki",
+        format: "der",
+      });
+      expect(Buffer.compare(exposedDer as Buffer, expectedDer as Buffer)).toBe(
+        0,
+      );
+      const serialized = JSON.stringify(body);
+      expect(serialized).not.toContain(RESULT_SIGNING_PRIVATE_PEM.trim());
+      expect(serialized).not.toContain("PRIVATE KEY");
+    } finally {
+      useFederatedCeiling();
+    }
+  });
+
+  it("returns resultSigning null without the external-result ceiling", async () => {
+    // The route stays usable for deployments that never appended the
+    // capability: no result-signing configuration exists, so the additive
+    // field is null rather than an error.
+    useFederatedCeiling();
+    const read = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/deployment",
+      ...adminCookies(),
+    });
+    expect(read.statusCode, read.body).toBe(200);
+    expect(read.json().resultSigning).toBeNull();
   });
 });
 

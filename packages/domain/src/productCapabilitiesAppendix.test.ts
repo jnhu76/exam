@@ -242,6 +242,66 @@ describe("bootstrap capability appendix (#645 / ADR-030 D7 option (b))", () => {
     ]);
   });
 
+  it("resolves provisional admission on its own on either preset, leaving the other admission capabilities off (ADR-031 D11.1 / AC19)", () => {
+    // Completes the 2 preset × 4 admission-item orthogonality grid at the
+    // resolver level (roster pair above, external-result cells below):
+    // appending provisional alone must not drag in any other admission
+    // capability on either preset (AC19: admission mechanism orthogonal to
+    // product preset).
+    const appendix = resolveBootstrapCapabilityAppendix([
+      "admission.provisional",
+    ]);
+
+    const standardResolved = resolveDeploymentProductConfiguration({
+      ...STANDARD_PRODUCT_CONFIGURATION,
+      enabled: [...STANDARD_PRODUCT_CONFIGURATION.enabled, ...appendix],
+    });
+    expect(standardResolved.presentation).toBe("standard");
+    expect(standardResolved.allows("admission.provisional")).toBe(true);
+    expect(standardResolved.allows("admission.roster")).toBe(false);
+    expect(standardResolved.allows("attempt.single_device")).toBe(false);
+    expect(standardResolved.allows("admission.federated")).toBe(false);
+
+    const minimalResolved = resolveDeploymentProductConfiguration({
+      ...MINIMAL_PRODUCT_CONFIGURATION,
+      enabled: [...MINIMAL_PRODUCT_CONFIGURATION.enabled, ...appendix],
+    });
+    expect(minimalResolved.presentation).toBe("minimal");
+    expect(minimalResolved.allows("admission.provisional")).toBe(true);
+    expect(minimalResolved.allows("admission.roster")).toBe(false);
+    expect(minimalResolved.allows("attempt.single_device")).toBe(false);
+    expect(minimalResolved.allows("admission.federated")).toBe(false);
+  });
+
+  it("resolves federated admission on its own on either preset, leaving the other admission capabilities off (ADR-031 D11.1 / AC19)", () => {
+    // The federated-alone column of the same grid: federated admission is
+    // independently appendable and its one-directional dependency is judged
+    // only when integration.external_result is present (cell below).
+    const appendix = resolveBootstrapCapabilityAppendix([
+      "admission.federated",
+    ]);
+
+    const standardResolved = resolveDeploymentProductConfiguration({
+      ...STANDARD_PRODUCT_CONFIGURATION,
+      enabled: [...STANDARD_PRODUCT_CONFIGURATION.enabled, ...appendix],
+    });
+    expect(standardResolved.presentation).toBe("standard");
+    expect(standardResolved.allows("admission.federated")).toBe(true);
+    expect(standardResolved.allows("admission.roster")).toBe(false);
+    expect(standardResolved.allows("attempt.single_device")).toBe(false);
+    expect(standardResolved.allows("admission.provisional")).toBe(false);
+
+    const minimalResolved = resolveDeploymentProductConfiguration({
+      ...MINIMAL_PRODUCT_CONFIGURATION,
+      enabled: [...MINIMAL_PRODUCT_CONFIGURATION.enabled, ...appendix],
+    });
+    expect(minimalResolved.presentation).toBe("minimal");
+    expect(minimalResolved.allows("admission.federated")).toBe(true);
+    expect(minimalResolved.allows("admission.roster")).toBe(false);
+    expect(minimalResolved.allows("attempt.single_device")).toBe(false);
+    expect(minimalResolved.allows("admission.provisional")).toBe(false);
+  });
+
   it("fails the final resolution when integration.external_result is appended without admission.federated, naming the dependency (ADR-031 D11.1)", () => {
     // D11.1 :1829-1831: the dependency is judged on the MERGED FINAL
     // capability set by the ONE resolver (the question.text_response →

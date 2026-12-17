@@ -24,6 +24,7 @@ import {
 } from "@exam/domain";
 import type { Exam, RequestContext } from "@exam/domain";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
+import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
 import {
   assertExternalResultDeliveryCapability,
   assertFederatedAdmissionCapability,
@@ -37,8 +38,8 @@ import { ensureTargetOrg, getRequestContext } from "./helpers.js";
  * PR-5 C5.8): the operator commands for the federated integration — issuer
  * trust roots, Pull API key rotation (D3.2 :886/D8.6), the delivery
  * diagnostics read face and the dead-letter requeue (D8.4/D12), the
- * deployment integration read surface (federation audience half; the
- * result-signing half is the external-result slice), exam bindings,
+ * deployment integration read surface (federation audience and result
+ * signing public key halves), exam bindings,
  * account-less candidate provision, identity bind/unbind and the two-step
  * privileged rebind.
  *
@@ -168,8 +169,19 @@ const issuerResponseSchema = z.object({
   webhookEndpointUrl: z.string().nullable(),
 });
 
+// D3.2 :896: the deployment read face carries the result signing public
+// key / algorithm / kid alongside the federation audience. Null for
+// deployments that never appended integration.external_result — the route
+// stays usable without the capability.
+const resultSigningResponseSchema = z.object({
+  alg: z.enum(["RS256", "ES256"]),
+  kid: z.string(),
+  publicKey: z.string(),
+});
+
 const deploymentResponseSchema = z.object({
   federationAudience: z.string(),
+  resultSigning: resultSigningResponseSchema.nullable(),
 });
 
 const examBindingResponseSchema = z.object({
@@ -296,6 +308,44 @@ function assertWebhookEndpointUrl(value: string): void {
   if (url.hash !== "") {
     throw new ValidationError("webhook_endpoint_url must not carry a fragment");
   }
+}
+
+/**
+ * D3.2 :896 / D8.5 :1680-1681: the deployment read face exposes the result
+ * signing public key, algorithm and kid so the operator can hand them to
+ * the upstream integration, which selects the verification key by kid. The
+ * authority for "this deployment has a result-signing configuration" is the
+ * same deployment ceiling the delivery loop reads (a deployment that never
+ * appended integration.external_result has none, whatever raw env strings
+ * exist); the public half is then derived at read time from the same three
+ * signing leaves the loop signs with. The private key never leaves the
+ * config (D12 :1957-1961).
+ */
+function resolveDeploymentResultSigning(): {
+  alg: "RS256" | "ES256";
+  kid: string;
+  publicKey: string;
+} | null {
+  if (
+    !getResolvedProductConfiguration().allows("integration.external_result")
+  ) {
+    return null;
+  }
+  const signing = getRuntimeConfig().externalResult;
+  if (
+    signing.signingPrivateKey === "" ||
+    signing.signingAlgorithm === "" ||
+    signing.signingKid === ""
+  ) {
+    return null;
+  }
+  return {
+    alg: signing.signingAlgorithm,
+    kid: signing.signingKid,
+    publicKey: createPublicKey(signing.signingPrivateKey)
+      .export({ type: "spki", format: "pem" })
+      .toString(),
+  };
 }
 
 /**
@@ -1029,9 +1079,9 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
 
   /**
    * GET /integration/deployment — the organization-level deployment
-   * integration read surface, federation-audience half (D3.2 :896). Read
-   * only, no audit; the result-signing public key / algorithm / kid half is
-   * the external-result slice.
+   * integration read surface: federation audience and the result signing
+   * public key / algorithm / kid (D3.2 :896). Read only, no audit; the
+   * signing field is null without the external-result configuration.
    */
   fastify.get(
     "/integration/deployment",
@@ -1051,6 +1101,7 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
     async () => {
       return {
         federationAudience: getRuntimeConfig().federation.audience,
+        resultSigning: resolveDeploymentResultSigning(),
       };
     },
   );
