@@ -183,7 +183,7 @@ ADR-030 已经把账号入场（Mode A）与名册入场（Mode B）收敛到同
 
 #645 的目标不变：一个考试引擎、一个 attempt / 答案 / 评分权威、多种准入机制、
 一个参与者 / 会话边界。ADR-030 的范围声明明确 Mode C 与 Mode D 未被其覆盖
-（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:1660-1663`）。
+（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:1665-1668`）。
 
 ### 术语
 
@@ -625,7 +625,7 @@ admission_session_recovery_requests
 - **施工前置条件：无账号障碍以 `user_id` 判据全库重扫。** ADR-030 D6 列出的四类
   无账号障碍（JOIN 缺席、`leftJoin` + fail-closed、EXISTS 过滤、归属判据 / wire
   契约 / 写侧依赖，
-  `docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:875-897`）必须
+  `docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:880-902`）必须
   先落地，Mode C / D 才能施工；重扫与改造的唯一判据是
   `candidate_profiles.user_id` 是否为空，**不得以 `source === 'roster'` 或
   `roster_entry_id` 写死**——临时与联邦档案同样 `user_id` 为空，却没有名册行。
@@ -2487,7 +2487,7 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 | 6 | `ExternalExamBinding` semantics (or smaller equivalent) | D5.2 | 按签发方+exam_key 映射考试、同签发方同考试唯一、状态与撤销语义。设计已覆盖。 |
 | 7 | LaunchGrant/assertion contract, signature, expiry and replay rules | D4.1、D4.2、D7 | 线格式、验证顺序、同形 401、`jti` 唯一仲裁与会话连续性。设计已覆盖。 |
 | 8 | pre-provisioned vs JIT enrollment authority and conflict behavior | D6 | E0/E1 双授权、冲突表、重考与撤回语义。设计已覆盖。 |
-| 9 | session-continuity model and expiry/revocation rules | SI3、SI4、D9、D7；ADR-030 D3 | 本 ADR 冻结 Mode C/D 的三种寿命分离、自然过期 vs 显式撤销与重连/恢复矩阵。Mode B 的连续性由 ADR-030 D3 的 `ExamSessionPolicy` 承接：未绑定 attempt 的会话以兑换窗口限制新入场，已绑定未终态 attempt 的会话以 attempt 截止为连续性权威（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:484-500`）。Mode A 保持固定 24h 账号 JWT（无滑动刷新 / refresh token / 考中续期）；自然到期不作废在途 attempt 与已保存答案，受保护请求 401，重登后恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束；ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030；#1097 裁决闭合）。 |
+| 9 | session-continuity model and expiry/revocation rules | SI3、SI4、D9、D7；ADR-030 D3 | 本 ADR 冻结 Mode C/D 的三种寿命分离、自然过期 vs 显式撤销与重连/恢复矩阵。Mode B 的连续性由 ADR-030 D3 的 `ExamSessionPolicy` 承接：未绑定 attempt 的会话以兑换窗口限制新入场，已绑定未终态 attempt 的会话以 attempt 截止为连续性权威（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:485-501`）。Mode A 保持固定 24h 账号 JWT（无滑动刷新 / refresh token / 考中续期）；自然到期不作废在途 attempt 与已保存答案，受保护请求 401，重登后恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束；ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030；#1097 裁决闭合）。 |
 | 10 | binding/correction state machine | D2.6、D5.1 | 普通路径单调、特权更正的请求/复核两段式与审计。设计已覆盖。 |
 | 11 | ownership rules for waiting/start/save/heartbeat/restore/submit/result | D10 | 逐操作归属规则复用唯一谓词与既有执行门。设计已覆盖。 |
 | 12 | threat analysis for roster identity claims, admission proofs, signed launches and URL leakage | 「独立安全威胁分析矩阵」 | 28 行矩阵覆盖上述四类与其余类别；评审员原文与残余风险如实保留。设计已覆盖。 |
@@ -2512,9 +2512,9 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 | 9 | pre-provisioned and JIT enrollment policies explicitly decided | D6 | E0 与 E1 都提供、由配置选择。设计已覆盖。 |
 | 10 | JIT enrollment creation, if allowed, is issuer-scoped and auditable | D6、D12 | 双授权+考试映射+`issuer:` 审计。设计已覆盖，实现待后续 PR（审计是运行期行为）。 |
 | 11 | binding and privileged correction semantics explicit and auditable | D2.6、D5.1、D12 | 单调 bind、两段式改绑、事务内审计。设计已覆盖，实现待后续 PR（审计是运行期行为）。 |
-| 12 | natural session/launch expiry cannot force re-login/re-launch during waiting/in-progress exam | SI3、D9；ADR-030 D3 | Mode C/D：自然过期只挡新入场，在考以 attempt 截止为连续性权威。Mode B：ADR-030 D3 的 `ExamSessionPolicy` 对已绑定未终态 attempt 的会话给出同一规则（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:484-500`）。Mode A：固定 24h 账号 JWT、无滑动刷新 / refresh token / 考中续期；自然到期不作废在途 attempt 与已保存答案，受保护请求返回 401 `AUTH_REQUIRED`，重新登录后恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束；ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030 + #1097）；实现随 PR #1099 / #1101 / #1102 与 #1097 落地。 |
+| 12 | natural session/launch expiry cannot force re-login/re-launch during waiting/in-progress exam | SI3、D9；ADR-030 D3 | Mode C/D：自然过期只挡新入场，在考以 attempt 截止为连续性权威。Mode B：ADR-030 D3 的 `ExamSessionPolicy` 对已绑定未终态 attempt 的会话给出同一规则（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:485-501`）。Mode A：固定 24h 账号 JWT、无滑动刷新 / refresh token / 考中续期；自然到期不作废在途 attempt 与已保存答案，受保护请求返回 401 `AUTH_REQUIRED`，重新登录后恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束；ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。AC12 字面“不强制重登”以 #1097 裁决口径为准：自然到期不主动注销在途 attempt 与已保存答案，但受保护入口可返回 401 并由重新登录恢复同一未交卷 attempt。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030 + #1097）；实现随 PR #1099 / #1101 / #1102 与 #1097 落地。 |
 | 13 | explicit security revocation remains effective during an exam | SI4、D3.3、D7.1 | 撤销立即生效、不是交卷；禁用签发方事务内批量吊销。设计已覆盖，实现待后续 PR。 |
-| 14 | reconnect/restore semantics defined for every admission mode | D9、D2.7、D7.1；ADR-030 D3 | Mode C/D：重连、恢复、重签与离线人工恢复逐场景定义。Mode B：ADR-030 D3 的等待期矩阵（五场景 × S0–S3）覆盖断线、清 Cookie 重扫与授权换机（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:678-686`）。Mode A：固定 24h 账号 JWT 自然到期后受保护请求 401，前端引导重新登录；重登恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束），单端/租约考试的同浏览器重登保留 `attempt-lease` 持有证明（ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030 + #1097）；实现随 PR #1099 / #1101 / #1102 与 #1097 落地。 |
+| 14 | reconnect/restore semantics defined for every admission mode | D9、D2.7、D7.1；ADR-030 D3 | Mode C/D：重连、恢复、重签与离线人工恢复逐场景定义。Mode B：ADR-030 D3 的等待期矩阵（五场景 × S0–S3）覆盖断线、清 Cookie 重扫与授权换机（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:683-691`）。Mode A：固定 24h 账号 JWT 自然到期后受保护请求 401，前端引导重新登录；重登恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束），单端/租约考试的同浏览器重登保留 `attempt-lease` 持有证明（ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030 + #1097）；实现随 PR #1099 / #1101 / #1102 与 #1097 落地。 |
 | 15 | generic account-session TTL, launch-token TTL and exam-scoped continuity are not conflated | SI3、D9 | 三种寿命互不推导。设计已覆盖。 |
 | 16 | external result integration has authenticated, idempotent delivery/query semantics | D8.4、D8.5、D8.6 | 签名 JWS + `jti` 去重、Outbox 状态机、Pull 鉴权与对账。设计已覆盖，实现待后续 PR。 |
 | 17 | Exam remains authoritative for score/passed/result facts; upstream for downstream consequences | I7、D8.1 | 权威划分表与禁止事项。设计已覆盖。 |

@@ -71,12 +71,13 @@ D1/D2/D4/D5/D7）：
 滑动刷新 / refresh token / 考中续期；令牌在等待/作答中途自然到期时不作废
 在途 `exam_attempts` 与已保存答案，受保护请求返回 `401 AUTH_REQUIRED`，重新
 登录后恢复同一未交卷 attempt 继续作答（受考试截止时间与既有交卷规则约束）。
-`POST /api/auth/login` 的 clear-only 清退补充：纯 Candidate 账号登录（请求未
-携带 `admission-session` Cookie）保留 `attempt-lease` Cookie，使单端/租约考试
-的同浏览器重登仍持有同一 attempt 的租约证明；其余登录（非 Candidate 或携带
-`admission-session`）继续清除残留 `attempt-lease` Cookie，且登录路径仍不写
-租约表、不推进代际。本修订只改 Status 段、上方 as-built 第 5 条、D3 登录清退
-段与 Metadata 的 Date 行；其余条款不变。
+`POST /api/auth/login` 的 clear-only 清退补充：有效角色集合仅含 Candidate 的
+纯 Candidate 账号登录（请求未携带 `admission-session` Cookie）保留
+`attempt-lease` Cookie，使单端/租约考试的同浏览器重登仍持有同一 attempt 的
+租约证明；其余登录（非纯 Candidate，含多角色账号，或携带 `admission-session`）
+继续清除残留 `attempt-lease` Cookie，且登录路径仍不写租约表、不推进代际。本
+修订只改 Status 段、上方 as-built 第 5 条、D3 登录清退段、范围声明与 Metadata
+的 Date 行；其余条款不变。
 
 以下为 PROPOSED 期间的历史记录（保留原文；其停止条款随本 ADR 的采纳
 已满足，"不得据此实现"的限制由上文获准后义务取代）：
@@ -584,12 +585,16 @@ candidate-runtime 认证边界在验证会话后直接构造 `CandidateActor`（
   成功后，服务端主动清除可能残留的 `admission-session` Cookie；这是
   **clear-only**，不在登录路径服务端撤销名册会话，避免给登录引入名册表
   依赖和额外 fail-closed 故障面。浏览器不能在同一标签页静默回落到上一个
-  名册考生。`attempt-lease` Cookie 的清退按登录主体区分：非 Candidate 登录
-  或请求携带 `admission-session` Cookie 时继续清除请求呈现的
-  `attempt-lease` Cookie；纯 Candidate 账号登录（无 `admission-session`）
-  保留 `attempt-lease` Cookie，使单端/租约考试的同浏览器重登保留同一
-  attempt 的租约持有证明（#1097 Mode A 连续性；ADR-030 D8「账号 JWT 到期
-  重登不改变持有证明」）。登录路径始终不写租约表、不推进租约代际。
+  名册考生。`attempt-lease` Cookie 的清退按登录主体区分：非纯 Candidate 登录
+  （含多角色账号）或请求携带 `admission-session` Cookie 时继续清除请求呈现的
+  `attempt-lease` Cookie；有效角色集合仅含 Candidate 的纯 Candidate 账号登录
+  （无 `admission-session`）保留 `attempt-lease` Cookie，使单端/租约考试的同
+  浏览器重登保留同一 attempt 的租约持有证明（#1097 Mode A 连续性；ADR-030 D8
+  「账号 JWT 到期重登不改变持有证明」）。登录路径始终不写租约表、不推进租约
+  代际。同一浏览器中前一位纯 Candidate 未登出、后一位纯 Candidate 直接登录
+  时，前者的 `attempt-lease.<attemptId>`（及旧版裸 `attempt-lease`）不会被清除；
+  服务端仍按 attempt 归属与租约证明校验持有者，不能借此越权作答，属于保留同
+  浏览器重登连续性的可接受权衡。
 - **登出清退（2026-12-11 Owner 裁决）。** 无论当前生效主体是账号还是
   名册会话，`POST /api/auth/logout` 对 `auth-token` 与 `admission-session`
   执行服务端吊销：`auth-token` 的 `authEpoch` CAS 与 `admission-session`
