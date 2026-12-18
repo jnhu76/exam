@@ -76,11 +76,14 @@ Each scenario follows the same skeleton — 影响范围 (scope) → 证据定�
    `/admin/audit-logs` by `action=login.failure` + date; each row carries
    actor, ip, user agent, and metadata.
 2. **Reason split** [HOST]: aggregate
-   `security.authentication` reasons for the window (jq recipe above). A
-   single-user `invalid_password` cluster is a user problem; a
-   `unknown_user` cluster is probing; `no_active_assignments` means the JWT
-   verified but the role assignment is gone (see the WARN note in
-   observability.md — it carries `actorId`, no `reqId`).
+   `security.authentication` reasons for the window (the "Login denial
+   reasons" recipe above). A single-user `invalid_password` cluster is a
+   user problem; an `unknown_user` cluster is probing. `no_active_assignments`
+   on this LOGIN path means the password verified but no ACTIVE role
+   assignment resolves — a different mechanism from the request-path WARN in
+   observability.md §"The no-active-assignment WARN and its missing reqId"
+   (a JWT that already verified, denied per request; carries `actorId`, no
+   `reqId`).
 3. **Act**: per-user credential issue → standard reset flow
    (`auth.password_reset_requested` audit trail). Assignment loss → Admin
    reinstates the role assignment. The denial WARN for the
@@ -174,8 +177,18 @@ attribution, UNKNOWNs, and the responsible role.
 | Login failure | wrong password on `/api/auth/login` | 401 `AUTH_INVALID_CREDENTIALS` + `security.authentication` log + audit row visible via `/admin/audit-logs` (`action=login.failure`) |
 | 403 | Maintainer calls an Admin-only endpoint | `PERMISSION_DENIED`; frontend chip 无权访问 |
 | 429 | exceed `RATE_LIMIT_MAX` in one window | `RATE_LIMITED` + rate headers |
-| Dependency down | `docker compose pause postgres` (also fails `/api/ready` — record readiness evidence too); or Redis down under `REDIS_MODE=required` | 503 `AUTHZ_UNAVAILABLE` / `RATE_LIMIT_UNAVAILABLE` |
-| Operator locked out | revoke the operator's assignment (epoch → 401 redirect); Maintainer without capability → route guard | login redirect + `AccessDeniedPage` + nav entry hidden |
+| Dependency down | DB down (`compose stop` = refused; `compose pause` = hang, gateway 504) — `/api/ready` fails in both; or Redis down under `REDIS_MODE=required` | Redis: 503 `RATE_LIMIT_UNAVAILABLE` (contract envelope). DB: see the reality note below |
+| Operator locked out (role revoke) | revoke the operator's assignment (`PATCH {role}` — authority reloads per request) | old session `403 PERMISSION_DENIED`; frontend denied classification / `AccessDeniedPage` + nav entry hidden |
+| Operator locked out (session loss) | deactivate/reactivate the operator (`isActive` — epoch bump) | old session `401 AUTH_REQUIRED` → login redirect |
+| Operator lacks capability | Maintainer without a capability opens its gated route | route guard blocks / nav entry hidden (no request for a capability-off source) |
+
+**Current-reality note (DB-down shape, #1032 drill S6):** with the DB down,
+authenticated requests currently return `500 INTERNAL_ERROR` (redacted
+`drizzle_query_error` after pool retries; under `pause` the request hangs to a
+gateway 504) — NOT the `503 AUTHZ_UNAVAILABLE` envelope documented in
+observability.md. The deviation is tracked in a follow-up issue; until it
+lands, attribute DB-down auth failures by the stdout `drizzle_query_error` +
+`requestId` join, never by the envelope.
 
 Record template (keep in the drill PR / issue closeout — history lives in
 Git/Issue, not in this document):
