@@ -65,6 +65,20 @@ D1/D2/D4/D5/D7）：
 「租约卫生行的清理边界」段、Independent boundaries 第 2、3 项的承接方括注；
 其余条款不变，不新增迁移。
 
+2026-12-18 修订（#1097 Owner 裁决，见 Issue
+[#1097](https://github.com/jnhu76/exam/issues/1097) 的裁决评论）：定界 Mode A
+通用账号会话的在途连续性并同步登录清退边界。账号 JWT 保持固定 24h、不引入
+滑动刷新 / refresh token / 考中续期；令牌在等待/作答中途自然到期时不作废
+在途 `exam_attempts` 与已保存答案，受保护请求返回 `401 AUTH_REQUIRED`，重新
+登录后恢复同一未交卷 attempt 继续作答（受考试截止时间与既有交卷规则约束）。
+`POST /api/auth/login` 的 clear-only 清退补充：有效角色集合仅含 Candidate 的
+纯 Candidate 账号登录（请求未携带 `admission-session` Cookie）保留
+`attempt-lease` Cookie，使单端/租约考试的同浏览器重登仍持有同一 attempt 的
+租约证明；其余登录（非纯 Candidate，含多角色账号，或携带 `admission-session`）
+继续清除残留 `attempt-lease` Cookie，且登录路径仍不写租约表、不推进代际。本
+修订只改 Status 段、上方 as-built 第 5 条、D3 登录清退段、范围声明与 Metadata
+的 Date 行；其余条款不变。
+
 以下为 PROPOSED 期间的历史记录（保留原文；其停止条款随本 ADR 的采纳
 已满足，"不得据此实现"的限制由上文获准后义务取代）：
 
@@ -148,7 +162,7 @@ Standard 部署升级不会自动启用试点。入口语义见 D7 部署预设�
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-11-23（proposed；2026-11-24、2026-11-25、2026-11-26 增量修订、2026-12-10 架构收敛修订、2026-12-11 Owner 拍板、2026-12-12 租约卫生行修订见 Status） |
+| Date | 2026-11-23（proposed；2026-11-24、2026-11-25、2026-11-26 增量修订、2026-12-10 架构收敛修订、2026-12-11 Owner 拍板、2026-12-12 租约卫生行修订、2026-12-18 #1097 连续性修订见 Status） |
 | Decision owners | jnhu76 |
 | Tracking | [#645](https://github.com/jnhu76/exam/issues/645)（产品问题）、[#678](https://github.com/jnhu76/exam/issues/678)（能力组合载体。本草案引用的设计素材原文出自其正文折叠的**工程演进基线 r3**（2026-11-20）§7.1/§7.2/§8；r4（2026-11-23）将该基线保留为历史依据，其现行验收口径是正文无编号的"#645 身份与换机"段，两者语义一致。下文引作"#678 r3 基线 §x.y"） |
 | Related | #587（账号登录 Argon2 包络，正交）、#316（受控/严格入场的二次身份核验，`related`，不吸收其 scope） |
@@ -261,9 +275,12 @@ Standard 部署升级不会自动启用试点。入口语义见 D7 部署预设�
    填写、指向外部宿主。因此换机后**已下发的 URL 无法由服务端收回**。
    `GET /attempts/:id` 与 start 响应也没有 `Cache-Control: no-store`（只有
    take 设置，`attempts.candidate.ts:940`）。
-5. **账号会话无考试连续性特化。** 登录签发 HS256 JWT、固定 24h 有效期，载荷
-   含 `authEpoch` 吊销代际（`packages/auth/src/session.ts`）；无滑动刷新。
-   #645 的"自然到期 vs 显式吊销"区分今天靠 24h 窗口覆盖大部分考试时长。
+5. **账号会话无考试连续性特化（2026-12-18 #1097 定界）。** 登录签发 HS256 JWT、
+   固定 24h 有效期，载荷含 `authEpoch` 吊销代际
+   （`packages/auth/src/session.ts`）；无滑动刷新 / refresh token / 考中续期。
+   通用账号令牌在等待/作答中途自然到期时不作废在途 attempt 与已保存答案；受
+   保护请求返回 `401 AUTH_REQUIRED`；重新登录后恢复同一未交卷 attempt 继续
+   作答（受考试截止时间与既有交卷规则约束）。
 6. **单次身份令牌已有范式。** 员工邀请与邮件重置令牌：256-bit CSPRNG、仅存
    SHA-256 摘要、单语句 CAS 消费（`packages/auth/src/tokens.ts`），且其注释
    已论证高熵令牌用 SHA-256 而非 Argon2 是正确的。**这是准考凭证的现成机制
@@ -563,11 +580,21 @@ candidate-runtime 认证边界在验证会话后直接构造 `CandidateActor`（
   Cookie 按缺失处理。进行中的考试因此不会被第二场兑换驱逐；切换名册
   考试必须先 `POST /api/auth/logout` 结束当前会话。不得提供无需求支撑的
   多会话切换器（YAGNI）。
-- **账号登录清退名册残留（2026-12-11 Owner 裁决）。** `POST /api/auth/login`
-  成功后，服务端主动清除可能残留的 `admission-session` 与
-  `attempt-lease` Cookie；这是 **clear-only**，不在登录路径服务端撤销
-  名册会话，避免给登录引入名册表依赖和额外 fail-closed 故障面。浏览器
-  不能在同一标签页静默回落到上一个名册考生。
+- **账号登录清退名册残留（2026-12-11 Owner 裁决；2026-12-18 #1097 补充）。**
+  `POST /api/auth/login`
+  成功后，服务端主动清除可能残留的 `admission-session` Cookie；这是
+  **clear-only**，不在登录路径服务端撤销名册会话，避免给登录引入名册表
+  依赖和额外 fail-closed 故障面。浏览器不能在同一标签页静默回落到上一个
+  名册考生。`attempt-lease` Cookie 的清退按登录主体区分：非纯 Candidate 登录
+  （含多角色账号）或请求携带 `admission-session` Cookie 时继续清除请求呈现的
+  `attempt-lease` Cookie；有效角色集合仅含 Candidate 的纯 Candidate 账号登录
+  （无 `admission-session`）保留 `attempt-lease` Cookie，使单端/租约考试的同
+  浏览器重登保留同一 attempt 的租约持有证明（#1097 Mode A 连续性；ADR-030 D8
+  「账号 JWT 到期重登不改变持有证明」）。登录路径始终不写租约表、不推进租约
+  代际。同一浏览器中前一位纯 Candidate 未登出、后一位纯 Candidate 直接登录
+  时，前者的 `attempt-lease.<attemptId>`（及旧版裸 `attempt-lease`）不会被清除；
+  服务端仍按 attempt 归属与租约证明校验持有者，不能借此越权作答，属于保留同
+  浏览器重登连续性的可接受权衡。
 - **登出清退（2026-12-11 Owner 裁决）。** 无论当前生效主体是账号还是
   名册会话，`POST /api/auth/logout` 对 `auth-token` 与 `admission-session`
   执行服务端吊销：`auth-token` 的 `authEpoch` CAS 与 `admission-session`
@@ -1636,9 +1663,9 @@ export interface CandidateActor {
     完成撤销会话与连续两次授权换机。
 
 **范围声明：** 本 ADR 与首个切片只覆盖 Mode A（账号）与 Mode B（名册）；
-Mode C（provisional）与 Mode D（联邦 LaunchGrant/外部结果）仍在 Independent
-boundaries 中排除，因此 #645 的第 5/6/7/9/10/16/17 条等验收不能由本 ADR 或
-首个切片关闭。任何"已满足 #645 全部验收"的表述都是错误的。
+Mode C（provisional）与 Mode D（联邦 LaunchGrant/外部结果）由 ADR-031 承接
+（已在 PR #1099 / #1101 / #1102 落地）；#645 的最终验收与关闭以 ADR-031
+「#645 追溯表」及 #1097 裁决为准。
 
 以上任何一条要求修改 EXSEM 冻结语义或 Accepted ADR 时，停止并走显式
 superseding/amending 决策，不得在本 ADR 内隐式扩张；Relationships 已具名

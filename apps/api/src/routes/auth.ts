@@ -521,13 +521,27 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
         ADMISSION_SESSION_COOKIE,
         admissionSessionCookieOptions(),
       );
-      // Lease delivery is attempt-scoped; every presented name plus the
-      // legacy bare name is cleared, still without a lease-table write.
-      for (const name of new Set([
-        ATTEMPT_LEASE_COOKIE,
-        ...presentedAttemptLeaseCookieNames(request),
-      ])) {
-        reply.clearCookie(name, attemptLeaseCookieOptions());
+      // Lease delivery is attempt-scoped. Clear residuals for non-Candidate
+      // logins, multi-role accounts, and any login carrying a residual
+      // admission-session cookie (the ADR-030 D3 clear-only purge). A pure
+      // Candidate account re-login (active role set exactly {Candidate};
+      // natural 24h JWT expiry, #1097) keeps attempt-lease cookies: on a
+      // single-device exam the lease token is the same-browser holder proof
+      // needed to resume the same in-progress attempt (ADR-030 D8: account
+      // JWT expiry re-login does not change the holder proof).
+      const presentedAdmissionSession =
+        typeof request.cookies[ADMISSION_SESSION_COOKIE] === "string";
+      const preservesAttemptLeaseCookies =
+        activeRoles.length === 1 &&
+        activeRoles[0] === "Candidate" &&
+        !presentedAdmissionSession;
+      if (!preservesAttemptLeaseCookies) {
+        for (const name of new Set([
+          ATTEMPT_LEASE_COOKIE,
+          ...presentedAttemptLeaseCookieNames(request),
+        ])) {
+          reply.clearCookie(name, attemptLeaseCookieOptions());
+        }
       }
 
       const response = LoginResponseSchema.parse({

@@ -27,8 +27,17 @@ Mode C（临时/匿名准入）与 Mode D（联邦外部发起），以及 Mode 
   `integration.external_result` 自上述合入起为已支持能力。实现切片按
   「Acceptance / stop conditions」逐条以真实 PostgreSQL 与试点 lane 证明
   （PR #1102 正文含 #645 21 项验收证据表）。
-- Mode A 在途连续性与账号/名册性能包络不由本文覆盖，由 follow-up Issue
-  [#1097](https://github.com/jnhu76/exam/issues/1097) 承接，#645 保持 OPEN。
+- **#1097 裁决（2026-12-18 修订）：Mode A 在途连续性与账号/名册性能包络已定界。**
+  通用账号 JWT 保持固定 24h、不引入滑动刷新 / refresh token / 考中续期；令牌
+  在等待/作答中途自然到期时，不作废在途 `exam_attempts` 与已保存答案，受保护
+  请求返回 `401 AUTH_REQUIRED`，重新登录后恢复同一未交卷 attempt 继续作答（受
+  考试截止时间与既有交卷规则约束）。权威口径与回归证据见 ADR-030 的
+  2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`。
+  Mode A 性能包络的唯一权威为 [#587](https://github.com/jnhu76/exam/issues/587)
+  （及既有容量基线 `#900` / `#1021` / `#1035`）；Mode B 性能包络对齐 Mode C
+  同级无 Argon2 包络，由
+  `apps/api/src/routes/roster/roster-admission-envelope.test.ts` 钉定。AC12 /
+  AC14 的 Mode A 部分与设计产出第 9 / 15 项不再挂起为 follow-up。
 
 **2026-12-14 修订（Mode C 落地状态与 PR-3 裁决 R1–R7 落点）。** 本修订不改变
 任何机制条款，只按落地事实收敛 Design-Only 声明并记录 PR-3 的编排裁决；Owner
@@ -80,8 +89,10 @@ Mode C（临时/匿名准入）与 Mode D（联邦外部发起），以及 Mode 
 威胁矩阵见「独立安全威胁分析矩阵」，#645 逐条落点见「#645 追溯表」。
 
 **范围声明：** 本文只覆盖 Mode C、Mode D 与外部结果集成。Mode A（账号）与
-Mode B（名册）的权威是 ADR-030，本文不重述、不改写其条款。标注"现状"的事实以
-当前代码为准并给出出处；未实现的内容一律以"获准后"标明，不得读作已存在。
+Mode B（名册）的机制权威是 ADR-030，本文不重述、不改写其机制条款；#1097 的
+Mode A 连续性裁决与账号/名册性能包络权威作为 #645 追溯收敛记录在 Status、D14
+与「#645 追溯表」。标注"现状"的事实以当前代码为准并给出出处；未实现的内容
+一律以"获准后"标明，不得读作已存在。
 
 ## Metadata
 
@@ -172,7 +183,7 @@ ADR-030 已经把账号入场（Mode A）与名册入场（Mode B）收敛到同
 
 #645 的目标不变：一个考试引擎、一个 attempt / 答案 / 评分权威、多种准入机制、
 一个参与者 / 会话边界。ADR-030 的范围声明明确 Mode C 与 Mode D 未被其覆盖
-（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:1638-1641`）。
+（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:1665-1668`）。
 
 ### 术语
 
@@ -324,8 +335,8 @@ ADR-030 已经把账号入场（Mode A）与名册入场（Mode B）收敛到同
 
 ADR-030 的首个切片（Mode A + Mode B）已合入 `master`，其范围声明把 #645 的其余
 验收留给 Mode C 与 Mode D。本 ADR 把这两个单元成文为可评审、可施工的决策；
-任何"已满足 #645 全部验收"的表述在本 ADR 与其 follow-up（#1097）实现之前
-都不成立。
+本 ADR 与其 follow-up（#1097）落地前，任何"已满足 #645 全部验收"的表述都不
+成立；#1097 已于 2026-12-18 完成裁决并落地（见 Status 与「#645 追溯表」）。
 
 ## Decision（ACCEPTED，2026-12-12；"获准后"标明尚未实现）
 
@@ -614,7 +625,7 @@ admission_session_recovery_requests
 - **施工前置条件：无账号障碍以 `user_id` 判据全库重扫。** ADR-030 D6 列出的四类
   无账号障碍（JOIN 缺席、`leftJoin` + fail-closed、EXISTS 过滤、归属判据 / wire
   契约 / 写侧依赖，
-  `docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:853-875`）必须
+  `docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:880-902`）必须
   先落地，Mode C / D 才能施工；重扫与改造的唯一判据是
   `candidate_profiles.user_id` 是否为空，**不得以 `source === 'roster'` 或
   `roster_entry_id` 写死**——临时与联邦档案同样 `user_id` 为空，却没有名册行。
@@ -2094,11 +2105,17 @@ D12 的 `req.body.token`
 
 | 包络 | 主导成本 | 明确不包含 |
 | --- | --- | --- |
-| ACCOUNT_LOGIN（#587） | Argon2 CPU | 不因本 ADR 改变 |
-| ROSTER_ADMISSION（Mode B） | 一次摘要查找 + 一个事务（CAS、名册行锁、档案物化、enrollment、会话、审计）+ start 时的 attempt 创建/准入 | 本 ADR 不重新冻结该包络；列此仅作回归对照，默认部署回归须与升级前一致 |
+| ACCOUNT_LOGIN（Mode A；#587 唯一权威，含 #900 / #1021 / #1035 既有容量基线） | Argon2 CPU | 不因本 ADR 改变；不另起独立压测或数字冻结 |
+| ROSTER_ADMISSION（Mode B） | 一次摘要查找 + 一个事务（CAS、名册行锁、档案物化、enrollment、会话、审计）+ start 时的 attempt 创建/准入 | 与 Mode C 同级无 Argon2 包络，由 `apps/api/src/routes/roster/roster-admission-envelope.test.ts` 钉定 0 次 Argon2；本 ADR 不另立重型包络章节或数字冻结 |
 | PROVISIONAL_ADMISSION | 一次摘要预读 + 一个事务（CAS、档案、enrollment、会话、审计各一次写）+ start 时的 attempt 创建/准入 | Argon2 |
 | FEDERATED_LAUNCH | 一次非对称签名验证 + 若干按键索引读 + 一个事务（含可选 JIT 写）+ start 时的 attempt 创建/准入；不调用任何在线接口 | Argon2、出站网络往返 |
 | EXTERNAL_RESULT_DELIVERY | 后台循环：批量收敛查询 + 每次投递一次有界超时的出站请求 | 与考生请求路径的任何共享成本 |
+
+**账号/名册包络权威（2026-12-18，#1097 裁决）。** Mode A 的性能包络以
+[#587](https://github.com/jnhu76/exam/issues/587)（及 `#900` / `#1021` / `#1035`
+既有实测基线）为唯一权威，本 ADR 不另起独立压测或冻结数字；Mode B 复用本 ADR
+D14 与 Mode C 同级的无 Argon2 性能包络，由
+`apps/api/src/routes/roster/roster-admission-envelope.test.ts` 钉定 0 次 Argon2。
 
 反过来，#587 不得假设每位考生在 T=0 都要付一次 Argon2 验证：临时与联邦路径不
 经过口令验证。
@@ -2190,12 +2207,12 @@ D12 的 `req.body.token`
 10. **启动链接的分发渠道。** 上游如何把启动 URL 安全送达用户浏览器（https、
     一次性、不落日志/聊天）是集成方义务；本 ADR 只规定 Exam 侧的接收、拒绝与
     风险接受（D7）。
-11. **Mode A 的通用账号会话到期与考试在途连续性。** 账号 JWT 是固定 24h、无
-    滑动刷新（ADR-030 的 as-built 记录：`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:264-266`），
-    ADR-030 D3 的连续性策略只覆盖名册会话（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:468-484`）。
-    "通用账号令牌在 attempt 在途时自然到期"的行为不由本 ADR 定义；#645 AC12 /
-    AC14 的 Mode A 部分仍是 follow-up（由 Issue
-    [#1097](https://github.com/jnhu76/exam/issues/1097) 承接；见「#645 追溯表」）。
+11. **Mode A 的通用账号会话到期与考试在途连续性（2026-12-18 #1097 裁决已定界）。**
+    账号 JWT 保持固定 24h、无滑动刷新 / refresh token / 考中续期。令牌在等待/
+    作答中途自然到期时不作废在途 `exam_attempts` 与已保存答案；受保护请求返回
+    `401 AUTH_REQUIRED`；重新登录后恢复同一未交卷 attempt 继续作答（受考试截止
+    时间与既有交卷规则约束）。机制细节与登录清退边界见 ADR-030 的 2026-12-18
+    修订；回归测试见 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`。
 
 ## Open questions（Owner 已于 2026-12-12 逐项裁决；裁决已随 ACCEPTED 生效）
 
@@ -2454,9 +2471,9 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 
 ## #645 追溯表
 
-**范围与状态。** 本表把 Issue #645 的 17 项必需设计产出与 21 条验收标准逐条映射到本 ADR 的章节。本 ADR 是 Design-Only：要求运行期行为或实现证据的条目一律标为「设计已覆盖，实现待后续 PR」，不得读作已满足；第 17 项与第 21 条（独立评审前不得施工）指向[独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md)。原文摘要为英文条目要点，不改变 Issue 的规范含义。
+**范围与状态。** 本表把 Issue #645 的 17 项必需设计产出与 21 条验收标准逐条映射到本 ADR 的章节。实现状态与落地证据见 Status（PR #1099 / #1101 / #1102）与 #1097 裁决；第 17 项与第 21 条（独立评审前不得施工）指向[独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md)。原文摘要为英文条目要点，不改变 Issue 的规范含义。
 
-**覆盖结论（不得读作全部满足）。** 21 条验收标准中，**19 条**的设计由本 ADR（Mode C/D）与 ADR-030（Mode A/B）共同覆盖；**AC12 与 AC14 只有 Mode C/D 与 Mode B 的部分被覆盖**——Mode A 下通用账号令牌在 attempt 在途时到期/重连的行为没有定义，ADR-030 只记 24h 覆盖“大部分”考试时长（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:264-266`）。这两项的 Mode A 部分记为 follow-up（Independent boundaries 第 11 项），本 ADR **不声称** 21 条验收标准已全部满足。设计产出中，**第 9 项**沿用这一未覆盖口径（Mode A 的连续性），**第 15 项**也有一部分不由本 ADR 覆盖：D14 只记录新增的三条包络，账号/名册的包络仅作对照（账号归 #587 的登录包络，名册在 ADR-030 中没有独立性能包络章节），其性能目标仍需各自的权威或后续决策。第 12 项（威胁分析）由 28 行矩阵完整覆盖，第 14 项（迁移兼容）设计已覆盖、实现待后续 PR。该缺口（Mode A 通用账号令牌在途到期/重连）需要 Owner 决定是否扩展账号会话包络，属于 Q1–Q3 之外的后续裁决；本 ADR 只把它记录为 follow-up，不写成已覆盖，由 Issue [#1097](https://github.com/jnhu76/exam/issues/1097) 承接。因此**本 ADR 不能关闭 #645 的 AC12/AC14 的 Mode A 部分、设计产出第 9 项的 Mode A 部分与第 15 项的账号/名册包络部分；#645 保持 OPEN**，直到这些 follow-up 有独立裁决与实现。
+**覆盖结论（2026-12-18 #1097 裁决后：21 条全部覆盖）。** 21 条验收标准的设计与权威口径由本 ADR（Mode C/D 与外部结果集成）、ADR-030（Mode A/B）与 #1097 裁决共同覆盖：Mode A 在途连续性已定界（固定 24h 账号 JWT、自然到期不作废在途 attempt 与已保存答案、受保护入口 401、重登恢复同一未交卷 attempt，受考试截止时间与既有交卷规则约束；ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计产出中，第 9 项的 Mode A 部分随同一裁决覆盖（ADR-030 D3）；第 15 项由 D14 的账号/名册包络权威覆盖（Mode A 指向 #587 及 #900 / #1021 / #1035 既有容量基线；Mode B 对齐 Mode C 同级无 Argon2 包络，由 `apps/api/src/routes/roster/roster-admission-envelope.test.ts` 钉定）。第 12 项（威胁分析）由 28 行矩阵完整覆盖，第 14 项（迁移兼容）已由 PR #1099 / #1101 / #1102 落地验证。AC12 / AC14 的 Mode A 部分与设计产出第 9 / 15 项不再是未决 follow-up；实现证据见 PR #1099 / #1101 / #1102 与 #1097 的回归测试。
 
 ### Required design output（17 项）
 
@@ -2470,13 +2487,13 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 | 6 | `ExternalExamBinding` semantics (or smaller equivalent) | D5.2 | 按签发方+exam_key 映射考试、同签发方同考试唯一、状态与撤销语义。设计已覆盖。 |
 | 7 | LaunchGrant/assertion contract, signature, expiry and replay rules | D4.1、D4.2、D7 | 线格式、验证顺序、同形 401、`jti` 唯一仲裁与会话连续性。设计已覆盖。 |
 | 8 | pre-provisioned vs JIT enrollment authority and conflict behavior | D6 | E0/E1 双授权、冲突表、重考与撤回语义。设计已覆盖。 |
-| 9 | session-continuity model and expiry/revocation rules | SI3、SI4、D9、D7；ADR-030 D3 | 本 ADR 冻结 Mode C/D 的三种寿命分离、自然过期 vs 显式撤销与重连/恢复矩阵。Mode B 的连续性由 ADR-030 D3 的 `ExamSessionPolicy` 承接：未绑定 attempt 的会话以兑换窗口限制新入场，已绑定未终态 attempt 的会话以 attempt 截止为连续性权威（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:468-484`）。Mode A 的账号会话无考试连续性特化（固定 24h，`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:264-266`），本 ADR 不重新设计。设计已覆盖（Mode C/D；Mode B 归 ADR-030）；**Mode A 未覆盖，follow-up**。 |
+| 9 | session-continuity model and expiry/revocation rules | SI3、SI4、D9、D7；ADR-030 D3 | 本 ADR 冻结 Mode C/D 的三种寿命分离、自然过期 vs 显式撤销与重连/恢复矩阵。Mode B 的连续性由 ADR-030 D3 的 `ExamSessionPolicy` 承接：未绑定 attempt 的会话以兑换窗口限制新入场，已绑定未终态 attempt 的会话以 attempt 截止为连续性权威（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:485-501`）。Mode A 保持固定 24h 账号 JWT（无滑动刷新 / refresh token / 考中续期）；自然到期不作废在途 attempt 与已保存答案，受保护请求 401，重登后恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束；ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030；#1097 裁决闭合）。 |
 | 10 | binding/correction state machine | D2.6、D5.1 | 普通路径单调、特权更正的请求/复核两段式与审计。设计已覆盖。 |
 | 11 | ownership rules for waiting/start/save/heartbeat/restore/submit/result | D10 | 逐操作归属规则复用唯一谓词与既有执行门。设计已覆盖。 |
 | 12 | threat analysis for roster identity claims, admission proofs, signed launches and URL leakage | 「独立安全威胁分析矩阵」 | 28 行矩阵覆盖上述四类与其余类别；评审员原文与残余风险如实保留。设计已覆盖。 |
 | 13 | result callback/query contract and Exam/upstream authority split | D8.1–D8.6 | 规范投影、发布门、PostgreSQL Outbox、签名 Webhook、Pull 与权威划分。设计已覆盖。 |
 | 14 | migration compatibility with the existing account-candidate path | D13 | Schema 清单、契约兼容、默认部署回归与两段回退。设计已覆盖，实现待后续 PR。 |
-| 15 | performance envelope/test plan for each admission mode | D14 | D14 记录本 ADR 新增的三条包络（不冻结任何性能数字）：PROVISIONAL 与 FEDERATED 含 start 时的 attempt 创建/准入；EXTERNAL_RESULT_DELIVERY 是后台循环，明确不含考生请求路径成本。同表把 ACCOUNT_LOGIN（#587，不因本 ADR 改变）与 ROSTER_ADMISSION（Mode B，仅作**回归对照**、本 ADR 不重新冻结）列入对照。D14 的测试计划包含账号/名册相关的**回归场景**（双主体 409/503、清场 × 临时兑换、清场 × D7 launch 等），但**不含账号/名册的性能测试**；账号/名册的包络只作对照；默认部署回归（逐字段一致）由本文 **Acceptance / stop conditions 第 12 条**验收（**不是 #645 AC12，也不在 D14 测试计划内**）。设计已覆盖（新增三条）；账号/名册只作对照、**不由本 ADR 覆盖其包络**，实现待后续 PR。 |
+| 15 | performance envelope/test plan for each admission mode | D14 | D14 记录本 ADR 新增的三条包络（不冻结任何性能数字）：PROVISIONAL 与 FEDERATED 含 start 时的 attempt 创建/准入；EXTERNAL_RESULT_DELIVERY 是后台循环，明确不含考生请求路径成本。Mode A 性能包络唯一权威为 #587（及 #900 / #1021 / #1035 既有容量基线），不另起独立压测；Mode B 对齐 Mode C 同级无 Argon2 包络，由 `apps/api/src/routes/roster/roster-admission-envelope.test.ts` 钉定 0 次 Argon2，不另立重型包络章节。D14 的测试计划包含账号/名册相关的**回归场景**（双主体 409/503、清场 × 临时兑换、清场 × D7 launch 等），但**不含账号/名册的性能测试**；默认部署回归（逐字段一致）由本文 **Acceptance / stop conditions 第 12 条**验收（**不是 #645 AC12，也不在 D14 测试计划内**）。设计已覆盖（新增三条 + #1097 账号/名册权威）；实现证据见 PR #1099 / #1101 / #1102 与 #1097 回归测试。 |
 | 16 | relation to #678 Simple / General product profiles | Relationships、D11.1、Rejected alternatives | 准入机制与产品预设正交；三个能力经 ADR-022 通道登记，不进入默认预设。设计已覆盖。 |
 | 17 | independent semantic/security review before code | [独立评审记录（已归档）](../archive/audits/ADR-031-INDEPENDENT-REVIEW-RECORD.md) | 独立语义/威胁/引用评审已完成（终轮全部通过）；施工按「Acceptance / stop conditions」在后续实现 PR 中逐条证明。设计已覆盖。 |
 
@@ -2495,9 +2512,9 @@ superseding / amending 决策；Relationships 已具名声明的 `amends ADR-030
 | 9 | pre-provisioned and JIT enrollment policies explicitly decided | D6 | E0 与 E1 都提供、由配置选择。设计已覆盖。 |
 | 10 | JIT enrollment creation, if allowed, is issuer-scoped and auditable | D6、D12 | 双授权+考试映射+`issuer:` 审计。设计已覆盖，实现待后续 PR（审计是运行期行为）。 |
 | 11 | binding and privileged correction semantics explicit and auditable | D2.6、D5.1、D12 | 单调 bind、两段式改绑、事务内审计。设计已覆盖，实现待后续 PR（审计是运行期行为）。 |
-| 12 | natural session/launch expiry cannot force re-login/re-launch during waiting/in-progress exam | SI3、D9；ADR-030 D3 | Mode C/D：自然过期只挡新入场，在考以 attempt 截止为连续性权威。Mode B：ADR-030 D3 的 `ExamSessionPolicy` 对已绑定未终态 attempt 的会话给出同一规则（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:468-484`）。Mode A：账号 JWT 固定 24h、无滑动刷新，ADR-030 只记其“覆盖大部分考试时长”（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:264-266`）——不能据此声称“自然到期不会把在考考生踢出”，AC12 的 Mode A 部分**未覆盖，follow-up**。设计已覆盖（Mode C/D）与 Mode B；实现待后续 PR。 |
+| 12 | natural session/launch expiry cannot force re-login/re-launch during waiting/in-progress exam | SI3、D9；ADR-030 D3 | Mode C/D：自然过期只挡新入场，在考以 attempt 截止为连续性权威。Mode B：ADR-030 D3 的 `ExamSessionPolicy` 对已绑定未终态 attempt 的会话给出同一规则（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:485-501`）。Mode A：固定 24h 账号 JWT、无滑动刷新 / refresh token / 考中续期；自然到期不作废在途 attempt 与已保存答案，受保护请求返回 401 `AUTH_REQUIRED`，重新登录后恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束；ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。AC12 字面“不强制重登”以 #1097 裁决口径为准：自然到期不主动注销在途 attempt 与已保存答案，但受保护入口可返回 401 并由重新登录恢复同一未交卷 attempt。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030 + #1097）；实现随 PR #1099 / #1101 / #1102 与 #1097 落地。 |
 | 13 | explicit security revocation remains effective during an exam | SI4、D3.3、D7.1 | 撤销立即生效、不是交卷；禁用签发方事务内批量吊销。设计已覆盖，实现待后续 PR。 |
-| 14 | reconnect/restore semantics defined for every admission mode | D9、D2.7、D7.1；ADR-030 D3 | Mode C/D：重连、恢复、重签与离线人工恢复逐场景定义。Mode B：ADR-030 D3 的等待期矩阵（五场景 × S0–S3）覆盖断线、清 Cookie 重扫与授权换机（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:656-664`）。Mode A：该矩阵只在“清 Cookie 重扫 / S3”格用“账号路径由新端登录”作对比，通用账号令牌在 attempt 在途时到期的行为没有定义——AC14 的 Mode A 部分**未覆盖，follow-up**。设计已覆盖（Mode C/D）与 Mode B；实现待后续 PR。 |
+| 14 | reconnect/restore semantics defined for every admission mode | D9、D2.7、D7.1；ADR-030 D3 | Mode C/D：重连、恢复、重签与离线人工恢复逐场景定义。Mode B：ADR-030 D3 的等待期矩阵（五场景 × S0–S3）覆盖断线、清 Cookie 重扫与授权换机（`docs/adr/ADR-030-candidate-identity-and-answer-lease-takeover.md:683-691`）。Mode A：固定 24h 账号 JWT 自然到期后受保护请求 401，前端引导重新登录；重登恢复同一未交卷 attempt（受考试截止时间与既有交卷规则约束），单端/租约考试的同浏览器重登保留 `attempt-lease` 持有证明（ADR-030 2026-12-18 修订与 `apps/api/src/routes/attempts/mode-a-expiry-recovery.test.ts`）。设计已覆盖（Mode C/D 归本 ADR；Mode A/B 归 ADR-030 + #1097）；实现随 PR #1099 / #1101 / #1102 与 #1097 落地。 |
 | 15 | generic account-session TTL, launch-token TTL and exam-scoped continuity are not conflated | SI3、D9 | 三种寿命互不推导。设计已覆盖。 |
 | 16 | external result integration has authenticated, idempotent delivery/query semantics | D8.4、D8.5、D8.6 | 签名 JWS + `jti` 去重、Outbox 状态机、Pull 鉴权与对账。设计已覆盖，实现待后续 PR。 |
 | 17 | Exam remains authoritative for score/passed/result facts; upstream for downstream consequences | I7、D8.1 | 权威划分表与禁止事项。设计已覆盖。 |

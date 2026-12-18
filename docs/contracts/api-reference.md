@@ -110,7 +110,7 @@
 
 `principal` 标识会话的主体类型：登录只会建立账号会话（`user`）。
 
-**Cookie**: 设置 `auth-token` HTTP-only Cookie；同时 clear-only 清除残留的 `admission-session`、所有请求呈现的 `attempt-lease.<attemptId>` Cookie 以及旧版裸 `attempt-lease` Cookie（不撤销服务端会话或租约）。
+**Cookie**: 设置 `auth-token` HTTP-only Cookie；同时 clear-only 清除残留的 `admission-session` Cookie（不撤销服务端会话）。请求呈现的 `attempt-lease.<attemptId>` 与旧版裸 `attempt-lease` Cookie 在非纯 Candidate 登录（含多角色账号）或携带 `admission-session` Cookie 的登录中 clear-only 清除；有效角色集合仅含 Candidate 的纯 Candidate 账号登录（无 `admission-session`）保留它们，使单端/租约考试的同浏览器重登保留同一 attempt 的租约持有证明（ADR-030 D8 / #1097）。登录路径不写租约表、不推进租约代际。
 
 ---
 
@@ -136,7 +136,7 @@
 
 **Cookie**: 204 时一次性清除 `auth-token`、`admission-session`、请求呈现的全部 `attempt-lease.<attemptId>` 与旧版裸 `attempt-lease`；503 时全部保留
 
-旧版裸 `attempt-lease` 仅用于 per-attempt 命名上线前已开始的 attempt 的读取兼容（当前代码不再写入）；登录/登出会清除，待这类 attempt 全部结束后可移除该兼容读取。
+旧版裸 `attempt-lease` 仅用于 per-attempt 命名上线前已开始的 attempt 的读取兼容（当前代码不再写入）；除纯 Candidate（有效角色集合仅含 Candidate 且无 `admission-session`）重登保留外，登录/登出会清除，待这类 attempt 全部结束后可移除该兼容读取。
 
 ---
 
