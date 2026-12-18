@@ -8,6 +8,23 @@ for repository releases from `v0.0.1` onward.
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-18
+
+### Added
+
+- Unified admission campaign (#645, ADR-030/ADR-031): answer leases with authorized device takeover and single-holder concurrency proofs, roster admission (Mode B) with durable queue, redeem page and operator console, provisional admission tickets (Mode C), federated launch with LaunchGrant verification and offline recovery handoff (Mode D), and JWS-signed external result delivery with outbox, convergence scan, webhook loop and authenticated Pull API (PRs #1089, #1091, #1093, #1095, #1099, #1101, #1102).
+- Deployment capability presets (ADR-022 Phase 2/3, #678): `PRODUCT_PRESET` (`minimal`/`standard`, default `standard`) resolved at startup with preflight, the `PRODUCT_CAPABILITIES_APPEND` bootstrap channel, and ceiling gates on exam publish, question writes, import judging and the Web authoring surface (PR #1088).
+- Database migrations 0048–0057: unbound candidate identity, roster entities, attempt leases, session recovery, admission cancel terminal state and archive, candidate profile org-user FK, provisional admission, federated launch, external result outbox.
+- New deployment keys with empty-semantic defaults: `PRODUCT_PRESET`, `PRODUCT_CAPABILITIES_APPEND`, `FEDERATION_AUDIENCE`, `EXTERNAL_RESULT_SIGNING_PRIVATE_KEY`/`_ALGORITHM`/`_KID`, `EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS`, and the `EXTERNAL_RESULT_RETRY_BASE_SECONDS`/`_MULTIPLIER`/`_CAP_SECONDS`/`EXTERNAL_RESULT_MAX_ATTEMPTS`/`EXTERNAL_RESULT_SEND_TIMEOUT_MS`/`EXTERNAL_RESULT_SCAN_INTERVAL_MS` delivery tunables.
+
+### Fixed
+
+- A pure candidate's in-progress attempt lease is preserved across relogin instead of being dropped (#1097, PR #1105).
+
+### Internal / infrastructure
+
+- CI runs on every pull request so stacked feature branches get per-commit verdicts before reaching master (PR #1094), with a shared workspace setup composite action.
+
 ## [0.0.17] - 2026-11-23
 
 ### Security
