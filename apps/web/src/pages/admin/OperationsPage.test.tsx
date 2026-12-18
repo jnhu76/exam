@@ -240,8 +240,10 @@ describe("OperationsPage auth-access entry (#1032)", () => {
     expect(
       screen.getByRole("link", { name: "查看权限注册表" }),
     ).toHaveAttribute("href", "/admin/permissions");
-    // A viewer holding the audit capability gets no handoff line.
-    expect(screen.queryByText(/联系 Host Operator/)).not.toBeInTheDocument();
+    // The quantify row carries the stdout handoff for exactly this viewer:
+    // centralized-401/429 quantification is Host Operator work even for Admin.
+    expect(screen.getByText(/会话失效 \/ 集中 401/)).toBeInTheDocument();
+    expect(screen.getByText(/联系 Host Operator/)).toBeInTheDocument();
     // The entry adds no fetches of its own.
     expect(getMock.mock.calls.map((c) => c[0])).toEqual([
       "/api/system/health",
@@ -267,7 +269,10 @@ describe("OperationsPage auth-access entry (#1032)", () => {
     expect(
       screen.queryByRole("link", { name: "查看权限注册表" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByText(/联系 Host Operator/)).toBeInTheDocument();
+    // The quantify row is audit-capability-gated: without it, the handoff
+    // renders exactly once (on the login-failure row).
+    expect(screen.queryByText(/会话失效 \/ 集中 401/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/联系 Host Operator/)).toHaveLength(1);
   });
 
   it("shows the loading chips until the first reads settle", async () => {
@@ -326,13 +331,14 @@ describe("OperationsPage auth-access entry (#1032)", () => {
       screen.queryByRole("link", { name: "打开系统诊断" }),
     ).not.toBeInTheDocument();
     // This capability set holds neither the audit nor the user-read
-    // capability: only the handoff line remains.
+    // capability: only the handoff line remains (once, on the login row).
     expect(
       screen.queryByRole("link", { name: "查看审计日志" }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("link", { name: "查看权限注册表" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByText(/联系 Host Operator/)).toBeInTheDocument();
+    expect(screen.queryByText(/会话失效 \/ 集中 401/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/联系 Host Operator/)).toHaveLength(1);
   });
 });

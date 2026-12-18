@@ -562,9 +562,12 @@ const zhCN = {
         linkSystem: "打开系统诊断",
         perm: "权限边界复核",
         linkPerms: "查看权限注册表",
+        quantify: "会话失效 / 集中 401 / 429 量化",
       },
+      // The no-counters fact follows the #1005 DEFER disposition — issue
+      // provenance stays in this comment, not in operator-facing copy.
       footnote:
-        "本入口不提供 401/403/429 计数（#1005 DEFER）；影响范围量化需按排障手册查询 stdout；匿名事件无组织归属。",
+        "本入口不提供 401/403/429 计数；影响范围量化需按排障手册查询 stdout；匿名事件无组织归属。",
     },
   },
 

@@ -286,10 +286,12 @@ function DiagnosticsRows({ diag }: { diag: DiagnosticsResponse }) {
  * priority: denied > (failed, no snapshot) unavailable > (failed, snapshot
  * kept) degraded > ok. A capability-gated-off source (enabled=false) is
  * 无权访问 without any request; an unsettleable source shows the neutral
- * loading chip. The post-invalidate edge (settled, no snapshot, no failure)
- * is unreachable in practice — the page collapses to the denied state or the
- * session redirects before it can render — and reports 不可用 as the truthful
- * no-presentable-data state.
+ * loading chip. A 401 is NOT 无权访问 — session loss is not a permission
+ * fact; the hook clears its snapshot, so it falls through to 不可用 until
+ * the client-owned login redirect removes the state. The post-invalidate
+ * edge (settled, no snapshot, no failure) is unreachable in practice — the
+ * page collapses to the denied state or the session redirects before it can
+ * render — and reports 不可用 as the truthful no-presentable-data state.
  */
 type AccessChipStatus =
   | "accessOk"
@@ -304,23 +306,27 @@ function accessChipStatus(
 ): AccessChipStatus {
   if (!enabled) return "accessDenied";
   if (!view.settled) return "accessLoading";
-  if (view.failure === "denied" || view.failure === "auth") {
-    return "accessDenied";
-  }
+  if (view.failure === "denied") return "accessDenied";
   if (view.failure !== null) {
     return view.snapshot === null ? "accessUnavailable" : "accessDegraded";
   }
   return view.snapshot === null ? "accessUnavailable" : "accessOk";
 }
 
+/** In-page deep-link label; ui-system's legal weight-emphasized link stack. */
+const GUIDE_LINK_CLASS =
+  "text-primary text-sm font-medium underline-offset-4 hover:underline";
+
 /**
  * Auth & access entry (#1032): the per-source access chips plus the
  * authorized next-step guidance. It renders page-local classification ONLY —
- * no fetches, no counters (#1005 DEFER), no receive-time duplication (the
- * per-source status bars above own that fact). Deep links are gated by the
- * same capabilities as their target routes; a viewer without the audit
- * capability gets the Host Operator handoff line instead (ADR-018 D6 —
- * stdout correlation is host-side work, never an in-window action).
+ * no fetches, no counters (the #1005 DEFER is asserted in the footnote), no
+ * receive-time duplication (the per-source status bars above own that fact).
+ * Deep links are gated by the same capabilities as their target routes. The
+ * Host Operator handoff covers stdout work that is never an in-window action
+ * (ADR-018 D6): a viewer without the audit capability gets it on the
+ * login-failure row; a viewer WITH it gets it on the quantify row — either
+ * way the handoff renders exactly once.
  */
 function AuthAccessSection({
   healthView,
@@ -367,10 +373,7 @@ function AuthAccessSection({
           {"："}
           {canAudit ? (
             <>
-              <Link
-                to={routes.admin.auditLogs}
-                className="text-primary text-sm font-medium underline-offset-4 hover:underline"
-              >
+              <Link to={routes.admin.auditLogs} className={GUIDE_LINK_CLASS}>
                 {t("ops.authAccess.guide.linkAudit")}
               </Link>
               {" · "}
@@ -384,10 +387,7 @@ function AuthAccessSection({
           <li className="type-secondary">
             {t("ops.authAccess.guide.diag")}
             {"："}
-            <Link
-              to={routes.admin.system}
-              className="text-primary text-sm font-medium underline-offset-4 hover:underline"
-            >
+            <Link to={routes.admin.system} className={GUIDE_LINK_CLASS}>
               {t("ops.authAccess.guide.linkSystem")}
             </Link>
           </li>
@@ -396,12 +396,16 @@ function AuthAccessSection({
           <li className="type-secondary">
             {t("ops.authAccess.guide.perm")}
             {"："}
-            <Link
-              to={routes.admin.permissions}
-              className="text-primary text-sm font-medium underline-offset-4 hover:underline"
-            >
+            <Link to={routes.admin.permissions} className={GUIDE_LINK_CLASS}>
               {t("ops.authAccess.guide.linkPerms")}
             </Link>
+          </li>
+        )}
+        {canAudit && (
+          <li className="type-secondary">
+            {t("ops.authAccess.guide.quantify")}
+            {"："}
+            {t("ops.authAccess.guide.handoff")}
           </li>
         )}
       </ul>

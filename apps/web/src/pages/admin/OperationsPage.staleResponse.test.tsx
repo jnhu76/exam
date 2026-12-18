@@ -771,6 +771,11 @@ describe("OperationsPage permission & session matrix (#1032)", () => {
     });
     expect(screen.queryByText("10")).not.toBeInTheDocument();
     expect(screen.queryByText("5 ms")).not.toBeInTheDocument();
+    // The chips classify session loss truthfully (#1032 review fix): both
+    // invalidated sources report no-presentable-data (不可用) — never the
+    // permission label 无权访问, which is a 403 fact.
+    expect(screen.getAllByText("不可用")).toHaveLength(2);
+    expect(screen.queryAllByText("无权访问")).toHaveLength(0);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(45_000);
