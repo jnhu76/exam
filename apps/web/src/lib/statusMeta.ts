@@ -269,6 +269,38 @@ export const statusMeta = {
     tone: "muted",
     icon: HelpCircle,
   },
+  // Operations-overview access family (#1032): the AUTH-ACCESS dimension of
+  // one polled operations source — can the viewer read it at all, and is the
+  // data flowing. Deliberately distinct from the infra* family, which reports
+  // the SERVICE's own state (Redis/DB/worker); these report the viewer's
+  // access to the projection and its delivery health.
+  accessOk: {
+    labelKey: "status.access.ok",
+    tone: "success",
+    icon: CheckCircle2,
+  },
+  accessDegraded: {
+    labelKey: "status.access.degraded",
+    tone: "warning",
+    icon: CircleAlert,
+  },
+  accessDenied: {
+    labelKey: "status.access.denied",
+    tone: "destructive",
+    icon: Ban,
+  },
+  accessUnavailable: {
+    labelKey: "status.access.unavailable",
+    tone: "destructive",
+    icon: XCircle,
+    iconPolicy: "show",
+  },
+  accessLoading: {
+    labelKey: "status.access.loading",
+    tone: "info",
+    icon: LoaderCircle,
+    iconPolicy: "show",
+  },
   active: {
     labelKey: "status.account.active",
     tone: "success",

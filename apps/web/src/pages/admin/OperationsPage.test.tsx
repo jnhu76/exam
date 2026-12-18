@@ -1,7 +1,14 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { permissionsForRole } from "@exam/authz";
+import { Permission, permissionsForRole } from "@exam/authz";
+import type { MeResponse } from "@exam/contracts";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { api } from "@/lib/api";
 import { logger } from "@/lib/logger";
@@ -107,7 +114,10 @@ function mockSurvivingEndpoints() {
   getMock.mockResolvedValueOnce(health()).mockResolvedValueOnce(diag());
 }
 
-async function renderPage(role: "Admin" | "Maintainer" = "Admin") {
+async function renderPage(
+  role: "Admin" | "Maintainer" = "Admin",
+  overrides: Partial<MeResponse> = {},
+) {
   await act(async () => {
     render(
       <MemoryRouter>
@@ -120,6 +130,7 @@ async function renderPage(role: "Admin" | "Maintainer" = "Admin") {
             role,
             organizationId: "org1",
             capabilities: [...permissionsForRole(role)],
+            ...overrides,
           }}
         >
           <OperationsPage />
@@ -196,5 +207,132 @@ describe("OperationsPage", () => {
     expect(
       screen.getByRole("button", { name: "重试诊断读取" }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("OperationsPage auth-access entry (#1032)", () => {
+  beforeEach(() => {
+    getMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders the auth-access section with per-source access chips and the Admin deep links on the happy path", async () => {
+    mockSurvivingEndpoints();
+    await renderPage("Admin");
+
+    await waitFor(() => {
+      expect(screen.getByText("认证与访问")).toBeInTheDocument();
+    });
+    // Both sources settled successfully: both chips read 访问正常.
+    expect(screen.getAllByText("访问正常")).toHaveLength(2);
+    // Deep links into the authorized investigation surfaces.
+    expect(screen.getByRole("link", { name: "查看审计日志" })).toHaveAttribute(
+      "href",
+      "/admin/audit-logs",
+    );
+    expect(screen.getByRole("link", { name: "打开系统诊断" })).toHaveAttribute(
+      "href",
+      "/admin/system",
+    );
+    expect(
+      screen.getByRole("link", { name: "查看权限注册表" }),
+    ).toHaveAttribute("href", "/admin/permissions");
+    // A viewer holding the audit capability gets no handoff line.
+    expect(screen.queryByText(/联系 Host Operator/)).not.toBeInTheDocument();
+    // The entry adds no fetches of its own.
+    expect(getMock.mock.calls.map((c) => c[0])).toEqual([
+      "/api/system/health",
+      "/api/system/diagnostics",
+    ]);
+  });
+
+  it("renders the section for Maintainer: chips stay visible, business links are withheld, the handoff replaces the audit link", async () => {
+    mockSurvivingEndpoints();
+    await renderPage("Maintainer");
+
+    await waitFor(() => {
+      expect(screen.getAllByText("访问正常")).toHaveLength(2);
+    });
+    // Maintainer holds both operational capabilities: the diagnostics link stays.
+    expect(
+      screen.getByRole("link", { name: "打开系统诊断" }),
+    ).toBeInTheDocument();
+    // Business surfaces stay hidden; the handoff line takes the audit slot.
+    expect(
+      screen.queryByRole("link", { name: "查看审计日志" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "查看权限注册表" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/联系 Host Operator/)).toBeInTheDocument();
+  });
+
+  it("shows the loading chips until the first reads settle", async () => {
+    getMock.mockImplementation(() => new Promise(() => {}));
+    await renderPage("Admin");
+
+    expect(screen.getByText("认证与访问")).toBeInTheDocument();
+    // Neither source has settled: neutral loading chips, never 不可用.
+    expect(screen.getAllByText("加载中")).toHaveLength(2);
+    expect(screen.queryByText("不可用")).not.toBeInTheDocument();
+  });
+
+  it("maps a first-read failure to 不可用 and a failed retry over an existing snapshot to 数据降级, per source", async () => {
+    getMock.mockImplementation((path: unknown) => {
+      if (String(path).includes("/api/system/diagnostics")) {
+        return Promise.reject(new Error("diag down"));
+      }
+      return Promise.resolve(health());
+    });
+    await renderPage("Admin");
+
+    await waitFor(() => {
+      expect(screen.getByText("10")).toBeInTheDocument();
+    });
+    // Health settled OK; diagnostics failed its first read with no snapshot.
+    expect(screen.getAllByText("访问正常")).toHaveLength(1);
+    expect(screen.getAllByText("不可用")).toHaveLength(1);
+
+    // A health retry fails AFTER a snapshot exists: that source degrades
+    // (数据降级) while the failed diagnostics source stays 不可用.
+    getMock.mockRejectedValue(new Error("down"));
+    fireEvent.click(screen.getByRole("button", { name: "重试健康读取" }));
+    await waitFor(() => {
+      expect(screen.getAllByText("数据降级")).toHaveLength(1);
+    });
+    expect(screen.queryAllByText("访问正常")).toHaveLength(0);
+    expect(screen.getAllByText("不可用")).toHaveLength(1);
+  });
+
+  it("shows the 无权访问 chip for a source the capability set cannot read, without a request or a diagnostics link", async () => {
+    getMock.mockResolvedValueOnce(health());
+    await renderPage("Admin", { capabilities: [Permission.SystemHealthView] });
+
+    await waitFor(() => {
+      expect(screen.getByText("10")).toBeInTheDocument();
+    });
+    // Health is readable; diagnostics is capability-gated off entirely.
+    expect(screen.getAllByText("访问正常")).toHaveLength(1);
+    expect(screen.getAllByText("无权访问")).toHaveLength(1);
+    expect(
+      getMock.mock.calls.filter((c) =>
+        String(c[0]).includes("/api/system/diagnostics"),
+      ),
+    ).toHaveLength(0);
+    expect(
+      screen.queryByRole("link", { name: "打开系统诊断" }),
+    ).not.toBeInTheDocument();
+    // This capability set holds neither the audit nor the user-read
+    // capability: only the handoff line remains.
+    expect(
+      screen.queryByRole("link", { name: "查看审计日志" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "查看权限注册表" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/联系 Host Operator/)).toBeInTheDocument();
   });
 });
