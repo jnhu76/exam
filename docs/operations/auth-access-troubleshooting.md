@@ -34,11 +34,12 @@ does not require an Exam login is marked **[HOST]**.
 - **`security.authentication` events** — interactive login outcomes with a
   closed `reason` enum (`unknown_organization`, `unknown_user`,
   `disabled_user`, `invalid_password`, `no_active_assignments`,
-  `admin_maintainer_exclusion`, `non_login_role`). Recipe:
-  observability.md §"Login denial reasons".
+  `admin_maintainer_exclusion`, `non_login_role`). Recipe: the
+  "Login denial reasons" entry inside observability.md §"stdout jq
+  recipes" (payload key is `requestId`, not `reqId`).
 - **Audit rows** — `login.failure` / `login.success` and identity
   mutations (`auth.password_reset*`, `user.invitation_accepted`, …) in the
-  `audit_events` table, browsable at `/admin/audit-logs` with
+  `audit_logs` table, browsable at `/admin/audit-logs` with
   action + date + actor filters (Admin only).
 - **Operations entry** — `/admin/operations` 「认证与访问」section: the
   viewer's own access state per source plus pointers into this runbook. It
@@ -65,6 +66,10 @@ Classify by the response the caller saw (code tables: observability.md
 
 ## Scenarios
 
+Each scenario follows the same skeleton — 影响范围 (scope) → 证据定位
+(evidence: `x-request-id` join, `reqId` trace join, or audit rows) → 归因
+(attribution) → UNKNOWN 标注 → 下一步与责任人 (act, per-role):
+
 ### S1 — Interactive login failure (`AUTH_INVALID_CREDENTIALS`)
 
 1. **Scope** [ADMIN]: how many users, since when — filter
@@ -78,16 +83,21 @@ Classify by the response the caller saw (code tables: observability.md
    observability.md — it carries `actorId`, no `reqId`).
 3. **Act**: per-user credential issue → standard reset flow
    (`auth.password_reset_requested` audit trail). Assignment loss → Admin
-   reinstates the role assignment.
+   reinstates the role assignment. The denial WARN for the
+   no-active-assignment case is documented in observability.md §"The
+   no-active-assignment WARN and its missing reqId".
 
-### S2 — Anonymous 401 burst (`AUTH_REQUIRED`)
+### S2 — Anonymous 401, single or burst (`AUTH_REQUIRED`)
 
 The four anonymous exits (missing cookie, invalid/expired JWT, unknown or
-inactive user, `auth_epoch` mismatch) are byte-identical by design. What
-you CAN do:
+inactive user, `auth_epoch` mismatch) are byte-identical by design. A
+single reported 401 and a synchronized burst take the same procedure —
+only the scope step differs. What you CAN do:
 
-1. **Scope** [HOST]: histogram 401s by route template over the window
-   (jq recipe). Correlate timestamps with deploy events.
+1. **Scope** [HOST]: for one caller-reported 401, grep stdout by its
+   `x-request-id` directly; for a suspected burst, histogram 401s by route
+   template over the window (jq recipes). Correlate timestamps with deploy
+   events.
 2. **Distinguish** (bounded): a deployment restart with a changed
    `JWT_SECRET`, or a deactivate/reactivate cycle (epoch bump), produces a
    synchronized burst starting at one timestamp across many users; ambient
@@ -120,7 +130,7 @@ right after a domain/proxy change is the signature.
 ### S5 — Rate limited (`RATE_LIMITED`)
 
 1. **Scope** [HOST]: 429 histogram by route + timestamp (jq recipe).
-2. **NAT check**: if the burst maps to ONE考场 subnet, it is likely the
+2. **NAT check**: if the burst maps to ONE exam-site subnet, it is likely the
    shared-NAT exit IP exhausting the single global `/api` budget
    (`RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` settings leaves); distinguish
    single-site concentration from a site-wide anomaly before touching
@@ -142,7 +152,9 @@ right after a domain/proxy change is the signature.
 
 - Anonymous 401 exits are indistinguishable from logs and responses —
   garbage-credential scans and legitimate epoch-revocation lockouts look
-  identical. Attribution beyond timestamp correlation is UNKNOWN.
+  identical. That is the accepted cost of the #1005 DEFER disposition
+  (unified anonymous surface, observability.md §"Unified anonymous 401
+  surface"); attribution beyond timestamp correlation is UNKNOWN.
 - The `no_active_assignments` WARN carries no `reqId` (root logger) —
   correlation is timestamp-proximity + `actorId` only.
 - There are no 401/403/429 counters; every "how many / how fast" answer is
