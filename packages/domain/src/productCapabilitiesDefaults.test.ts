@@ -70,6 +70,11 @@ describe("deployment preset default capability sets (#645 expectation regression
     for (const capability of STANDARD_DEFAULT_ENABLED) {
       expect(resolved.allows(capability)).toBe(true);
     }
+    // D11.1 default-set regression (ADR-031 :1827): catalog registration of
+    // the external-result capability must not widen the Standard default —
+    // a plain deployment keeps its exact pre-registration effective set.
+    expect(resolved.enabled).not.toContain("integration.external_result");
+    expect(resolved.allows("integration.external_result")).toBe(false);
   });
 
   it("pins the Minimal default configuration and its effective set", () => {
@@ -92,6 +97,10 @@ describe("deployment preset default capability sets (#645 expectation regression
     for (const disabled of STANDARD_ONLY) {
       expect(resolved.allows(disabled)).toBe(false);
     }
+    // D11.1 default-set regression (ADR-031 :1827), Minimal side: the
+    // external-result capability never enters the Minimal default either.
+    expect(resolved.enabled).not.toContain("integration.external_result");
+    expect(resolved.allows("integration.external_result")).toBe(false);
   });
 
   it("keeps caller input ordering from changing either default set", () => {

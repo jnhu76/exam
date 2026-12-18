@@ -252,9 +252,25 @@ export const AuditAction = {
   // the operator's stated basis (D12 :1937).
   AdmissionSessionRecoverPropose: "admission.session.recover.propose",
   AdmissionSessionRecoverApprove: "admission.session.recover.approve",
-  // PR-5 (external result delivery) rows — integration.pull_key.rotate,
-  // integration.result_delivery.dead/.cancel/.requeue, integration.result.pull
-  // — stay OUT of this closed set until their own slice (R3 ruling).
+  // External result delivery dispositions (ADR-031 D12 :1951-1953, #645
+  // PR-5): dead and cancel are emitted by the delivery loop with the
+  // system:external-result-delivery synthetic actor; the requeue is the
+  // operator command on a dead letter (D12 :1949) and the pull-key rotation
+  // the operator command on an issuer's Pull API key (D12 :1942) — both
+  // emitted by the integrationAdmin routes. Each registered in the same
+  // commit as its production emitter (externalResultLoop.ts /
+  // integrationAdmin.ts). The Pull read row (D12 :1951) registers with its
+  // own emitter, the Pull route's read transaction (integrationResults.ts,
+  // #645 C5.9).
+  IntegrationResultDeliveryDead: "integration.result_delivery.dead",
+  IntegrationResultDeliveryCancel: "integration.result_delivery.cancel",
+  IntegrationPullKeyRotate: "integration.pull_key.rotate",
+  IntegrationResultDeliveryRequeue: "integration.result_delivery.requeue",
+  // Pull read (D8.6 :1748-1753 / D12 :1951): actor issuer:<issuerId>,
+  // target the external_issuers row — the audit row IS the record that a
+  // leaked key cannot pull results without a trace. Metadata carries the
+  // query anchors and shape facts, never result content.
+  IntegrationResultPull: "integration.result.pull",
 } as const;
 
 export type AuditActionKey = (typeof AuditAction)[keyof typeof AuditAction];

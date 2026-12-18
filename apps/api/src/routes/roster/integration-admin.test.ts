@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
+import {
+  createPublicKey,
+  createSign,
+  generateKeyPairSync,
+  randomUUID,
+} from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { hashToken } from "@exam/auth/tokens";
@@ -29,7 +34,8 @@ import { createDeferred, type Deferred } from "../../testing/barrier.js";
 /**
  * Integration admin surface (ADR-031 D3.2/D5.1/D5.2/D12, #645 C4.5): the
  * operator-facing federated integration commands — issuer create/update/JIT,
- * the deployment integration read surface (audience half), exam binding
+ * the deployment integration read surface (audience and result-signing
+ * halves), exam binding
  * create/update/revoke, account-less candidate provision, identity
  * bind/unbind, and the two-step privileged rebind.
  *
@@ -42,6 +48,11 @@ import { createDeferred, type Deferred } from "../../testing/barrier.js";
 const ORIGINAL_PRESET = process.env.PRODUCT_PRESET;
 const ORIGINAL_APPEND = process.env.PRODUCT_CAPABILITIES_APPEND;
 const ORIGINAL_AUDIENCE = process.env.FEDERATION_AUDIENCE;
+const ORIGINAL_RESULT_SIGNING_KEY =
+  process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY;
+const ORIGINAL_RESULT_SIGNING_ALG =
+  process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM;
+const ORIGINAL_RESULT_SIGNING_KID = process.env.EXTERNAL_RESULT_SIGNING_KID;
 
 const FIXED_NOW = new Date("2026-06-01T09:00:00.000Z");
 const HOUR_MS = 60 * 60 * 1_000;
@@ -54,6 +65,16 @@ const PRIVATE_PEM = KEY_PAIR.privateKey.export({
 }) as string;
 const PUBLIC_PEM = KEY_PAIR.publicKey.export({
   type: "spki",
+  format: "pem",
+}) as string;
+// Throwaway deployment result-signing key for the external-result ceiling
+// cases (the signing leaves are required once integration.external_result is
+// appended; the key never leaves this test process).
+const RESULT_SIGNING_KEY_PAIR = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+});
+const RESULT_SIGNING_PRIVATE_PEM = RESULT_SIGNING_KEY_PAIR.privateKey.export({
+  type: "pkcs8",
   format: "pem",
 }) as string;
 const OTHER_KEY_PAIR = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -88,6 +109,23 @@ function useFederatedCeiling(): void {
   resetResolvedProductConfigurationForTest();
 }
 
+/**
+ * The full external-result ceiling: `integration.external_result` appended on
+ * top of the file-default set. Appending the capability makes the three
+ * result-signing leaves REQUIRED at config resolution (D3.1 fail-closed), so
+ * this helper sets them too — the private key is a throwaway in-test RSA key.
+ */
+function useExternalResultCeiling(): void {
+  process.env.PRODUCT_CAPABILITIES_APPEND =
+    "admission.roster,attempt.single_device,admission.provisional,admission.federated,integration.external_result";
+  process.env.FEDERATION_AUDIENCE = AUDIENCE;
+  process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY = RESULT_SIGNING_PRIVATE_PEM;
+  process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM = "RS256";
+  process.env.EXTERNAL_RESULT_SIGNING_KID = "integration-admin-result-key";
+  resetRuntimeConfigForTest();
+  resetResolvedProductConfigurationForTest();
+}
+
 function useDefaultCeiling(): void {
   delete process.env.PRODUCT_CAPABILITIES_APPEND;
   delete process.env.PRODUCT_PRESET;
@@ -103,6 +141,18 @@ function restoreEnv(): void {
   else process.env.PRODUCT_CAPABILITIES_APPEND = ORIGINAL_APPEND;
   if (ORIGINAL_AUDIENCE === undefined) delete process.env.FEDERATION_AUDIENCE;
   else process.env.FEDERATION_AUDIENCE = ORIGINAL_AUDIENCE;
+  if (ORIGINAL_RESULT_SIGNING_KEY === undefined)
+    delete process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY;
+  else
+    process.env.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY =
+      ORIGINAL_RESULT_SIGNING_KEY;
+  if (ORIGINAL_RESULT_SIGNING_ALG === undefined)
+    delete process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM;
+  else
+    process.env.EXTERNAL_RESULT_SIGNING_ALGORITHM = ORIGINAL_RESULT_SIGNING_ALG;
+  if (ORIGINAL_RESULT_SIGNING_KID === undefined)
+    delete process.env.EXTERNAL_RESULT_SIGNING_KID;
+  else process.env.EXTERNAL_RESULT_SIGNING_KID = ORIGINAL_RESULT_SIGNING_KID;
   resetRuntimeConfigForTest();
   resetResolvedProductConfigurationForTest();
 }
@@ -549,30 +599,39 @@ describe("issuer management commands (D3.2 :876-923)", () => {
     "creates an issuer from a consistent trust root with a same-transaction audit",
     { timeout: 20_000 },
     async () => {
-      const payload = createIssuerPayload({
-        webhookEndpointUrl: "https://upstream.example.com/exam-events",
-      });
-      const created = await createIssuer(payload);
-      expect(created.statusCode, created.body).toBe(201);
-      const body = created.json();
-      const rows = await ctx.db
-        .select()
-        .from(schema.externalIssuers)
-        .where(eq(schema.externalIssuers.id, body.id));
-      expect(rows).toHaveLength(1);
-      const row = rows[0]!;
-      expect(row.issuerKey).toBe(payload.issuerKey);
-      expect(row.status).toBe("enabled");
-      expect(row.allowJit).toBe(false);
-      expect(row.algorithm).toBe("RS256");
-      expect(row.keyFingerprint).toBe(hashToken(payload.publicKey as string));
-      expect(row.webhookEndpointUrl).toBe(payload.webhookEndpointUrl);
+      // Configuring a webhook endpoint is a NEW integration.external_result
+      // commitment (D11.1 :1817-1820), so this create carries the full
+      // external-result ceiling; the issuer itself only needs
+      // admission.federated (pinned by the ceiling-refusal case below).
+      useExternalResultCeiling();
+      try {
+        const payload = createIssuerPayload({
+          webhookEndpointUrl: "https://upstream.example.com/exam-events",
+        });
+        const created = await createIssuer(payload);
+        expect(created.statusCode, created.body).toBe(201);
+        const body = created.json();
+        const rows = await ctx.db
+          .select()
+          .from(schema.externalIssuers)
+          .where(eq(schema.externalIssuers.id, body.id));
+        expect(rows).toHaveLength(1);
+        const row = rows[0]!;
+        expect(row.issuerKey).toBe(payload.issuerKey);
+        expect(row.status).toBe("enabled");
+        expect(row.allowJit).toBe(false);
+        expect(row.algorithm).toBe("RS256");
+        expect(row.keyFingerprint).toBe(hashToken(payload.publicKey as string));
+        expect(row.webhookEndpointUrl).toBe(payload.webhookEndpointUrl);
 
-      await ctx.drainAuditWritesStrict();
-      const audits = await auditRows("integration.issuer.create");
-      const ours = audits.filter((entry) => entry.targetId === body.id);
-      expect(ours).toHaveLength(1);
-      expect(ours[0]!.actorId).toBe(ctx.admin.id);
+        await ctx.drainAuditWritesStrict();
+        const audits = await auditRows("integration.issuer.create");
+        const ours = audits.filter((entry) => entry.targetId === body.id);
+        expect(ours).toHaveLength(1);
+        expect(ours[0]!.actorId).toBe(ctx.admin.id);
+      } finally {
+        useFederatedCeiling();
+      }
     },
   );
 
@@ -631,40 +690,48 @@ describe("issuer management commands (D3.2 :876-923)", () => {
   });
 
   it("updates display name and webhook endpoint through the same validation point", async () => {
-    const issuer = await seedIssuer();
-    const updated = await ctx.app.inject({
-      method: "PATCH",
-      url: `/api/integration/issuers/${issuer.issuerId}`,
-      payload: {
-        displayName: "Renamed Upstream",
-        webhookEndpointUrl: "https://upstream.example.com/v2/events",
-      },
-      ...adminCookies(),
-    });
-    expect(updated.statusCode, updated.body).toBe(200);
-    const rows = await ctx.db
-      .select()
-      .from(schema.externalIssuers)
-      .where(eq(schema.externalIssuers.id, issuer.issuerId));
-    expect(rows[0]!.displayName).toBe("Renamed Upstream");
-    expect(rows[0]!.webhookEndpointUrl).toBe(
-      "https://upstream.example.com/v2/events",
-    );
+    // The webhook reconfiguration is a NEW integration.external_result
+    // commitment (D11.1 :1817-1820); renaming alone stays available under any
+    // ceiling (R2).
+    useExternalResultCeiling();
+    try {
+      const issuer = await seedIssuer();
+      const updated = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/integration/issuers/${issuer.issuerId}`,
+        payload: {
+          displayName: "Renamed Upstream",
+          webhookEndpointUrl: "https://upstream.example.com/v2/events",
+        },
+        ...adminCookies(),
+      });
+      expect(updated.statusCode, updated.body).toBe(200);
+      const rows = await ctx.db
+        .select()
+        .from(schema.externalIssuers)
+        .where(eq(schema.externalIssuers.id, issuer.issuerId));
+      expect(rows[0]!.displayName).toBe("Renamed Upstream");
+      expect(rows[0]!.webhookEndpointUrl).toBe(
+        "https://upstream.example.com/v2/events",
+      );
 
-    await ctx.drainAuditWritesStrict();
-    const audits = await auditRows("integration.issuer.update");
-    expect(
-      audits.some((entry) => entry.targetId === issuer.issuerId),
-      "issuer update must carry its own audit row",
-    ).toBe(true);
+      await ctx.drainAuditWritesStrict();
+      const audits = await auditRows("integration.issuer.update");
+      expect(
+        audits.some((entry) => entry.targetId === issuer.issuerId),
+        "issuer update must carry its own audit row",
+      ).toBe(true);
 
-    const invalid = await ctx.app.inject({
-      method: "PATCH",
-      url: `/api/integration/issuers/${issuer.issuerId}`,
-      payload: { webhookEndpointUrl: "https://evil@example.com/hook" },
-      ...adminCookies(),
-    });
-    expect(invalid.statusCode, invalid.body).toBe(400);
+      const invalid = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/integration/issuers/${issuer.issuerId}`,
+        payload: { webhookEndpointUrl: "https://evil@example.com/hook" },
+        ...adminCookies(),
+      });
+      expect(invalid.statusCode, invalid.body).toBe(400);
+    } finally {
+      useFederatedCeiling();
+    }
   });
 
   it("grants and revokes issuer-level JIT with before/after metadata (D3.2 :887)", async () => {
@@ -719,6 +786,79 @@ describe("issuer management commands (D3.2 :876-923)", () => {
   });
 });
 
+describe("external result webhook ceiling (D11.1 :1817-1820, #645 PR-5)", () => {
+  // ADR-031 D11.1: configuring an issuer's webhook_endpoint_url is a NEW
+  // product commitment under `integration.external_result`, so the write
+  // guard joins the authoritative admissionCapabilityGuard family (the same
+  // same-shaped assert discipline as roster/provisional/federated) and both
+  // issuer write paths consume it beside their existing family calls. The
+  // deployment ceiling is deployment-level (not an actor permission): a
+  // ceiling that omits the capability refuses the configuration even for a
+  // full-permission Admin, naming the capability.
+  it(
+    "refuses webhook endpoint configuration when the ceiling omits integration.external_result (create and PATCH)",
+    { timeout: 20_000 },
+    async () => {
+      // The file-default ceiling admits admission.federated but NOT
+      // integration.external_result — registration alone never widens
+      // behavior (EXSEM-19).
+      useFederatedCeiling();
+      try {
+        const created = await createIssuer(
+          createIssuerPayload({
+            webhookEndpointUrl: "https://upstream.example.com/exam-events",
+          }),
+        );
+        expect(created.statusCode, created.body).toBe(400);
+        expect(created.json().error.code).toBe("VALIDATION_ERROR");
+        expect(created.json().error.details).toMatchObject({
+          capability: "integration.external_result",
+        });
+
+        // PATCH carries the same commitment through the same guard family.
+        const issuer = await seedIssuer();
+        const patched = await ctx.app.inject({
+          method: "PATCH",
+          url: `/api/integration/issuers/${issuer.issuerId}`,
+          payload: {
+            webhookEndpointUrl: "https://upstream.example.com/exam-events",
+          },
+          ...adminCookies(),
+        });
+        expect(patched.statusCode, patched.body).toBe(400);
+        expect(patched.json().error.code).toBe("VALIDATION_ERROR");
+        expect(patched.json().error.details).toMatchObject({
+          capability: "integration.external_result",
+        });
+        const rows = await ctx.db
+          .select()
+          .from(schema.externalIssuers)
+          .where(eq(schema.externalIssuers.id, issuer.issuerId));
+        expect(rows[0]!.webhookEndpointUrl).toBeNull();
+      } finally {
+        useFederatedCeiling();
+      }
+    },
+  );
+
+  it("admits webhook endpoint configuration once the ceiling admits integration.external_result", async () => {
+    useExternalResultCeiling();
+    try {
+      const created = await createIssuer(
+        createIssuerPayload({
+          webhookEndpointUrl: "https://upstream.example.com/exam-events",
+        }),
+      );
+      expect(created.statusCode, created.body).toBe(201);
+      expect(created.json().webhookEndpointUrl).toBe(
+        "https://upstream.example.com/exam-events",
+      );
+    } finally {
+      useFederatedCeiling();
+    }
+  });
+});
+
 describe("deployment integration info read surface (D3.2 :896)", () => {
   it("returns the federation audience and writes no audit row", async () => {
     const before = await integrationAuditCount();
@@ -745,6 +885,60 @@ describe("deployment integration info read surface (D3.2 :896)", () => {
       ...teacherCookies(),
     });
     expect(teacher.statusCode, teacher.body).toBe(403);
+  });
+
+  it("exposes the result signing public key, algorithm and kid under the external-result ceiling", async () => {
+    useExternalResultCeiling();
+    try {
+      const read = await ctx.app.inject({
+        method: "GET",
+        url: "/api/integration/deployment",
+        ...adminCookies(),
+      });
+      expect(read.statusCode, read.body).toBe(200);
+      const body = read.json();
+      // D8.5 :1680-1681: the upstream integration selects the verification
+      // key by kid out of its trusted public-key set, so the operator must
+      // be able to read the public key, algorithm and kid out of the
+      // product to hand them upstream.
+      expect(body.resultSigning).toMatchObject({
+        alg: "RS256",
+        kid: "integration-admin-result-key",
+      });
+      expect(typeof body.resultSigning?.publicKey).toBe("string");
+      // The exposed key must parse and be the exact public counterpart of
+      // the configured signing private key (derived at read time from the
+      // same configured material), and the response must never carry the
+      // private half (D12 :1957-1961).
+      const parsed = createPublicKey(body.resultSigning.publicKey);
+      const exposedDer = parsed.export({ type: "spki", format: "der" });
+      const expectedDer = createPublicKey(RESULT_SIGNING_PRIVATE_PEM).export({
+        type: "spki",
+        format: "der",
+      });
+      expect(Buffer.compare(exposedDer as Buffer, expectedDer as Buffer)).toBe(
+        0,
+      );
+      const serialized = JSON.stringify(body);
+      expect(serialized).not.toContain(RESULT_SIGNING_PRIVATE_PEM.trim());
+      expect(serialized).not.toContain("PRIVATE KEY");
+    } finally {
+      useFederatedCeiling();
+    }
+  });
+
+  it("returns resultSigning null without the external-result ceiling", async () => {
+    // The route stays usable for deployments that never appended the
+    // capability: no result-signing configuration exists, so the additive
+    // field is null rather than an error.
+    useFederatedCeiling();
+    const read = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/deployment",
+      ...adminCookies(),
+    });
+    expect(read.statusCode, read.body).toBe(200);
+    expect(read.json().resultSigning).toBeNull();
   });
 });
 
@@ -1797,5 +1991,380 @@ describe("two-phase identity rebind (D5.1 :1107-1141)", () => {
 
     const approved = await approveViaReviewer(fixture.requestId);
     expect(approved.statusCode, approved.body).toBe(409);
+  });
+});
+
+// ── C5.8: external-result admin commands (D3.2 :886/:895, D8.4, D8.6, D12) ──
+//
+// RED: the three routes (pull-key rotation, the delivery diagnostics read
+// face, dead-letter requeue) do not exist and nothing is registered in
+// ROUTE_PERMISSION_REGISTRY, so every command below fails today with the
+// canonical unmatched-request 404. The assertions are the command contracts
+// the green implementation must satisfy.
+
+const OUTBOX_PAYLOAD_MARKER = "external-result-admin-secret-payload";
+
+/**
+ * Seeds one CHECK-valid external_result_outbox row directly (diagnostics /
+ * requeue fixtures start from any status without walking the delivery loop).
+ */
+async function seedOutboxDelivery(input: {
+  issuerId: string;
+  organizationId?: string;
+  status?: "pending" | "retry_wait" | "sent" | "dead" | "cancelled";
+  attemptCount?: number;
+  payload?: Record<string, unknown>;
+}): Promise<string> {
+  const status = input.status ?? "pending";
+  const now = new Date();
+  const dead = status === "dead";
+  const sent = status === "sent";
+  const retryWait = status === "retry_wait";
+  const cancelled = status === "cancelled";
+  const [row] = await ctx.db
+    .insert(schema.externalResultOutbox)
+    .values({
+      id: randomUUID(),
+      organizationId: input.organizationId ?? ctx.org.id,
+      issuerId: input.issuerId,
+      payload: input.payload ?? { marker: OUTBOX_PAYLOAD_MARKER },
+      externalSubject: `subject-${randomUUID().slice(0, 10)}`,
+      externalExamKey: `exam-key-${randomUUID().slice(0, 8)}`,
+      attemptNo: 1,
+      resultVersion: 1,
+      status,
+      attemptCount: input.attemptCount ?? 0,
+      maxAttempts: 24,
+      lockedAt: null,
+      lockedBy: null,
+      nextAttemptAt: retryWait ? new Date(now.getTime() + 60_000) : null,
+      sentAt: sent ? now : null,
+      lastStatusCode: null,
+      lastError: dead ? "upstream_5xx" : null,
+      cancelReason: cancelled ? "exam_binding_revoked" : null,
+      createdAt: now,
+      updatedAt: now,
+    } as never)
+    .returning();
+  return row!.id;
+}
+
+describe("pull API key rotation (D3.2 :886, D8.6, #645 PR-5 C5.8)", () => {
+  function rotatePullKey(issuerId: string) {
+    return ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/issuers/${issuerId}/pull-key-rotate`,
+      payload: {},
+      ...adminCookies(),
+    });
+  }
+
+  it(
+    "returns the plaintext key exactly once, stores only its digest, and retires the previous key",
+    { timeout: 20_000 },
+    async () => {
+      const previousKey = "previous-pull-key-8f2c1a94b7d6e5304c9a1b2c";
+      const issuer = await createExternalIssuerRepo(ctx.db).create(
+        tenantCtx(),
+        {
+          issuerKey: `pullkey-${randomUUID().slice(0, 12)}`,
+          displayName: "Pull Key Upstream",
+          algorithm: "RS256",
+          publicKey: PUBLIC_PEM,
+          keyFingerprint: hashToken(PUBLIC_PEM),
+          resultApiKeyDigest: hashToken(previousKey),
+        },
+      );
+
+      const rotated = await rotatePullKey(issuer.id);
+      expect(rotated.statusCode, rotated.body).toBe(200);
+
+      // The plaintext comes back in the ONE response that ever shows it, as a
+      // high-entropy token (范式同票据: 256-bit generateToken).
+      const apiKey = rotated.json().apiKey as string;
+      expect(typeof apiKey).toBe("string");
+      expect(apiKey.length).toBeGreaterThanOrEqual(40);
+      expect(apiKey).toMatch(/^[A-Za-z0-9_-]+$/);
+      expect(rotated.body).toContain(apiKey);
+
+      // Only the SHA-256 digest is stored, and it is the NEW key's digest —
+      // the previous key's digest is replaced, so the old plaintext no longer
+      // matches anything (its consuming auth boundary is the C5.9 Pull
+      // route; the digest swap here IS the invalidation).
+      const rows = await ctx.db
+        .select()
+        .from(schema.externalIssuers)
+        .where(eq(schema.externalIssuers.id, issuer.id));
+      expect(rows[0]!.resultApiKeyDigest).toBe(hashToken(apiKey));
+      expect(rows[0]!.resultApiKeyDigest).not.toBe(hashToken(previousKey));
+      expect(rows[0]!.resultApiKeyDigest).not.toBe(apiKey);
+
+      // The response body never carries the digest either.
+      expect(rotated.body).not.toContain(rows[0]!.resultApiKeyDigest!);
+
+      // The D12 row (:1942) names the rotation, never the key or its digest.
+      await ctx.drainAuditWritesStrict();
+      const audits = await auditRows("integration.pull_key.rotate");
+      const ours = audits.filter((entry) => entry.targetId === issuer.id);
+      expect(ours).toHaveLength(1);
+      expect(ours[0]!.actorId).toBe(ctx.admin.id);
+      const metadata = JSON.stringify(ours[0]!.metadata);
+      expect(metadata).not.toContain(apiKey);
+      expect(metadata).not.toContain(rows[0]!.resultApiKeyDigest!);
+    },
+  );
+
+  it("is gated by IntegrationPullKeyManage (401 anonymous, 403 staff) and 404s on unknown issuers", async () => {
+    const issuer = await seedIssuer();
+
+    const anonymous = await ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/issuers/${issuer.issuerId}/pull-key-rotate`,
+      payload: {},
+    });
+    expect(anonymous.statusCode).toBe(401);
+
+    const teacher = await ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/issuers/${issuer.issuerId}/pull-key-rotate`,
+      payload: {},
+      ...teacherCookies(),
+    });
+    expect(teacher.statusCode, teacher.body).toBe(403);
+
+    const missing = await rotatePullKey(randomUUID());
+    expect(missing.statusCode, missing.body).toBe(404);
+  });
+});
+
+describe("result delivery diagnostics (D8.4 :1643-1644, #645 PR-5 C5.8)", () => {
+  it("lists the org's delivery rows with issuer/status filters and never echoes the payload", async () => {
+    const issuerA = await seedIssuer();
+    const issuerB = await seedIssuer();
+    const deadId = await seedOutboxDelivery({
+      issuerId: issuerA.issuerId,
+      status: "dead",
+      attemptCount: 24,
+    });
+    const pendingId = await seedOutboxDelivery({
+      issuerId: issuerA.issuerId,
+      status: "pending",
+    });
+    const otherIssuerDeadId = await seedOutboxDelivery({
+      issuerId: issuerB.issuerId,
+      status: "dead",
+    });
+    const crossOrgIssuer = await createExternalIssuerRepo(ctx.db).create(
+      tenantCtx(otherOrgId),
+      {
+        issuerKey: `other-org-${randomUUID().slice(0, 10)}`,
+        displayName: "Other Org Upstream",
+        algorithm: "RS256",
+        publicKey: PUBLIC_PEM,
+        keyFingerprint: hashToken(PUBLIC_PEM),
+      },
+    );
+    const crossOrgId = await seedOutboxDelivery({
+      issuerId: crossOrgIssuer.id,
+      organizationId: otherOrgId,
+      status: "dead",
+    });
+
+    const listed = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/result-deliveries",
+      ...adminCookies(),
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const rows = listed.json() as Array<Record<string, unknown>>;
+    const ids = rows.map((row) => row.id).sort();
+    expect(ids).toContain(deadId);
+    expect(ids).toContain(pendingId);
+    expect(ids).toContain(otherIssuerDeadId);
+    // Cross-org deliveries are unreachable — no existence leak (D8.6).
+    expect(ids).not.toContain(crossOrgId);
+
+    // The dead row carries the operator facts (D8.4: dead letters are VISIBLE
+    // — the console must be able to show the charge and the failure class).
+    const deadRow = rows.find((row) => row.id === deadId)!;
+    expect(deadRow.status).toBe("dead");
+    expect(deadRow.attemptCount).toBe(24);
+
+    // status filter: the dead-letter view.
+    const deadOnly = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/result-deliveries?status=dead",
+      ...adminCookies(),
+    });
+    expect(deadOnly.statusCode, deadOnly.body).toBe(200);
+    expect(
+      (deadOnly.json() as Array<{ id: string }>).map((row) => row.id).sort(),
+    ).toEqual([deadId, otherIssuerDeadId].sort());
+
+    // issuer filter.
+    const issuerRows = await ctx.app.inject({
+      method: "GET",
+      url: `/api/integration/result-deliveries?issuerId=${issuerB.issuerId}`,
+      ...adminCookies(),
+    });
+    expect(issuerRows.statusCode, issuerRows.body).toBe(200);
+    expect(
+      (issuerRows.json() as Array<{ id: string }>).map((row) => row.id).sort(),
+    ).toEqual([otherIssuerDeadId].sort());
+
+    // The read window is bounded: limit caps the newest-first list (the repo
+    // clamps to [1, 100]), so the console never serializes the org's whole
+    // delivery history.
+    const windowed = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/result-deliveries?limit=2",
+      ...adminCookies(),
+    });
+    expect(windowed.statusCode, windowed.body).toBe(200);
+    expect(windowed.json() as unknown[]).toHaveLength(2);
+
+    // The controlled projection never echoes the payload snapshot.
+    expect(listed.body).not.toContain(OUTBOX_PAYLOAD_MARKER);
+  });
+
+  it("is gated by IntegrationResultDeliveryView (401 anonymous, 403 staff) and writes no audit row", async () => {
+    const before = await integrationAuditCount();
+    const read = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/result-deliveries",
+      ...adminCookies(),
+    });
+    expect(read.statusCode, read.body).toBe(200);
+    await ctx.drainAuditWritesStrict();
+    expect(await integrationAuditCount()).toBe(before);
+
+    const anonymous = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/result-deliveries",
+    });
+    expect(anonymous.statusCode).toBe(401);
+
+    const teacher = await ctx.app.inject({
+      method: "GET",
+      url: "/api/integration/result-deliveries",
+      ...teacherCookies(),
+    });
+    expect(teacher.statusCode, teacher.body).toBe(403);
+  });
+});
+
+describe("dead letter requeue (D8.4 :1645-1646, D12 :1949, #645 PR-5 C5.8)", () => {
+  function requeue(deliveryId: string) {
+    return ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/result-deliveries/${deliveryId}/requeue`,
+      payload: {},
+      ...adminCookies(),
+    });
+  }
+
+  it("resets a dead delivery to pending and audits the operator command", async () => {
+    const issuer = await seedIssuer();
+    const deliveryId = await seedOutboxDelivery({
+      issuerId: issuer.issuerId,
+      status: "dead",
+      attemptCount: 24,
+    });
+
+    const requeued = await requeue(deliveryId);
+    expect(requeued.statusCode, requeued.body).toBe(200);
+
+    const rows = await ctx.db
+      .select()
+      .from(schema.externalResultOutbox)
+      .where(eq(schema.externalResultOutbox.id, deliveryId));
+    expect(rows[0]!.status).toBe("pending");
+    expect(rows[0]!.lockedAt).toBeNull();
+    expect(rows[0]!.lockedBy).toBeNull();
+    expect(rows[0]!.nextAttemptAt).toBeNull();
+    // The claim charge stands — requeue re-arms the row, it does not reset
+    // the bounded-retry budget (D8.4 :1641 attempts ceiling).
+    expect(rows[0]!.attemptCount).toBe(24);
+
+    // D12 :1949: the actor is the OPERATOR, the row names the delivery and
+    // its charge; exactly one audit row composes with the transition.
+    await ctx.drainAuditWritesStrict();
+    const audits = await auditRows("integration.result_delivery.requeue");
+    const ours = audits.filter((entry) => entry.targetId === deliveryId);
+    expect(ours).toHaveLength(1);
+    expect(ours[0]!.actorId).toBe(ctx.admin.id);
+    expect(ours[0]!.metadata).toMatchObject({
+      deliveryId,
+      issuerId: issuer.issuerId,
+      attemptCount: 24,
+    });
+  });
+
+  it("is gated by IntegrationResultDeliveryRequeue (401 anonymous, 403 staff)", async () => {
+    const issuer = await seedIssuer();
+    const deliveryId = await seedOutboxDelivery({
+      issuerId: issuer.issuerId,
+      status: "dead",
+    });
+
+    const anonymous = await ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/result-deliveries/${deliveryId}/requeue`,
+      payload: {},
+    });
+    expect(anonymous.statusCode).toBe(401);
+
+    const teacher = await ctx.app.inject({
+      method: "POST",
+      url: `/api/integration/result-deliveries/${deliveryId}/requeue`,
+      payload: {},
+      ...teacherCookies(),
+    });
+    expect(teacher.statusCode, teacher.body).toBe(403);
+
+    // The gate is real: neither probe moved the row.
+    const rows = await ctx.db
+      .select()
+      .from(schema.externalResultOutbox)
+      .where(eq(schema.externalResultOutbox.id, deliveryId));
+    expect(rows[0]!.status).toBe("dead");
+  });
+
+  it("404s on unknown or cross-org deliveries and 409s on non-dead rows", async () => {
+    const issuer = await seedIssuer();
+    const pendingId = await seedOutboxDelivery({
+      issuerId: issuer.issuerId,
+      status: "pending",
+    });
+
+    const missing = await requeue(randomUUID());
+    expect(missing.statusCode, missing.body).toBe(404);
+
+    const crossOrgIssuer = await createExternalIssuerRepo(ctx.db).create(
+      tenantCtx(otherOrgId),
+      {
+        issuerKey: `other-org-${randomUUID().slice(0, 10)}`,
+        displayName: "Other Org Upstream",
+        algorithm: "RS256",
+        publicKey: PUBLIC_PEM,
+        keyFingerprint: hashToken(PUBLIC_PEM),
+      },
+    );
+    const crossOrgId = await seedOutboxDelivery({
+      issuerId: crossOrgIssuer.id,
+      organizationId: otherOrgId,
+      status: "dead",
+    });
+    const crossOrg = await requeue(crossOrgId);
+    expect(crossOrg.statusCode, crossOrg.body).toBe(404);
+
+    // Only dead rows requeue — a live row is a state conflict, not a requeue.
+    const live = await requeue(pendingId);
+    expect(live.statusCode, live.body).toBe(409);
+    const rows = await ctx.db
+      .select()
+      .from(schema.externalResultOutbox)
+      .where(eq(schema.externalResultOutbox.id, pendingId));
+    expect(rows[0]!.status).toBe("pending");
   });
 });

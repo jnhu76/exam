@@ -33,6 +33,7 @@ import admissionRedemptionRoutes from "./admissionRedemption.js";
 import admissionRecoveryRoutes from "./admissionRecovery.js";
 import federationRoutes from "./federation.js";
 import integrationAdminRoutes from "./integrationAdmin.js";
+import { integrationResultsRoutes } from "./integrationResults.js";
 import { registerCapacityResearchRoutes } from "./capacityResearch.js";
 
 /**
@@ -96,6 +97,9 @@ export async function registerApiRouteModules(
   // commands for issuer trust roots, exam bindings, federated candidate
   // provisioning, identity binding and the two-step rebind.
   await api.register(integrationAdminRoutes);
+  // External-result Pull surface (ADR-031 D8.6, #645 C5.9): the issuer's
+  // authenticated result read — Bearer-key principal, no capability gate.
+  await api.register(integrationResultsRoutes);
 
   // RESEARCH ONLY (#550): mounts nothing unless CAPACITY_RESEARCH=1.
   registerCapacityResearchRoutes(api);

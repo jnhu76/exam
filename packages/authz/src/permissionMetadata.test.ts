@@ -37,6 +37,24 @@ describe("permission metadata — exhaustive projection", () => {
     ).toBe("exam");
   });
 
+  it("registers the external-result admin keys in the integration category (ADR-031 D3.2, #645 C5.8)", () => {
+    // The C5.8 catalog keys (D3.2 :886 pull keys, :895 delivery view/requeue)
+    // join the PR-4 integration grouping (:222-251 precedent).
+    const keys = [
+      Permission.IntegrationPullKeyManage,
+      Permission.IntegrationResultDeliveryView,
+      Permission.IntegrationResultDeliveryRequeue,
+    ];
+    expect(Object.keys(PERMISSION_METADATA)).toEqual(
+      expect.arrayContaining(keys),
+    );
+    for (const key of keys) {
+      expect(PERMISSION_METADATA[key]).toEqual({
+        category: PermissionCategory.Integration,
+      });
+    }
+  });
+
   it("groups by the ADR §4.1–4.13 domains (spot check)", () => {
     expect(PERMISSION_METADATA[Permission.AuditLogView].category).toBe("user");
     expect(PERMISSION_METADATA[Permission.ExamEnrollmentManage].category).toBe(

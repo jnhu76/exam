@@ -76,12 +76,22 @@ describe("composition root default projections (#645 expectation regression)", (
     expect(resolved.presentation).toBe("standard");
     expect(resolved.enabled).toEqual(STANDARD_DEFAULT_ENABLED);
 
+    // D11.1 default-set regression (ADR-031 :1827): registering the
+    // external-result capability must not widen the default composition
+    // root resolution — a deployment that never appends it keeps the exact
+    // pre-registration projection (and cannot make its NEW commitments).
+    expect(resolved.enabled).not.toContain("integration.external_result");
+    expect(resolved.allows("integration.external_result")).toBe(false);
+
     // The Web-visible projection (GET /system/public-config consumes this).
     expect(getProductCapabilityProjection()).toEqual({
       revision: 1,
       presentation: "standard",
       enabled: [...STANDARD_DEFAULT_ENABLED],
     });
+    expect(getProductCapabilityProjection().enabled).not.toContain(
+      "integration.external_result",
+    );
   });
 
   it("projects the Minimal default resolution (PRODUCT_PRESET=minimal)", () => {
@@ -91,10 +101,17 @@ describe("composition root default projections (#645 expectation regression)", (
     expect(resolved.presentation).toBe("minimal");
     expect(resolved.enabled).toEqual(MINIMAL_DEFAULT_ENABLED);
 
+    // D11.1 default-set regression (ADR-031 :1827), Minimal side.
+    expect(resolved.enabled).not.toContain("integration.external_result");
+    expect(resolved.allows("integration.external_result")).toBe(false);
+
     expect(getProductCapabilityProjection()).toEqual({
       revision: 1,
       presentation: "minimal",
       enabled: [...MINIMAL_DEFAULT_ENABLED],
     });
+    expect(getProductCapabilityProjection().enabled).not.toContain(
+      "integration.external_result",
+    );
   });
 });

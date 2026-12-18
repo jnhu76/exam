@@ -3176,6 +3176,162 @@ export const launchGrants = pgTable(
 );
 
 /**
+ * Status closed set for the external-result delivery outbox (ADR-031
+ * D8.4). Mirrors the email outbox's five delivery states plus `cancelled`,
+ * the terminal disposition for a revoked authorization basis
+ * ('exam_binding_revoked' | 'identity_binding_unbound').
+ */
+export type ExternalResultOutboxStatus =
+  | "pending"
+  | "processing"
+  | "retry_wait"
+  | "sent"
+  | "dead"
+  | "cancelled";
+
+/**
+ * External-result delivery outbox (ADR-031 D8.4, #645): one row per
+ * delivery of a candidate result to an external issuer. The state machine
+ * and constraints mirror `email_outbox`; the database is the only delivery
+ * authority (no Redis/MQ involvement).
+ *
+ * INVARIANT: the delivery identity is the six-column UNIQUE key
+ * (organizationId, issuerId, externalExamKey, externalSubject, attemptNo,
+ * resultVersion) — D8.3 rules out a separate hash/idempotency key — and
+ * `id` doubles as the deliveryId (the Webhook JWS jti). `payload` is the
+ * canonical projection snapshot (D8.2), frozen at enqueue time and never
+ * rewritten: retries and requeues send the same payload and deliveryId.
+ *
+ * `cancelled` rows always carry a `cancelReason`
+ * ('exam_binding_revoked' | 'identity_binding_unbound') and never hold a
+ * lock (CHECK backstops); `due` becoming true again re-arms them to
+ * `pending` on the same unique key without changing payload or deliveryId
+ * (D8.4). There is no attempt_id column: the row references the attempt
+ * only through the frozen external identity members (D8.2 keeps internal
+ * UUIDs out of the projection).
+ */
+export const externalResultOutbox = pgTable(
+  "external_result_outbox",
+  {
+    id: id(),
+    organizationId: organizationId().references(() => organizations.id),
+    issuerId: text("issuer_id")
+      .notNull()
+      .references(() => externalIssuers.id),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    externalSubject: text("external_subject").notNull(),
+    externalExamKey: text("external_exam_key").notNull(),
+    attemptNo: integer("attempt_no").notNull(),
+    resultVersion: integer("result_version").notNull(),
+    status: text("status").$type<ExternalResultOutboxStatus>().notNull(),
+    attemptCount: integer("attempt_count").notNull(),
+    maxAttempts: integer("max_attempts").notNull(),
+    lockedAt: timestamp("locked_at", { withTimezone: true, mode: "date" }),
+    lockedBy: text("locked_by"),
+    nextAttemptAt: timestamp("next_attempt_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    sentAt: timestamp("sent_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    lastStatusCode: integer("last_status_code"),
+    lastError: text("last_error"),
+    cancelReason: text("cancel_reason"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    // Worker's primary query: due pending/retry_wait rows, oldest first,
+    // within an org (email_outbox claim shape).
+    index("external_result_outbox_org_status_retry_idx").on(
+      table.organizationId,
+      table.status,
+      table.nextAttemptAt,
+    ),
+    // Recovery query: abandoned processing rows (locked_at cutoff).
+    index("external_result_outbox_org_status_locked_at_idx").on(
+      table.organizationId,
+      table.status,
+      table.lockedAt,
+    ),
+    // Per-issuer in-flight count for the D8.4 claim-side concurrency cap:
+    // the claim query counts processing rows per issuer through this partial
+    // index (a filtered count, not a per-issuer lock).
+    index("external_result_outbox_issuer_processing_idx")
+      .on(table.issuerId)
+      .where(sql`"status" = 'processing'`),
+    // The delivery identity (D8.3/D8.4): one delivery per (org, issuer,
+    // exam key, subject, attempt, result version). Unlike the 0056
+    // federation tables this table has NO (organization_id, id) unique
+    // index — D13-7 lists no org-composite foreign key targeting it.
+    uniqueIndex("external_result_outbox_delivery_identity_unique").on(
+      table.organizationId,
+      table.issuerId,
+      table.externalExamKey,
+      table.externalSubject,
+      table.attemptNo,
+      table.resultVersion,
+    ),
+    // State machine CHECK constraints (database backstop, email_outbox
+    // shapes plus the D8.4 cancelled disposition).
+    check(
+      "external_result_outbox_status_check",
+      sql`${table.status} IN ('pending','processing','retry_wait','sent','dead','cancelled')`,
+    ),
+    check(
+      "external_result_outbox_attempt_count_check",
+      sql`${table.attemptCount} >= 0`,
+    ),
+    check(
+      "external_result_outbox_max_attempts_check",
+      sql`${table.maxAttempts} >= 1`,
+    ),
+    check(
+      "external_result_outbox_processing_must_have_lock",
+      sql`
+      (${table.status} <> 'processing') OR (${table.lockedAt} IS NOT NULL AND ${table.lockedBy} IS NOT NULL)
+    `,
+    ),
+    check(
+      "external_result_outbox_retry_wait_must_have_next",
+      sql`
+      (${table.status} <> 'retry_wait') OR (${table.nextAttemptAt} IS NOT NULL)
+    `,
+    ),
+    check(
+      "external_result_outbox_sent_must_have_sent_at",
+      sql`
+      (${table.status} <> 'sent') OR (${table.sentAt} IS NOT NULL)
+    `,
+    ),
+    check(
+      "external_result_outbox_dead_must_have_error",
+      sql`
+      (${table.status} <> 'dead') OR (${table.lastError} IS NOT NULL)
+    `,
+    ),
+    check(
+      "external_result_outbox_non_processing_no_lock",
+      sql`
+      (${table.status} = 'processing') OR (${table.lockedAt} IS NULL AND ${table.lockedBy} IS NULL)
+    `,
+    ),
+    check(
+      "external_result_outbox_cancelled_must_have_reason",
+      sql`
+      (${table.status} <> 'cancelled') OR (${table.cancelReason} IS NOT NULL)
+    `,
+    ),
+    check(
+      "external_result_outbox_cancel_reason_check",
+      sql`${table.cancelReason} IN ('exam_binding_revoked', 'identity_binding_unbound')`,
+    ),
+  ],
+);
+
+/**
  * Pre-attempt admission session (ADR-030 D3): created in the same
  * transaction as the credential's CAS consumption at redemption — it is the
  * ONLY record carrying authorization between "credential redeemed" and
@@ -3596,6 +3752,7 @@ export const schema = {
   externalIdentityRebindRequests,
   externalExamBindings,
   launchGrants,
+  externalResultOutbox,
   admissionSessions,
   admissionSessionRecoveryRequests,
   staffInvitations,

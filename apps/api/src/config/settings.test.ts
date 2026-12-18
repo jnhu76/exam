@@ -19,7 +19,7 @@ import {
 const DEV = false; // non-production context
 
 describe("settings model shape", () => {
-  it("exposes exactly the six semantic groups", () => {
+  it("exposes exactly the seven semantic groups", () => {
     expect(Object.keys(SETTINGS)).toEqual([
       "auth",
       "app",
@@ -27,6 +27,7 @@ describe("settings model shape", () => {
       "redis",
       "email",
       "emailWorker",
+      "externalResult",
     ]);
   });
 
@@ -46,6 +47,14 @@ describe("settings model shape", () => {
     expect(settingsLeaves().get("JWT_SECRET")?.secret).toBe(true);
     expect(settingsLeaves().get("SMTP_PASSWORD")?.secret).toBe(true);
     expect(settingsLeaves().get("LAUNCHPAD_SETUP_TOKEN")?.secret).toBe(true);
+    // The external-result signing private key is a deployment secret
+    // (ADR-031 D3.1 :870, #645 PR-5); the kid is public JWS-header material.
+    expect(
+      settingsLeaves().get("EXTERNAL_RESULT_SIGNING_PRIVATE_KEY")?.secret,
+    ).toBe(true);
+    expect(settingsLeaves().get("EXTERNAL_RESULT_SIGNING_KID")?.secret).toBe(
+      false,
+    );
     expect(settingsLeaves().get("SMTP_HOST")?.secret).toBe(false);
   });
 
@@ -122,6 +131,24 @@ describe("resolveSettings primitives", () => {
     expect(s.emailWorker.EMAIL_WORKER_LOCK_TIMEOUT_MS).toBe(300000);
     expect(s.emailWorker.EMAIL_WORKER_HEARTBEAT_STALE_MS).toBe(60000);
     expect(s.emailWorker.EMAIL_WORKER_SHUTDOWN_TIMEOUT_MS).toBe(8000);
+    // External result delivery (ADR-031 D3.1 :870-873 / D8.4 :1641-1650,
+    // #645 PR-5): empty-semantic signing defaults and the D8.4 design-default
+    // loop tunables. The algorithm enum resolves undefined when unset — the
+    // "" empty-semantic projection belongs to the runtimeConfig facade.
+    expect(s.externalResult.EXTERNAL_RESULT_SIGNING_PRIVATE_KEY).toBe("");
+    expect(s.externalResult.EXTERNAL_RESULT_SIGNING_ALGORITHM).toBeUndefined();
+    expect(s.externalResult.EXTERNAL_RESULT_SIGNING_KID).toBe("");
+    expect(s.externalResult.EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS).toBe("");
+    expect(s.externalResult.EXTERNAL_RESULT_RETRY_BASE_SECONDS).toBe(30);
+    expect(s.externalResult.EXTERNAL_RESULT_RETRY_MULTIPLIER).toBe(2);
+    expect(s.externalResult.EXTERNAL_RESULT_RETRY_CAP_SECONDS).toBe(3600);
+    expect(s.externalResult.EXTERNAL_RESULT_MAX_ATTEMPTS).toBe(24);
+    expect(s.externalResult.EXTERNAL_RESULT_SEND_TIMEOUT_MS).toBe(10000);
+    expect(s.externalResult.EXTERNAL_RESULT_SCAN_INTERVAL_MS).toBe(30000);
+    expect(s.externalResult.EXTERNAL_RESULT_MAX_PROCESSING_PER_ISSUER).toBe(4);
+    expect(s.externalResult.EXTERNAL_RESULT_BATCH_SIZE).toBe(20);
+    expect(s.externalResult.EXTERNAL_RESULT_LOCK_TIMEOUT_MS).toBe(300000);
+    expect(s.externalResult.EXTERNAL_RESULT_SHUTDOWN_TIMEOUT_MS).toBe(8000);
   });
 
   it("treats set-but-empty values as unset (Compose ${KEY:-} forwards)", () => {
@@ -194,6 +221,11 @@ describe("resolveSettings primitives", () => {
     expect(() => resolveSettings({ EMAIL_TRANSPORT: "ses" }, DEV)).toThrow(
       /EMAIL_TRANSPORT must be "fake" or "smtp"/,
     );
+    // The external-result signing algorithm is an asymmetric-only closed
+    // set (ADR-031 D3.1 :828 ruling, #645 PR-5) — HS256/none never resolve.
+    expect(() =>
+      resolveSettings({ EXTERNAL_RESULT_SIGNING_ALGORITHM: "HS256" }, DEV),
+    ).toThrow(/EXTERNAL_RESULT_SIGNING_ALGORITHM must be "RS256" or "ES256"/);
     expect(() =>
       resolveSettings({ DEPLOYMENT_MODE: "multiTenant" }, DEV),
     ).toThrow(/single-tenant/);

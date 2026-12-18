@@ -3,11 +3,13 @@ import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { ErrorResponseSchema } from "@exam/contracts";
 import { AuditAction, Permission } from "@exam/authz";
-import { hashToken } from "@exam/auth/tokens";
+import { generateToken, hashToken } from "@exam/auth/tokens";
 import { executeInTransaction } from "@exam/db/types";
 import { createExternalIssuerRepo } from "@exam/db/repository/externalIssuerRepo";
 import { createExternalExamBindingRepo } from "@exam/db/repository/externalExamBindingRepo";
 import { createExternalIdentityBindingRepo } from "@exam/db/repository/externalIdentityBindingRepo";
+import { createExternalResultOutboxRepo } from "@exam/db/repository/externalResultOutboxRepo";
+import type { ExternalResultDeliveryDiagnosticRow } from "@exam/db/repository/externalResultOutboxRepo";
 import { createCandidateRepo } from "@exam/db/repository/candidateRepo";
 import { createAdmissionCredentialRepo } from "@exam/db/repository/admissionCredentialRepo";
 import { createAdmissionSessionRepo } from "@exam/db/repository/admissionSessionRepo";
@@ -22,16 +24,22 @@ import {
 } from "@exam/domain";
 import type { Exam, RequestContext } from "@exam/domain";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
-import { assertFederatedAdmissionCapability } from "../product/admissionCapabilityGuard.js";
+import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
+import {
+  assertExternalResultDeliveryCapability,
+  assertFederatedAdmissionCapability,
+} from "../product/admissionCapabilityGuard.js";
 import { recordAtomicHttpAudit } from "../audit/auditWriter.js";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import { ensureTargetOrg, getRequestContext } from "./helpers.js";
 
 /**
- * Integration admin surface (ADR-031 D3.2/D5.1/D5.2/D12, #645 PR-4 C4.5):
- * the operator commands for the federated integration — issuer trust roots,
- * the deployment integration read surface (federation audience half; the
- * result-signing half is the external-result slice), exam bindings,
+ * Integration admin surface (ADR-031 D3.2/D5.1/D5.2/D12, #645 PR-4 C4.5 +
+ * PR-5 C5.8): the operator commands for the federated integration — issuer
+ * trust roots, Pull API key rotation (D3.2 :886/D8.6), the delivery
+ * diagnostics read face and the dead-letter requeue (D8.4/D12), the
+ * deployment integration read surface (federation audience and result
+ * signing public key halves), exam bindings,
  * account-less candidate provision, identity bind/unbind and the two-step
  * privileged rebind.
  *
@@ -96,7 +104,7 @@ const updateIssuerBodySchema = z
 
 const issuerJitBodySchema = z.object({ allowJit: z.boolean() });
 
-const issuerDisableBodySchema = z.object({}).strict();
+const emptyBodySchema = z.object({}).strict();
 
 const issuerEnableBodySchema = z.object({
   expectedKeyFingerprint: z.string().min(1),
@@ -161,8 +169,19 @@ const issuerResponseSchema = z.object({
   webhookEndpointUrl: z.string().nullable(),
 });
 
+// D3.2 :896: the deployment read face carries the result signing public
+// key / algorithm / kid alongside the federation audience. Null for
+// deployments that never appended integration.external_result — the route
+// stays usable without the capability.
+const resultSigningResponseSchema = z.object({
+  alg: z.enum(["RS256", "ES256"]),
+  kid: z.string(),
+  publicKey: z.string(),
+});
+
 const deploymentResponseSchema = z.object({
   federationAudience: z.string(),
+  resultSigning: resultSigningResponseSchema.nullable(),
 });
 
 const examBindingResponseSchema = z.object({
@@ -199,6 +218,64 @@ const rebindDoneResponseSchema = z.object({
   status: z.enum(["approved", "cancelled"]),
 });
 
+// C5.8 external-result admin surface (D3.2 :886/:895): the Pull API key
+// rotation response returns the ONE-TIME plaintext (same convention as the
+// admission ticket); the delivery diagnostics face is the CONTROLLED
+// projection — no payload snapshot field exists at all. The status values
+// mirror the table's CHECK constraint (external_result_outbox_status_check).
+const DELIVERY_STATUSES = [
+  "pending",
+  "processing",
+  "retry_wait",
+  "sent",
+  "dead",
+  "cancelled",
+] as const;
+
+const resultDeliveryListQuerySchema = z.object({
+  issuerId: z.string().uuid().optional(),
+  status: z.enum(DELIVERY_STATUSES).optional(),
+  // Bounded read (the repo clamps to [1, 100], newest first): the delivery
+  // table grows linearly, so the console window never serializes the org's
+  // whole delivery history.
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+const pullKeyRotateResponseSchema = z.object({
+  issuerId: z.string().uuid(),
+  apiKey: z.string().min(1),
+});
+
+const deliveryDiagnosticResponseSchema = z.object({
+  id: z.string().uuid(),
+  issuerId: z.string().uuid(),
+  externalSubject: z.string(),
+  externalExamKey: z.string(),
+  attemptNo: z.number().int(),
+  resultVersion: z.number().int(),
+  status: z.enum(DELIVERY_STATUSES),
+  attemptCount: z.number().int(),
+  maxAttempts: z.number().int(),
+  lockedAt: z.string().nullable(),
+  lockedBy: z.string().nullable(),
+  nextAttemptAt: z.string().nullable(),
+  sentAt: z.string().nullable(),
+  lastStatusCode: z.number().int().nullable(),
+  lastError: z.string().nullable(),
+  cancelReason: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+const deliveryListResponseSchema = z.array(deliveryDiagnosticResponseSchema);
+
+const requeueResponseSchema = z.object({
+  deliveryId: z.string().uuid(),
+  status: z.literal("pending"),
+});
+
+const deliveryParams = z.object({ deliveryId: z.string().uuid() });
+
 const errorResponses = {
   400: ErrorResponseSchema,
   403: ErrorResponseSchema,
@@ -231,6 +308,44 @@ function assertWebhookEndpointUrl(value: string): void {
   if (url.hash !== "") {
     throw new ValidationError("webhook_endpoint_url must not carry a fragment");
   }
+}
+
+/**
+ * D3.2 :896 / D8.5 :1680-1681: the deployment read face exposes the result
+ * signing public key, algorithm and kid so the operator can hand them to
+ * the upstream integration, which selects the verification key by kid. The
+ * authority for "this deployment has a result-signing configuration" is the
+ * same deployment ceiling the delivery loop reads (a deployment that never
+ * appended integration.external_result has none, whatever raw env strings
+ * exist); the public half is then derived at read time from the same three
+ * signing leaves the loop signs with. The private key never leaves the
+ * config (D12 :1957-1961).
+ */
+function resolveDeploymentResultSigning(): {
+  alg: "RS256" | "ES256";
+  kid: string;
+  publicKey: string;
+} | null {
+  if (
+    !getResolvedProductConfiguration().allows("integration.external_result")
+  ) {
+    return null;
+  }
+  const signing = getRuntimeConfig().externalResult;
+  if (
+    signing.signingPrivateKey === "" ||
+    signing.signingAlgorithm === "" ||
+    signing.signingKid === ""
+  ) {
+    return null;
+  }
+  return {
+    alg: signing.signingAlgorithm,
+    kid: signing.signingKid,
+    publicKey: createPublicKey(signing.signingPrivateKey)
+      .export({ type: "spki", format: "pem" })
+      .toString(),
+  };
 }
 
 /**
@@ -383,6 +498,36 @@ async function lockIssuerRow(
   return createExternalIssuerRepo(tx).findByIdForUpdate(ctx, issuerId);
 }
 
+/**
+ * Maps the repository's diagnostic projection to the wire shape — dates as
+ * ISO strings, everything else verbatim. There is deliberately no payload
+ * field to map: the controlled projection never carries it.
+ */
+function toDeliveryDiagnosticResponse(
+  row: ExternalResultDeliveryDiagnosticRow,
+) {
+  return {
+    id: row.id,
+    issuerId: row.issuerId,
+    externalSubject: row.externalSubject,
+    externalExamKey: row.externalExamKey,
+    attemptNo: row.attemptNo,
+    resultVersion: row.resultVersion,
+    status: row.status,
+    attemptCount: row.attemptCount,
+    maxAttempts: row.maxAttempts,
+    lockedAt: row.lockedAt?.toISOString() ?? null,
+    lockedBy: row.lockedBy,
+    nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null,
+    sentAt: row.sentAt?.toISOString() ?? null,
+    lastStatusCode: row.lastStatusCode,
+    lastError: row.lastError,
+    cancelReason: row.cancelReason,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
   /**
    * POST /integration/issuers — create an issuer trust root. Dual
@@ -429,6 +574,11 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
       );
       if (parsed.data.webhookEndpointUrl !== undefined) {
         assertWebhookEndpointUrl(parsed.data.webhookEndpointUrl);
+        // D11.1 :1817-1820: promising a webhook target is a NEW external
+        // result commitment — the deployment ceiling must admit
+        // integration.external_result (authoritative write-guard family,
+        // same-shaped assert as the sibling admission capabilities).
+        assertExternalResultDeliveryCapability();
       }
       const issuer = await executeInTransaction(fastify.db, async (tx) => {
         const row = await createExternalIssuerRepo(tx).create(ctx, {
@@ -455,9 +605,11 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
 
   /**
    * PATCH /integration/issuers/:issuerId — rename / reconfigure the webhook
-   * endpoint through the SAME validation point. The
-   * `integration.external_result` ceiling slot for webhook configuration is
-   * reserved for the PR-5 slice.
+   * endpoint through the SAME validation point. Configuring a webhook target
+   * is a NEW `integration.external_result` commitment, so it passes the
+   * authoritative write-guard family beside the format check (D11.1
+   * :1817-1820); clearing the endpoint, renaming or disabling the issuer is
+   * not a new commitment and stays available under any ceiling (R2).
    */
   fastify.patch(
     "/integration/issuers/:issuerId",
@@ -493,6 +645,8 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
       const ctx = ensureTargetOrg(getRequestContext(request));
       if (parsedBody.data.webhookEndpointUrl !== undefined) {
         assertWebhookEndpointUrl(parsedBody.data.webhookEndpointUrl);
+        // Same new-commitment ceiling as the create path (D11.1 :1817-1820).
+        assertExternalResultDeliveryCapability();
       }
       const issuer = await executeInTransaction(fastify.db, async (tx) => {
         const row = await createExternalIssuerRepo(tx).updateProfile(ctx, {
@@ -611,7 +765,7 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
       ],
       schema: {
         params: issuerParams,
-        body: issuerDisableBodySchema,
+        body: emptyBodySchema,
         security: cookieAuth,
         "x-role": ["Admin"],
         response: {
@@ -856,10 +1010,78 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   /**
+   * POST /integration/issuers/:issuerId/pull-key-rotate — the C5.8 Pull API
+   * key command (D3.2 :886, D8.6): a fresh 256-bit token whose plaintext is
+   * returned ONCE in this response (the admission-ticket convention) while
+   * only its SHA-256 digest is stored. The digest swap IS the invalidation —
+   * the previous key stops matching anything at commit time; its consuming
+   * auth boundary is the Pull route. The audit row records the rotation
+   * time and never the key or its digest (D12 :1942). Not ceiling-gated:
+   * rotation is not a new commitment (D3.2 :912-915 R2 list). The issuer
+   * row lock serializes concurrent rotations, so the one-time plaintext of
+   * the loser is already superseded when its response arrives.
+   */
+  fastify.post(
+    "/integration/issuers/:issuerId/pull-key-rotate",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireCapability(Permission.IntegrationPullKeyManage),
+      ],
+      schema: {
+        params: issuerParams,
+        body: emptyBodySchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: pullKeyRotateResponseSchema,
+          ...errorResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      const parsedParams = issuerParams.safeParse(request.params);
+      if (!parsedParams.success) {
+        return reply
+          .code(400)
+          .send(buildErrorResponse(request.id, "VALIDATION_ERROR"));
+      }
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const rotated = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const row = await lockIssuerRow(tx, ctx, parsedParams.data.issuerId);
+          if (!row) {
+            throw new NotFoundError("external issuer not found");
+          }
+          const apiKey = generateToken();
+          await createExternalIssuerRepo(tx).updateProfile(ctx, {
+            issuerId: row.id,
+            resultApiKeyDigest: hashToken(apiKey),
+            now: fastify.now(),
+          });
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: AuditAction.IntegrationPullKeyRotate,
+            targetType: "external_issuer",
+            targetId: row.id,
+            metadata: {
+              issuerId: row.id,
+              rotatedAt: fastify.now().toISOString(),
+            },
+          });
+          return { issuerId: row.id, apiKey };
+        },
+        { isolationLevel: "read committed" },
+      );
+      return reply.send(rotated);
+    },
+  );
+
+  /**
    * GET /integration/deployment — the organization-level deployment
-   * integration read surface, federation-audience half (D3.2 :896). Read
-   * only, no audit; the result-signing public key / algorithm / kid half is
-   * the external-result slice.
+   * integration read surface: federation audience and the result signing
+   * public key / algorithm / kid (D3.2 :896). Read only, no audit; the
+   * signing field is null without the external-result configuration.
    */
   fastify.get(
     "/integration/deployment",
@@ -879,6 +1101,7 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
     async () => {
       return {
         federationAudience: getRuntimeConfig().federation.audience,
+        resultSigning: resolveDeploymentResultSigning(),
       };
     },
   );
@@ -1836,6 +2059,113 @@ const integrationAdminRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.send({
         requestId: pending.id,
         status: "cancelled" as const,
+      });
+    },
+  );
+
+  /**
+   * GET /integration/result-deliveries — the C5.8 delivery diagnostics read
+   * face (D8.4 :1643-1644, D3.2 :895): the operator console lists this
+   * organization's delivery rows, filterable by issuer and status, so dead
+   * letters are visible for triage and requeue. The response is the
+   * CONTROLLED projection — the immutable payload snapshot has no field
+   * here. 只读无审计 (same discipline as the deployment info surface).
+   */
+  fastify.get(
+    "/integration/result-deliveries",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireCapability(Permission.IntegrationResultDeliveryView),
+      ],
+      schema: {
+        querystring: resultDeliveryListQuerySchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: deliveryListResponseSchema,
+          ...errorResponses,
+        },
+      },
+    },
+    async (request) => {
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const query = request.query as typeof resultDeliveryListQuerySchema._type;
+      const rows = await createExternalResultOutboxRepo(
+        fastify.db,
+      ).listDeliveries(ctx, {
+        ...(query.issuerId !== undefined ? { issuerId: query.issuerId } : {}),
+        ...(query.status !== undefined ? { status: query.status } : {}),
+        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+      });
+      return rows.map(toDeliveryDiagnosticResponse);
+    },
+  );
+
+  /**
+   * POST /integration/result-deliveries/:deliveryId/requeue — the C5.8
+   * dead-letter requeue (D8.4 :1645-1646, D12 :1949): the operator resets a
+   * dead delivery to pending in the SAME transaction as its audit row; the
+   * delivery charge (attemptCount) stands — requeue re-arms the row, it does
+   * not reset the bounded-retry budget. Unknown and cross-organization
+   * deliveries are 404 (D3.2 :921-923); a row that is not dead is a 409
+   * state conflict.
+   */
+  fastify.post(
+    "/integration/result-deliveries/:deliveryId/requeue",
+    {
+      preHandler: [
+        fastify.authenticateAccount,
+        fastify.requireCapability(Permission.IntegrationResultDeliveryRequeue),
+      ],
+      schema: {
+        params: deliveryParams,
+        body: emptyBodySchema,
+        security: cookieAuth,
+        "x-role": ["Admin"],
+        response: {
+          200: requeueResponseSchema,
+          ...errorResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      const parsedParams = deliveryParams.safeParse(request.params);
+      if (!parsedParams.success) {
+        return reply
+          .code(400)
+          .send(buildErrorResponse(request.id, "VALIDATION_ERROR"));
+      }
+      const ctx = ensureTargetOrg(getRequestContext(request));
+      const delivery = await executeInTransaction(
+        fastify.db,
+        async (tx) => {
+          const outcome = await createExternalResultOutboxRepo(
+            fastify.db,
+          ).requeueDead(tx, ctx, parsedParams.data.deliveryId);
+          if (outcome.outcome === "missing") {
+            throw new NotFoundError("external result delivery not found");
+          }
+          if (outcome.outcome === "conflict") {
+            throw new ConflictError("only dead deliveries can be requeued");
+          }
+          await recordAtomicHttpAudit(tx, request, ctx, {
+            action: AuditAction.IntegrationResultDeliveryRequeue,
+            targetType: "external_result_outbox",
+            targetId: outcome.row.id,
+            metadata: {
+              deliveryId: outcome.row.id,
+              issuerId: outcome.row.issuerId,
+              attemptCount: outcome.row.attemptCount,
+            },
+          });
+          return outcome.row;
+        },
+        { isolationLevel: "read committed" },
+      );
+      return reply.send({
+        deliveryId: delivery.id,
+        status: "pending" as const,
       });
     },
   );

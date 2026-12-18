@@ -136,13 +136,15 @@ describe("ADR-031 D2.7 — admission session list is a separate read grant", () 
 });
 
 describe("ADR-031 D3.2 — Mode D integration commands are first-round Admin-only", () => {
-  // The ten federated-admission permission keys of ADR-031 D3.2 (:876-896).
-  // First round is Admin-only and the grants MUST reach the preset (:907-910:
-  // a catalog entry without a preset grant is "Admin-only but usable by no
-  // one"). Scope split per the D3.2 table — organization-surface commands are
-  // Organization-scoped, identity-binding commands Candidate-scoped, and the
-  // recovery reissue approval Exam-scoped; scope enforcement lives in the
-  // route layer, this matrix pins who holds the keys at all.
+  // The ten federated-admission permission keys of ADR-031 D3.2 (:876-896)
+  // plus the three external-result admin keys of the C5.8 slice (:886 pull
+  // keys, :895 delivery view/requeue). First round is Admin-only and the
+  // grants MUST reach the preset (:907-910: a catalog entry without a preset
+  // grant is "Admin-only but usable by no one"). Scope split per the D3.2
+  // table — organization-surface commands are Organization-scoped,
+  // identity-binding commands Candidate-scoped, and the recovery reissue
+  // approval Exam-scoped; scope enforcement lives in the route layer, this
+  // matrix pins who holds the keys at all.
   const MODE_D_PERMISSIONS = [
     Permission.IntegrationIssuerManage,
     Permission.IntegrationIssuerKeyManage,
@@ -154,6 +156,9 @@ describe("ADR-031 D3.2 — Mode D integration commands are first-round Admin-onl
     Permission.IntegrationIdentityBindingRebindRequest,
     Permission.IntegrationIdentityBindingRebindApprove,
     Permission.ExamAdmissionSessionReissueApprove,
+    Permission.IntegrationPullKeyManage,
+    Permission.IntegrationResultDeliveryView,
+    Permission.IntegrationResultDeliveryRequeue,
   ];
 
   it("grants every Mode D integration permission to Admin", () => {

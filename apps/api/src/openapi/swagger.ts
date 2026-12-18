@@ -27,6 +27,11 @@ export function decorateApiRouteStubs(app: FastifyInstance): void {
   const authenticateCandidateRuntime = async () => {};
   Object.assign(authenticateCandidateRuntime, { _isAuthenticate: true });
   app.decorate("authenticateCandidateRuntime", authenticateCandidateRuntime);
+  // ADR-031 D8.6 (#645 C5.9): no-op stub for the integration issuer
+  // boundary so the Pull route registers during OpenAPI generation.
+  const authenticateIntegrationIssuer = async () => {};
+  Object.assign(authenticateIntegrationIssuer, { _isAuthenticate: true });
+  app.decorate("authenticateIntegrationIssuer", authenticateIntegrationIssuer);
   app.decorate("resolveSessionPrincipal", () => async () => {});
   app.decorate("requireRole", () => async () => {});
   // No-op requireCapability stub so OpenAPI generation can register routes

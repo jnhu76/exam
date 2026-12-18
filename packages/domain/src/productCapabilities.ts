@@ -11,9 +11,10 @@
  * (STANDARD_ENABLED / MINIMAL_ENABLED), so a catalog extension can never
  * silently widen a default deployment (ADR-030 D7, 2026-11-26). The #645
  * trial pair (`admission.roster` / `attempt.single_device`), provisional
- * admission (`admission.provisional`, ADR-031 D11.1) and federated launch
- * (`admission.federated`, ADR-031 D11.1) reach a deployment only through
- * the bootstrap append channel below.
+ * admission (`admission.provisional`, ADR-031 D11.1), federated launch
+ * (`admission.federated`, ADR-031 D11.1) and external result delivery
+ * (`integration.external_result`, ADR-031 D11.1) reach a deployment only
+ * through the bootstrap append channel below.
  */
 export const SUPPORTED_PRODUCT_CAPABILITIES = Object.freeze([
   "question.single_choice",
@@ -33,6 +34,7 @@ export const SUPPORTED_PRODUCT_CAPABILITIES = Object.freeze([
   "attempt.single_device",
   "result.publication",
   "operator.monitoring",
+  "integration.external_result",
 ] as const);
 
 export type ProductCapabilityId =
@@ -158,17 +160,23 @@ export const MINIMAL_PRODUCT_CONFIGURATION = Object.freeze({
  * reuses the existing admission entities/commands and depends on neither
  * roster nor single-device enablement. `admission.federated` (ADR-031
  * D11.1, #645 PR-4) is likewise independently appendable with its runtime
- * slice; `integration.external_result` stays unregistered until its own
- * slice ships (ADR-031 D11.1 / EXSEM-19).
+ * slice. `integration.external_result` (ADR-031 D11.1, #645 PR-5) is
+ * independently appendable too (no group member); its admission.federated
+ * dependency is a RESOLVER-level judgment on the merged final set below,
+ * not a vocabulary pairing. Appending it also engages the deployment
+ * configuration guard in apps/api runtimeConfig (D3.1 :870-873 signing
+ * prerequisites), which keys on the same append list.
  *
  * EXSEM-19 discipline: catalog registration makes the ids AVAILABLE for this
- * channel; it does not by itself claim a feature surface is supported.
+ * channel; it does not by itself claim a feature surface is supported —
+ * external result delivery ships with the #645 PR-5 slices that consume it.
  */
 export const BOOTSTRAP_CAPABILITY_APPENDIX = Object.freeze([
   "admission.roster",
   "attempt.single_device",
   "admission.provisional",
   "admission.federated",
+  "integration.external_result",
 ] as const satisfies readonly ProductCapabilityId[]);
 
 /**
@@ -281,9 +289,11 @@ const PRESENTATION_BY_PRESET: Record<ProductPreset, ProductPresentation> = {
  * catalog capability is disabled at the authoritative write boundaries.
  * Fail-closed invariants are unchanged: unknown/future names, duplicates,
  * structural violations, unshipped presets and preset/presentation
- * mismatches never resolve. In-catalog dependency: subjective questions
- * cannot be enabled without their manual completion path. No DB state,
- * environment variables, permissions or UI flags enter here.
+ * mismatches never resolve. In-catalog dependencies, each judged on the
+ * merged final set: subjective questions cannot be enabled without their
+ * manual completion path, and external result delivery cannot be enabled
+ * without federated issuers (ADR-031 D11.1). No DB state, environment
+ * variables, permissions or UI flags enter here.
  */
 export function resolveDeploymentProductConfiguration(
   input: unknown,
@@ -333,6 +343,19 @@ export function resolveDeploymentProductConfiguration(
     // deployment fails with an actionable cause.
     throw new Error(
       "question.text_response requires grading.manual (a deployment cannot enable subjective questions without their manual completion path)",
+    );
+  }
+  if (
+    seen.has("integration.external_result") &&
+    !seen.has("admission.federated")
+  ) {
+    // ADR-031 D11.1 (:1820, :1829-1831): the external-result capability
+    // delivers results for federated issuers — it cannot stand alone. The
+    // dependency is judged on the MERGED FINAL capability set (preset ⊕
+    // appendix), the same precedent as the text_response/manual pairing
+    // above; the message names the missing dependency.
+    throw new Error(
+      "integration.external_result requires admission.federated (a deployment cannot enable external result delivery without federated issuers)",
     );
   }
 

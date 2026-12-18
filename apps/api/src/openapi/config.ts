@@ -14,10 +14,43 @@ import { jsonSchemaTransform } from "fastify-type-provider-zod";
  * TypeScript can emit declarations without requiring the provider-internal
  * `Schema` type (which is not exported).
  */
-const transform = jsonSchemaTransform as (input: {
+const zodTransform = jsonSchemaTransform as (input: {
   schema: unknown;
   url: string;
 }) => unknown;
+
+/**
+ * Wrap the stock zod transform: it replaces every response entry with the
+ * converted body schema, which drops Fastify response-header declarations
+ * from the route schema — while @fastify/swagger DOES render them (it reads
+ * the `headers` key off each response entry, lib/spec/openapi/utils.js).
+ * Re-attaching the declared headers keeps the route schema the single
+ * authority for the wire contract (e.g. the Pull route's x-next-cursor).
+ */
+const transform = (input: { schema: unknown; url: string }): unknown => {
+  const transformed = zodTransform(input) as {
+    schema?: { response?: Record<string, Record<string, unknown>> };
+  };
+  const response = (
+    input.schema as { response?: Record<string, unknown> } | null
+  )?.response;
+  if (response) {
+    for (const [code, entry] of Object.entries(response)) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        "headers" in entry &&
+        transformed.schema?.response?.[code] !== undefined
+      ) {
+        transformed.schema.response[code] = {
+          ...transformed.schema.response[code],
+          headers: (entry as { headers: Record<string, unknown> }).headers,
+        };
+      }
+    }
+  }
+  return transformed;
+};
 
 /**
  * OpenAPI configuration object passed to `@fastify/swagger`.

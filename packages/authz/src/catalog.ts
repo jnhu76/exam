@@ -208,9 +208,7 @@ export const Permission = {
   // ceiling (`admission.federated` via the bootstrap append channel) gates
   // the new product commitments; the integration scopes reuse ADR-010
   // existing scopes (Organization needs no resolver; Candidate/Exam
-  // resolvers are already registered, D3.2 :904-906). PR-5 keys
-  // (IntegrationPullKeyManage, IntegrationResultDeliveryView/Requeue) stay
-  // out until their own slice.
+  // resolvers are already registered, D3.2 :904-906).
   IntegrationIssuerManage: "integration.issuer.manage",
   IntegrationIssuerKeyManage: "integration.issuer.key.manage",
   IntegrationJitGrantManage: "integration.jit.manage",
@@ -233,6 +231,16 @@ export const Permission = {
   // this separate approval grant (reviewer resolved from the request
   // context, never a request field — D3.2 :901-903).
   ExamAdmissionSessionReissueApprove: "exam.admission.session.reissue.approve",
+  // External-result admin commands (D3.2 :886/:895, #645 PR-5 C5.8): pull-key
+  // generation/rotation is RESULT DATA ACCESS (threat-matrix row 12 — the
+  // one-time plaintext enables Pull reads), so it is a grant of its own,
+  // separate from the other integration maintenance powers (D3.2 :898-900);
+  // the delivery view and dead-letter requeue pair the console's read face
+  // with the operator command. Registered in the same commit as their route
+  // consumers (integrationAdmin.ts).
+  IntegrationPullKeyManage: "integration.pull_key.manage",
+  IntegrationResultDeliveryView: "integration.result_delivery.view",
+  IntegrationResultDeliveryRequeue: "integration.result_delivery.requeue",
 } as const;
 
 /** Closed permission union. A typo is a compile error. */

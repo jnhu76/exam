@@ -14,6 +14,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./externalResultSignature": {
+      "@exam/test-source": "./src/externalResultSignature.ts",
+      "types": "./dist/externalResultSignature.d.ts",
+      "default": "./dist/externalResultSignature.js"
+    },
     "./launchGrant": {
       "@exam/test-source": "./src/launchGrant.ts",
       "types": "./dist/launchGrant.d.ts",

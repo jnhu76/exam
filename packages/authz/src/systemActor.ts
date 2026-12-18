@@ -23,6 +23,11 @@ export const SYSTEM_ACTOR_IDS = {
   Heartbeat: "system:heartbeat",
   IncidentDetector: "system:incident-detector",
   ClientEventRetention: "system:client-event-retention",
+  // ADR-031 D12 :1929-1933 (#645 PR-5): dead-lettering and failed-basis
+  // disposition of external result deliveries have no human executor — the
+  // audit actor is this synthetic identity, built through the same
+  // closed-set factory below.
+  ExternalResultDelivery: "system:external-result-delivery",
 } as const;
 
 /** Closed union of allowed system actor ids (compile-time enforcement). */

@@ -74,6 +74,8 @@ describe("ADR-022 Phase 3 — Minimal preset through the same resolver", () => {
       "content.option.rich",
       "answer.text.rich",
       "admission.queue",
+      "admission.federated",
+      "integration.external_result",
       "operator.monitoring",
     ] as const satisfies readonly ProductCapabilityId[]) {
       expect(resolved.allows(disabled)).toBe(false);
@@ -113,14 +115,45 @@ describe("ADR-022 Phase 3 — Minimal preset through the same resolver", () => {
     ]);
   });
 
-  it("stays fail-closed under the Minimal preset", () => {
-    // Unknown/future capability names never resolve, whatever the preset.
-    // admission.federated left this negative when PR-4 registered it; the
-    // external-result id stays future until PR-5 (ADR-031 D11.1).
+  it("does not enable the external-result capability by default and fails closed without federated admission (ADR-031 D11.1 / PR-5)", () => {
+    // D11.1: the registered capability is NOT in any preset default — under
+    // Minimal it reaches a deployment only through the append channel, and
+    // the appended combination then fails closed naming its
+    // admission.federated dependency (the merged-final-set judgment, not
+    // the generic unknown-name guard).
+    expect(MINIMAL_DEPLOYMENT.enabled).not.toContain(
+      "integration.external_result",
+    );
     expect(() =>
       resolveDeploymentProductConfiguration({
         ...MINIMAL_DEPLOYMENT,
         enabled: [...MINIMAL_ENABLED, "integration.external_result"],
+      }),
+    ).toThrow(/admission\.federated/);
+  });
+
+  it("appends the external-result capability together with federated admission on top of Minimal (ADR-031 D11.1)", () => {
+    // The dependency is satisfiable under Minimal too: appending BOTH ids
+    // resolves with the Minimal presentation preserved.
+    const resolved = resolveDeploymentProductConfiguration({
+      ...MINIMAL_DEPLOYMENT,
+      enabled: [
+        ...MINIMAL_ENABLED,
+        "admission.federated",
+        "integration.external_result",
+      ],
+    });
+    expect(resolved.presentation).toBe("minimal");
+    expect(resolved.allows("admission.federated")).toBe(true);
+    expect(resolved.allows("integration.external_result")).toBe(true);
+  });
+
+  it("stays fail-closed under the Minimal preset", () => {
+    // Unknown/future capability names never resolve, whatever the preset.
+    expect(() =>
+      resolveDeploymentProductConfiguration({
+        ...MINIMAL_DEPLOYMENT,
+        enabled: [...MINIMAL_ENABLED, "proctor.camera"],
       }),
     ).toThrow("Unknown or future");
     expect(() =>

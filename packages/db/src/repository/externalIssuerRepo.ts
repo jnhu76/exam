@@ -70,9 +70,9 @@ export function createExternalIssuerRepo(db: Database) {
   return {
     /**
      * Creates the issuer in the `enabled` state (D3.1). Rotation state
-     * (`previous_*`), disablement and the result-API digest are operator
-     * commands layered on this row; `resultApiKeyDigest` is stored from day
-     * one but consumed only by the external-result slice (PR-5).
+     * (`previous_*`) and disablement are operator commands layered on this
+     * row; `resultApiKeyDigest` is written at create or through the C5.8
+     * pull-key rotation and consumed only by the Pull auth boundary (C5.9).
      */
     async create(
       ctx: TenantContext | RequestContext,
@@ -106,9 +106,12 @@ export function createExternalIssuerRepo(db: Database) {
     },
 
     /**
-     * Operator rename / webhook reconfiguration (D3.2 :883). Field-scoped:
-     * the trust root is NOT writable here (rotation is its own command,
-     * C4.6). Null when no row matches this organization.
+     * Operator rename / webhook reconfiguration (D3.2 :883) and the
+     * Pull-key digest swap (D8.6, #645 C5.8). Field-scoped: the trust root
+     * is NOT writable here (rotation is its own command, C4.6); the digest
+     * swap replaces the stored SHA-256 value, which is what immediately
+     * invalidates the previous Pull key — plaintext never passes through
+     * this write face. Null when no row matches this organization.
      */
     async updateProfile(
       ctx: TenantContext | RequestContext,
@@ -116,12 +119,14 @@ export function createExternalIssuerRepo(db: Database) {
         issuerId: string;
         displayName?: string;
         webhookEndpointUrl?: string;
+        resultApiKeyDigest?: string;
         now: Date;
       },
     ): Promise<ExternalIssuerRow | null> {
       const updates: {
         displayName?: string;
         webhookEndpointUrl?: string;
+        resultApiKeyDigest?: string;
         updatedAt: Date;
       } = { updatedAt: input.now };
       if (input.displayName !== undefined) {
@@ -129,6 +134,9 @@ export function createExternalIssuerRepo(db: Database) {
       }
       if (input.webhookEndpointUrl !== undefined) {
         updates.webhookEndpointUrl = input.webhookEndpointUrl;
+      }
+      if (input.resultApiKeyDigest !== undefined) {
+        updates.resultApiKeyDigest = input.resultApiKeyDigest;
       }
       const updated = await db
         .update(externalIssuers)

@@ -224,6 +224,51 @@ describe("LaunchGrant verification mechanism (ADR-031 D4.1/D4.2)", () => {
     }
   });
 
+  it("rejects an exam-result+jwt delivery token interjected as a LaunchGrant (cross-protocol)", async () => {
+    const { verifyLaunchGrantToken, LaunchGrantVerificationError } =
+      await mechanism();
+    // A result-delivery JWS (typ exam-result+jwt, D8.5) must never verify
+    // through the grant mechanism: the typ gate fires before any key or
+    // algorithm handling, whatever the signature family (D4.1 :997-1001).
+    const deliveryToken = signRsWith({
+      claims: baseClaims(),
+      key: RSA_PRIVATE,
+      typ: "exam-result+jwt",
+    });
+    try {
+      verifyLaunchGrantToken({
+        token: deliveryToken,
+        algorithm: "RS256",
+        publicKey: RSA_PUBLIC,
+        audience: AUDIENCE,
+        now: NOW,
+      });
+      expect.unreachable("exam-result+jwt interjection must fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(LaunchGrantVerificationError);
+      expect((err as Error & { category: string }).category).toBe("typ");
+    }
+    // The same gate holds when the delivery-shaped token carries a
+    // symmetric signature: no signature family rescues a foreign typ.
+    const symmetricDelivery = jwt.sign(baseClaims(), "symmetric-secret", {
+      algorithm: "HS256",
+      header: { alg: "HS256", typ: "exam-result+jwt" },
+    });
+    try {
+      verifyLaunchGrantToken({
+        token: symmetricDelivery,
+        algorithm: "RS256",
+        publicKey: RSA_PUBLIC,
+        audience: AUDIENCE,
+        now: NOW,
+      });
+      expect.unreachable("symmetric exam-result+jwt interjection must fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(LaunchGrantVerificationError);
+      expect((err as Error & { category: string }).category).toBe("typ");
+    }
+  });
+
   it("rejects alg 'none' and a missing alg header", async () => {
     const { verifyLaunchGrantToken, LaunchGrantVerificationError } =
       await mechanism();

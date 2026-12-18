@@ -111,7 +111,11 @@ describe("federated launch error codes in the message registry (ADR-031 D13 :204
     expect(typeof errorMessages.EXTERNAL_IDENTITY_CONFLICT).toBe("string");
   });
 
-  it("keeps INTEGRATION_UNAUTHORIZED unregistered in this slice (PR-5 consumes it)", () => {
-    expect(isErrorCode("INTEGRATION_UNAUTHORIZED")).toBe(false);
+  it("registers INTEGRATION_UNAUTHORIZED as the Pull auth-failure code (D8.6 :1754-1756, D13 :2055-2062, #645 C5.9)", () => {
+    // The Pull route slice consumes this code: unknown issuer, disabled
+    // issuer, key mismatch and digest multi-hit all return the same-shape
+    // 401, so the registry entry is the "未登记即视为未实现" gate (D13).
+    expect(isErrorCode("INTEGRATION_UNAUTHORIZED")).toBe(true);
+    expect(typeof errorMessages.INTEGRATION_UNAUTHORIZED).toBe("string");
   });
 });

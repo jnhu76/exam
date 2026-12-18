@@ -20,6 +20,11 @@ import {
   type AdmissionSessionRow,
 } from "@exam/db/repository/admissionSessionRepo";
 import { ADMISSION_SESSION_COOKIE } from "../lib/admissionSession.js";
+import {
+  resolveIntegrationIssuer,
+  type IntegrationIssuerPrincipal,
+} from "../lib/externalResult/integrationIssuerAuth.js";
+import { createExternalResultQueryRepo } from "@exam/db/repository/externalResultQueryRepo";
 import { hashToken } from "@exam/auth/tokens";
 import { buildErrorResponse } from "../lib/errorResponse.js";
 import type { ErrorCode } from "@exam/contracts";
@@ -403,8 +408,8 @@ function sendFailure(
 }
 
 /**
- * Fastify plugin that registers the THREE authentication boundaries ADR-030
- * D9.3 requires, plus the authorization decorators:
+ * Fastify plugin that registers the FOUR authentication boundaries ADR-030
+ * D9.3 and ADR-031 D8.6 require, plus the authorization decorators:
  *
  *   - `authenticateAccount` — account-only routes. Never parses
  *     `admission-session`; a roster principal is unauthenticated here.
@@ -415,6 +420,10 @@ function sendFailure(
  *     both cookie families into a discriminated session principal without
  *     constructing `CandidateActor` (admins/teachers have no candidate
  *     profile but still need `/auth/me`).
+ *   - `authenticateIntegrationIssuer` — the external Pull surface only
+ *     (ADR-031 D8.6 :1706-1725, #645 C5.9). Authenticates the ISSUER by its
+ *     Bearer API key digest; reads no cookie of either family and produces
+ *     no CandidateActor or account context.
  *
  * The legacy umbrella `fastify.authenticateAccount` is deliberately not provided.
  */
@@ -643,6 +652,31 @@ export function buildAuthPlugin(
       };
     };
 
+    // ADR-031 D8.6 :1706-1725 / D13 :2062-2066 (#645 C5.9): the fourth
+    // authentication boundary — the external Pull surface. Every failure
+    // (absent/malformed header, unknown key, disabled issuer, key mismatch,
+    // digest multi-hit) answers the SAME opaque 401 INTEGRATION_UNAUTHORIZED
+    // (D8.6 :1754-1756); no distinction, no CandidateActor, no cookie read.
+    const authenticateIntegrationIssuer = async (
+      request: FastifyRequest,
+      reply: FastifyReply,
+    ) => {
+      const resolved = await resolveIntegrationIssuer({
+        authorization: request.headers.authorization,
+        queryRepo: createExternalResultQueryRepo(fastify.db),
+      });
+      if (!resolved.ok) {
+        return reply
+          .code(401)
+          .send(buildErrorResponse(request.id, "INTEGRATION_UNAUTHORIZED"));
+      }
+      request.integrationIssuer = resolved.principal;
+      request.log = request.log.child({
+        actorId: resolved.principal.tenant.auditActorId,
+        organizationId: resolved.principal.organizationId,
+      });
+    };
+
     Object.assign(authenticateAccount, { _isAuthenticate: true });
     fastify.decorate("authenticateAccount", authenticateAccount);
 
@@ -652,6 +686,12 @@ export function buildAuthPlugin(
     fastify.decorate(
       "authenticateCandidateRuntime",
       authenticateCandidateRuntime,
+    );
+
+    Object.assign(authenticateIntegrationIssuer, { _isAuthenticate: true });
+    fastify.decorate(
+      "authenticateIntegrationIssuer",
+      authenticateIntegrationIssuer,
     );
 
     fastify.decorate("resolveSessionPrincipal", resolveSessionPrincipal);
@@ -730,4 +770,34 @@ export default fp(authPlugin);
  */
 export function buildAuthPluginFp(options: AuthPluginOptions = {}) {
   return fp(buildAuthPlugin(options));
+}
+
+/**
+ * Fastify surface of the integration issuer boundary (ADR-031 D8.6, #645
+ * C5.9). Declared here — beside the boundary it describes — because the
+ * principal is Pull-specific: no account context, no CandidateActor, and
+ * the repository tenant context is projected by the resolution itself.
+ */
+declare module "fastify" {
+  interface FastifyRequest {
+    /**
+     * The authenticated external issuer (D8.6 :1715-1725). Set ONLY by
+     * `authenticateIntegrationIssuer`; Pull handlers read the issuer identity
+     * and the repository tenant context from here.
+     */
+    integrationIssuer?: IntegrationIssuerPrincipal;
+  }
+
+  interface FastifyInstance {
+    /**
+     * Integration issuer authentication boundary (ADR-031 D8.6): Bearer API
+     * key digest lookup on external_issuers. Zero and multiple digest hits,
+     * disabled issuers and malformed headers all fail with the same-shape
+     * 401 INTEGRATION_UNAUTHORIZED. Mounted only on the Pull surface.
+     */
+    authenticateIntegrationIssuer: (
+      request: FastifyRequest,
+      reply: FastifyReply,
+    ) => Promise<void>;
+  }
 }

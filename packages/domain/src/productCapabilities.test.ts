@@ -26,12 +26,13 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
       "attempt.single_device",
       "result.publication",
       "operator.monitoring",
+      "integration.external_result",
     ]);
-    // ADR-031 D11.1: PR-3 registered provisional admission; PR-4 registers
-    // federated launch with its runtime slice. The external-result
-    // capability ships with PR-5 and stays unknown/future until then.
+    // ADR-031 D11.1: PR-3 registered provisional admission, PR-4 federated
+    // launch, and PR-5 registers the external-result capability with its
+    // configuration slice. proctor.camera / delivery.offline stay unknown.
     expect(SUPPORTED_PRODUCT_CAPABILITIES).toContain("admission.federated");
-    expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain(
+    expect(SUPPORTED_PRODUCT_CAPABILITIES).toContain(
       "integration.external_result",
     );
     expect(SUPPORTED_PRODUCT_CAPABILITIES).not.toContain("proctor.camera");
@@ -74,13 +75,10 @@ describe("ADR-022 Phase 1 — Standard product resolver", () => {
   });
 
   it("rejects unknown and future capabilities", () => {
-    // admission.federated left this list when PR-4 registered it; the
-    // external-result id stays future until PR-5 (ADR-031 D11.1).
-    const futureNames = [
-      "integration.external_result",
-      "proctor.camera",
-      "delivery.offline",
-    ];
+    // admission.federated left this list when PR-4 registered it and
+    // integration.external_result left it when PR-5 registered it
+    // (ADR-031 D11.1); the still-unregistered names stay future.
+    const futureNames = ["proctor.camera", "delivery.offline"];
     for (const invalid of futureNames) {
       expect(() =>
         resolveDeploymentProductConfiguration({

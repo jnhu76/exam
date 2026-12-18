@@ -72,3 +72,27 @@ export function assertFederatedAdmissionCapability(): void {
     );
   }
 }
+
+/**
+ * ADR-031 D11.1 :1817-1820 / D8.4 (#645 PR-5): configuring an issuer's
+ * `webhook_endpoint_url` is a NEW product commitment under
+ * `integration.external_result` — the deployment must admit the capability
+ * before a webhook target can be promised. Same EXSEM-19 discipline as the
+ * sibling guards: catalog registration alone never widens behavior.
+ *
+ * Deliberately NOT gated (D11.1 ceiling discipline, R2): revocations,
+ * disabling issuers, unbinding identities, corrections and Pull reads are
+ * not new commitments and must stay available under a ceiling without the
+ * capability; authentication paths never read the ceiling.
+ */
+export function assertExternalResultDeliveryCapability(): void {
+  const resolved = getResolvedProductConfiguration();
+  if (!resolved.allows("integration.external_result")) {
+    throw new ValidationError(
+      "external result delivery is not admitted by the deployment product " +
+        "ceiling (integration.external_result; enable via the bootstrap " +
+        "append channel)",
+      { capability: "integration.external_result" },
+    );
+  }
+}

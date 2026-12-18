@@ -52,3 +52,38 @@ describe("SYSTEM-M1 system actor — createSystemRequestContext", () => {
     ).toThrow(/Unknown system actor id/);
   });
 });
+
+describe("ADR-031 D12 — external result delivery system actor (#645 PR-5)", () => {
+  // D12 :1926-1930: dead-lettering and failed-basis disposition have no human
+  // executor — the audit actor is a NEW closed-set synthetic identity. The
+  // closed-set discipline (compile-time union + runtime throw) is unchanged.
+  it("registers system:external-result-delivery in the closed set (D12 :1929-1933)", () => {
+    expect(SYSTEM_ACTOR_IDS.ExternalResultDelivery).toBe(
+      "system:external-result-delivery",
+    );
+  });
+
+  it("builds a System-role context for the delivery actor (same closed-set factory, no second constructor)", () => {
+    const ctx = createSystemRequestContext(
+      "org-42",
+      SYSTEM_ACTOR_IDS.ExternalResultDelivery,
+    );
+    expect(ctx.role).toBe(Role.System);
+    expect(ctx.actorId).toBe("system:external-result-delivery");
+    expect(ctx.sessionId).toBe("system:external-result-delivery");
+    expect(ctx.organizationId).toBe("org-42");
+    expect(ctx.targetOrganizationId).toBe("org-42");
+    expect(ctx.permissions).toEqual([]);
+  });
+
+  it("keeps the out-of-set runtime rejection while the delivery actor is a member (fail-loud unchanged)", () => {
+    // A near-miss id (truncated / misspelled member name) must still throw —
+    // membership of the new actor never widens the runtime closed set.
+    expect(() =>
+      createSystemRequestContext(
+        "org-1",
+        "system:external-result-deliver" as unknown as never,
+      ),
+    ).toThrow(/Unknown system actor id/);
+  });
+});

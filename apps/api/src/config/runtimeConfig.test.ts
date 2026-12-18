@@ -8,6 +8,7 @@ import {
   it,
 } from "vitest";
 import { readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import { join, resolve } from "node:path";
 import {
   getRuntimeConfig,
@@ -1925,5 +1926,179 @@ describe("federation deployment guard (ADR-031 D3.1 :859-869 / P11 ruling, #645 
         FEDERATION_AUDIENCE: "https://issuer.example",
       }),
     ).toThrow();
+  });
+});
+
+describe("external result deployment guard (ADR-031 D3.1 :870-873 / D8.4 :1641-1650, #645 PR-5)", () => {
+  // Appending integration.external_result makes a NEW product commitment
+  // (configuring issuer webhooks and enqueueing deliveries), so the D3.1
+  // deployment prerequisites are fail-closed at startup: the signing private
+  // key, the signing algorithm (asymmetric closed set, D3.1/Q2 ruling — the
+  // same family as issuer-side verification) and the kid that upstream trust
+  // stores select by are ALL required when the capability is appended,
+  // missing ones named. The guard keys on the append list, never the run
+  // mode (the federation guard's P11 invariant): a deployment that never
+  // appends the capability starts normally with empty-semantic defaults.
+  // The delivery loop tunables (retry base/multiplier/cap/max attempts,
+  // per-send timeout, scan interval, per-issuer processing cap, batch/lock/
+  // shutdown budget) resolve at the D8.4 design defaults and stay operator-
+  // configurable through the same settings → runtimeConfig → compose chain.
+  const EXTERNAL_RESULT_RSA_KEY = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const TEST_SIGNING_PRIVATE_KEY = EXTERNAL_RESULT_RSA_KEY.privateKey.export({
+    type: "pkcs8",
+    format: "pem",
+  }) as string;
+  const TEST_SIGNING_KID = "exam-result-key-2026-12";
+
+  const signingEnv = {
+    EXTERNAL_RESULT_SIGNING_PRIVATE_KEY: TEST_SIGNING_PRIVATE_KEY,
+    EXTERNAL_RESULT_SIGNING_ALGORITHM: "RS256",
+    EXTERNAL_RESULT_SIGNING_KID: TEST_SIGNING_KID,
+  };
+
+  const prodEnv = (origin: string) => ({
+    APP_MODE: "production",
+    DATABASE_URL: "postgresql://p:p@h:5432/proddb",
+    JWT_SECRET: "production-secret",
+    CORS_ORIGIN: origin,
+    PUBLIC_WEB_ORIGIN: origin,
+  });
+
+  it("fails startup when integration.external_result is appended without EXTERNAL_RESULT_SIGNING_PRIVATE_KEY, naming the leaf (D3.1 :870)", () => {
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("https://exam.example.edu"),
+        PRODUCT_CAPABILITIES_APPEND: "integration.external_result",
+        EXTERNAL_RESULT_SIGNING_ALGORITHM: "RS256",
+        EXTERNAL_RESULT_SIGNING_KID: TEST_SIGNING_KID,
+      }),
+    ).toThrow(/EXTERNAL_RESULT_SIGNING_PRIVATE_KEY/);
+  });
+
+  it("fails startup when integration.external_result is appended without EXTERNAL_RESULT_SIGNING_ALGORITHM, naming the leaf (D3.1 :870)", () => {
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("https://exam.example.edu"),
+        PRODUCT_CAPABILITIES_APPEND: "integration.external_result",
+        EXTERNAL_RESULT_SIGNING_PRIVATE_KEY: TEST_SIGNING_PRIVATE_KEY,
+        EXTERNAL_RESULT_SIGNING_KID: TEST_SIGNING_KID,
+      }),
+    ).toThrow(/EXTERNAL_RESULT_SIGNING_ALGORITHM/);
+  });
+
+  it("fails startup when integration.external_result is appended without EXTERNAL_RESULT_SIGNING_KID, naming the leaf (D3.1 :870-871)", () => {
+    // The kid is what upstream trust stores select by (D8.5): an unnamed
+    // deployment key cannot be rotated against, so it is required too.
+    expect(() =>
+      loadRuntimeConfig({
+        ...prodEnv("https://exam.example.edu"),
+        PRODUCT_CAPABILITIES_APPEND: "integration.external_result",
+        EXTERNAL_RESULT_SIGNING_PRIVATE_KEY: TEST_SIGNING_PRIVATE_KEY,
+        EXTERNAL_RESULT_SIGNING_ALGORITHM: "RS256",
+      }),
+    ).toThrow(/EXTERNAL_RESULT_SIGNING_KID/);
+  });
+
+  it("rejects a signing algorithm outside the asymmetric closed set even with all three leaves set (D3.1 :828 algorithm ruling)", () => {
+    // Q2 ruling: the signing family is asymmetric-only (RS256 | ES256) so
+    // the deployment never stores a shared symmetric secret; HS256 / none
+    // must fail closed at startup, not at first delivery.
+    for (const rejected of ["HS256", "none"]) {
+      expect(() =>
+        loadRuntimeConfig({
+          ...prodEnv("https://exam.example.edu"),
+          PRODUCT_CAPABILITIES_APPEND: "integration.external_result",
+          ...signingEnv,
+          EXTERNAL_RESULT_SIGNING_ALGORITHM: rejected,
+        }),
+      ).toThrow(/EXTERNAL_RESULT_SIGNING_ALGORITHM/);
+    }
+  });
+
+  it("starts when integration.external_result is appended with all three signing leaves and projects the external result group", () => {
+    const config = loadRuntimeConfig({
+      ...prodEnv("https://exam.example.edu"),
+      PRODUCT_CAPABILITIES_APPEND: "integration.external_result",
+      ...signingEnv,
+    });
+    expect(config.externalResult.signingPrivateKey).toBe(
+      TEST_SIGNING_PRIVATE_KEY,
+    );
+    expect(config.externalResult.signingAlgorithm).toBe("RS256");
+    expect(config.externalResult.signingKid).toBe(TEST_SIGNING_KID);
+    // Default empty allowed networks = only public webhook targets pass
+    // (D3.1 :872-873); private targets need an explicit allow list.
+    expect(config.externalResult.webhookAllowedCidrs).toEqual([]);
+  });
+
+  it("starts without the append with empty-semantic defaults and the D8.4 design-default loop tunables", () => {
+    // The compose forwards every leaf as ${EXTERNAL_RESULT_...:-}, so a
+    // deployment that never appends the capability sees empty defaults,
+    // never undefined leaves (config-contract operator binding).
+    const config = loadRuntimeConfig(prodEnv("http://192.168.1.20"));
+    expect(config.product.appendCapabilities).toEqual([]);
+    expect(config.externalResult.signingPrivateKey).toBe("");
+    expect(config.externalResult.signingAlgorithm).toBe("");
+    expect(config.externalResult.signingKid).toBe("");
+    expect(config.externalResult.webhookAllowedCidrs).toEqual([]);
+    // D8.4 :1641-1650 design defaults (operator-configurable): bounded
+    // exponential backoff 30s × 2 capped at 1h, at most 24 attempts, 10s
+    // per-send timeout, and the sibling-loop (emailWorker / heartbeat
+    // scanner) defaults for batch, lock, scan interval, per-issuer
+    // processing cap and shutdown budget.
+    expect(config.externalResult.retryBaseSeconds).toBe(30);
+    expect(config.externalResult.retryMultiplier).toBe(2);
+    expect(config.externalResult.retryCapSeconds).toBe(3600);
+    expect(config.externalResult.maxAttempts).toBe(24);
+    expect(config.externalResult.sendTimeoutMs).toBe(10000);
+    expect(config.externalResult.scanIntervalMs).toBe(30000);
+    expect(config.externalResult.maxProcessingPerIssuer).toBe(4);
+    expect(config.externalResult.batchSize).toBe(20);
+    expect(config.externalResult.lockTimeoutMs).toBe(300000);
+    expect(config.externalResult.shutdownTimeoutMs).toBe(8000);
+  });
+
+  it("does not require the signing leaves when integration.external_result is not appended (guard keys on the append list)", () => {
+    // D3.1 :866-867 discipline: the guard engages on the append only — a
+    // deployment that sets the leaves without appending still starts (the
+    // values are inert), and an appending deployment fails whatever the
+    // values' presence elsewhere.
+    const config = loadRuntimeConfig({
+      ...prodEnv("http://192.168.1.20"),
+      ...signingEnv,
+    });
+    expect(config.product.appendCapabilities).toEqual([]);
+    expect(config.externalResult.signingPrivateKey).toBe(
+      TEST_SIGNING_PRIVATE_KEY,
+    );
+    expect(config.externalResult.signingAlgorithm).toBe("RS256");
+    expect(config.externalResult.signingKid).toBe(TEST_SIGNING_KID);
+  });
+
+  it("parses a non-empty webhook allowed-networks list (private targets need an explicit allow list, D3.1 :872-873)", () => {
+    const config = loadRuntimeConfig({
+      ...prodEnv("https://exam.example.edu"),
+      PRODUCT_CAPABILITIES_APPEND: "integration.external_result",
+      ...signingEnv,
+      EXTERNAL_RESULT_WEBHOOK_ALLOWED_CIDRS: "10.0.0.0/8, 192.168.1.0/24",
+    });
+    expect(config.externalResult.webhookAllowedCidrs).toEqual([
+      "10.0.0.0/8",
+      "192.168.1.0/24",
+    ]);
+  });
+
+  it("has no NODE_ENV / APP_MODE bypass — the guard engages whatever the mode (P11 invariant)", () => {
+    // Test-like modes walk the same startup validation path: appending the
+    // capability without the signing leaves fails in e2e/test modes too.
+    expect(() =>
+      loadRuntimeConfig({
+        APP_MODE: "e2e",
+        TEST_DATABASE_URL: "postgresql://t:t@h:5432/e2edb",
+        PRODUCT_CAPABILITIES_APPEND: "integration.external_result",
+      }),
+    ).toThrow(/EXTERNAL_RESULT_SIGNING_PRIVATE_KEY/);
   });
 });

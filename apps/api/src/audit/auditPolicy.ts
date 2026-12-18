@@ -6,6 +6,9 @@ import {
   IncidentSeverity,
   IncidentType,
 } from "@exam/domain";
+// The delivery error categories are the closed set the outbound webhook
+// client emits — one authority, mirrored into the dead-letter audit schema.
+import { EXTERNAL_RESULT_ERROR_CATEGORIES } from "../lib/externalResult/externalResultWebhookClient.js";
 
 export type AuditLifecycle = "active" | "reserved" | "deprecated";
 export type AuditDurability =
@@ -1329,8 +1332,10 @@ export const AUDIT_ACTION_DEFINITIONS = {
   // D3.3, D6 :1233-1236, D7 :1305-1326, D7.1), so D12 :1921-1922 pins all
   // of them atomic. Payloads never carry key material, API keys, tokens or
   // digests (D12 :1943-1951 redlines — strict schemas make them
-  // unrepresentable). PR-5 rows (pull key / result delivery / result pull)
-  // stay unregistered until their own slice.
+  // unrepresentable). The PR-5 delivery rows register with their emitters:
+  // dead/cancel with the loop (C5.7), pull-key rotation/requeue with the
+  // integrationAdmin commands (C5.8), and integration.result.pull with the
+  // Pull route (C5.9) — the read and its audit share one transaction.
   //
   // LIFECYCLE: "reserved" until the slice's production emitter lands —
   // the launch route (C4.4), the issuer/exam-binding/identity-binding/
@@ -1637,6 +1642,101 @@ export const AUDIT_ACTION_DEFINITIONS = {
         recoveryRequestId: identifier,
         requestedBy: identifier,
         verificationBasis: z.string().min(1).optional(),
+      })
+      .strict(),
+  ),
+
+  // ── External result delivery dispositions (ADR-031 D12 :1951-1953, #645
+  // PR-5) ── Dead and cancel are emitted by the delivery loop with the
+  // system:external-result-delivery synthetic actor, composed atomically
+  // with the fenced terminal/cancelled transition in the caller's
+  // transaction. The rotation and requeue rows below are the OPERATOR
+  // commands on the integrationAdmin surface (D12 :1942/:1949), composed
+  // atomically with their command transaction. Metadata carries the delivery
+  // charge (attemptCount) and the closed error-category or cancel_reason;
+  // rotation records only the rotation time — the strict schemas make the
+  // redlined content (upstream response body, API keys, digests, tokens)
+  // unrepresentable.
+  [AuditAction.IntegrationResultDeliveryDead]: definition(
+    "active",
+    "atomic",
+    "operational",
+    "low",
+    z
+      .object({
+        deliveryId: identifier,
+        issuerId: identifier,
+        attemptCount: z.number().int().nonnegative(),
+        errorCategory: z.enum(EXTERNAL_RESULT_ERROR_CATEGORIES),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationResultDeliveryCancel]: definition(
+    "active",
+    "atomic",
+    "operational",
+    "low",
+    // The cancel_reason closed set mirrors the table's CHECK constraint
+    // (external_result_outbox_cancel_reason_check).
+    z
+      .object({
+        deliveryId: identifier,
+        issuerId: identifier,
+        cancelReason: z.enum([
+          "exam_binding_revoked",
+          "identity_binding_unbound",
+        ]),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationPullKeyRotate]: definition(
+    "active",
+    "atomic",
+    "privileged_mutation",
+    "low",
+    // D12 :1942: the rotation records WHEN the issuer's Pull API key was
+    // replaced — the API key and its digest are unrepresentable (strict
+    // schema), the plaintext exists only in the one-time response.
+    z
+      .object({
+        issuerId: identifier,
+        rotatedAt: z.string().datetime(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationResultDeliveryRequeue]: definition(
+    "active",
+    "atomic",
+    "operational",
+    "low",
+    // D12 :1949: the operator requeue carries the delivery charge
+    // (attemptCount); no upstream response body slot exists.
+    z
+      .object({
+        deliveryId: identifier,
+        issuerId: identifier,
+        attemptCount: z.number().int().nonnegative(),
+      })
+      .strict(),
+  ),
+  [AuditAction.IntegrationResultPull]: definition(
+    "active",
+    "atomic",
+    "privacy_access",
+    "low",
+    // D12 :1951 (D8.6 :1748-1753): the Pull read row is written in the same
+    // transaction as the read itself — a leaked key cannot pull results
+    // without a trace. Metadata carries the query anchors (issuerId,
+    // externalExamKey, the optional externalSubject filter) and the shape
+    // facts (resultCount, paged); the strict schema leaves no slot for any
+    // result content (scores, pass/fail, completion instants).
+    z
+      .object({
+        issuerId: identifier,
+        externalExamKey: z.string().min(1),
+        externalSubject: z.string().min(1).optional(),
+        resultCount: z.number().int().nonnegative(),
+        paged: z.boolean(),
       })
       .strict(),
   ),

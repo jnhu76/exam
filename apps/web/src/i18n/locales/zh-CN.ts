@@ -291,6 +291,9 @@ const zhCN = {
       admissionSessionActive: "当前浏览器已有进行中的会话，请先退出当前会话",
       launchGrantInvalid: "启动链接无效或已过期，请回到发起系统重新进入",
       externalIdentityConflict: "外部身份已绑定到其他考生档案",
+      // ADR-031 D8.6 :1754-1756 (#645 C5.9): the Pull auth failure is one
+      // opaque code for the external integrator — no browser surface exists.
+      integrationUnauthorized: "集成凭证无效或已停用",
     },
     /**
      * (ErrorCode, details.reason) specific copy. Context-neutral by design:
@@ -1396,8 +1399,10 @@ const zhCN = {
         "candidate.binding.unbind": "解绑考生账号",
         "candidate.binding.rebind": "更正考生绑定",
         // Federated admission & external integrations (ADR-031 D12, #645
-        // PR-4). PR-5 rows (pull key / result delivery / result pull) land
-        // with their own slice.
+        // PR-4). The PR-5 rows land with their own emitters: result_delivery.
+        // dead/.cancel with the delivery loop (C5.7), pull key rotate /
+        // delivery requeue with the integrationAdmin commands (C5.8); result
+        // pull lands with the Pull route slice (C5.9).
         "integration.issuer.create": "创建签发方",
         "integration.issuer.update": "更新签发方",
         "integration.issuer.enable": "启用签发方",
@@ -1417,6 +1422,16 @@ const zhCN = {
         "integration.jit.provision": "JIT 建立报考",
         "admission.session.recover.propose": "提议联邦恢复",
         "admission.session.recover.approve": "复核联邦恢复",
+        // External result delivery dispositions (ADR-031 D12 :1951-1953,
+        // #645 PR-5) — emitted by the delivery loop's system actor.
+        "integration.result_delivery.dead": "外部结果投递死信",
+        "integration.result_delivery.cancel": "取消外部结果投递",
+        // Operator commands (D12 :1942/:1949, #645 PR-5 C5.8).
+        "integration.pull_key.rotate": "轮换拉取密钥",
+        "integration.result_delivery.requeue": "重排外部结果投递",
+        // Pull read (D12 :1951, #645 PR-5 C5.9) — the issuer's authenticated
+        // result read, written in the read transaction.
+        "integration.result.pull": "拉取外部结果",
       },
       filterTargets: {
         all: "全部目标",

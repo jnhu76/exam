@@ -16,6 +16,7 @@ import deadlineScannerPlugin from "./plugins/deadlineScanner.js";
 import clientEventRetentionPlugin from "./plugins/clientEventRetention.js";
 import emailPlugin from "./plugins/email.js";
 import emailOutboxLoopPlugin from "./plugins/emailOutboxLoop.js";
+import externalResultLoopPlugin from "./plugins/externalResultLoop.js";
 import operabilityMonitorPlugin from "./plugins/operabilityMonitor.js";
 import auditLifecyclePlugin from "./plugins/auditLifecycle.js";
 import zodProviderPlugin from "./plugins/zodProvider.js";
@@ -200,6 +201,10 @@ async function main() {
   await app.register(clientEventRetentionPlugin);
   await app.register(emailPlugin);
   await app.register(emailOutboxLoopPlugin);
+  // ADR-031 D8.4 (#645 PR-5): the external result delivery loop joins the
+  // in-process loop family right after the email outbox loop — same
+  // supervised, bounded-shutdown shape, before operability monitoring.
+  await app.register(externalResultLoopPlugin);
   // #547: after the loops it monitors — readiness alert transitions and
   // critical background-loop stall classification (bounded operability.* log
   // events; no durable state, no auto-restart).
