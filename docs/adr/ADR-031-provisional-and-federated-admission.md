@@ -17,13 +17,16 @@ Mode C（临时/匿名准入）与 Mode D（联邦外部发起），以及 Mode 
   发现已在 `13bd0fcc` 修正后随本 ACCEPTED 提交落地。
 - 本文声明的 `amends ADR-030`（六个具名范围）与 `amends ADR-010`（外部
   签发方只读主体）随本 ACCEPTED 文本一并生效。
-- **实现状态（2026-12-14 修订）：Mode C 已实现；Mode D 与外部结果集成仍为
-  Design-Only。** Mode C 随 PR [#1099](https://github.com/jnhu76/exam/pull/1099)
-  合入 `master`（merge commit `146d387d`；落地范围见下方 2026-12-14 修订）。
-  LaunchGrant、签发方、外部绑定、外部结果 Outbox 与投递循环在产品代码中
-  零写入；`admission.federated` 与 `integration.external_result` 仍不得引用
-  为已支持能力（EXSEM-19 纪律）。实现切片按「Acceptance / stop
-  conditions」逐条以真实 PostgreSQL 证明。
+- **实现状态（2026-12-18 修订）：Mode C、Mode D 与外部结果集成均已实现。**
+  Mode C 随 PR [#1099](https://github.com/jnhu76/exam/pull/1099) 合入 `master`
+  （merge commit `146d387d`；落地范围见下方 2026-12-14 修订）；Mode D launch、
+  签发方、外部绑定与集成管理面随 PR [#1101](https://github.com/jnhu76/exam/pull/1101)
+  合入（merge commit `7c7628db`）；外部结果 Outbox、收敛扫描、JWS 签名、投递
+  循环、Pull API 与 #645 验收闭环随 PR [#1102](https://github.com/jnhu76/exam/pull/1102)
+  合入（merge commit `ff3949a9`）。`admission.federated` 与
+  `integration.external_result` 自上述合入起为已支持能力。实现切片按
+  「Acceptance / stop conditions」逐条以真实 PostgreSQL 与试点 lane 证明
+  （PR #1102 正文含 #645 21 项验收证据表）。
 - Mode A 在途连续性与账号/名册性能包络不由本文覆盖，由 follow-up Issue
   [#1097](https://github.com/jnhu76/exam/issues/1097) 承接，#645 保持 OPEN。
 
@@ -43,11 +46,12 @@ Mode C（临时/匿名准入）与 Mode D（联邦外部发起），以及 Mode 
   （D13 第 1–4 项的 Mode C 部分）、D14 的 PROVISIONAL 包络与真实 PostgreSQL
   测量。D2.6 外部身份轴、D2.7 联邦恢复与 D2.8 外部结果入队仍属 Mode D / D8，
   随 PR-4 / PR-5 落地。逐条证据见 PR #1099 正文与其「任务书 ↔ ADR-031 对账」。
-- **Mode D 与外部结果集成仍未实现**：LaunchGrant、签发方、外部绑定、外部
-  结果 Outbox 与投递循环在产品代码中零写入；`admission.federated` 与
-  `integration.external_result` 仍不得引用为已支持能力（EXSEM-19）。正文与
-  #645 追溯表中的「获准后」「实现待后续 PR」字样，对 Mode C 部分自本修订起
-  以 PR #1099 的落地证据为准；对 Mode D / D8 部分仍指尚未实现。
+- **Mode D 与外部结果集成已实现（2026-12-18 修订）**：LaunchGrant、签发方、
+  外部绑定随 PR [#1101](https://github.com/jnhu76/exam/pull/1101) 合入
+  （merge `7c7628db`）；外部结果 Outbox、收敛扫描、投递循环与 Pull API 随
+  PR [#1102](https://github.com/jnhu76/exam/pull/1102) 合入（merge
+  `ff3949a9`）。正文与 #645 追溯表中的「获准后」「实现待后续 PR」字样，
+  自本修订起一律以 PR #1099 / #1101 / #1102 的落地证据为准。
 - **PR-3 编排裁决 R1–R7（Owner 2026-12-14 逐项确认，全部接受保守默认值）**：
   R1 不改 `config/architecture-policy.mjs` 与 `check-architecture*`，Mode C 的
   account-only 边界由既有规则加读源码的钉扎测试执行，D11.3 的扩展留给
@@ -858,13 +862,15 @@ external_issuers
   不会出现，认证函数仍必须 fail-closed。
 - **部署级配置**（不是机构数据）经 runtimeConfig 启动期读取，登记到配置权威表
   （现状见 `docs/architecture/configuration-authority.md:179-210`）：
-  - `admission.federated` 的部署前提：`publicWebOrigin` 必须是 https，否则启动
-    失败（fail-closed）。LaunchGrant 是 bearer 断言，只允许经 https 页面交付。
-    runbook 的**传输模式** Mode A（LAN HTTP）/ Mode B（HTTPS ingress）
-    （`docs/deployment/mvp-deployment-runbook.md:164-177`）与本文的准入
-    Mode A/B/C 是两套无关的 Mode 标签；HTTP LAN 传输下 `publicWebOrigin` 不是
-    https，因此该部署不能启用 `admission.federated`（即：Mode A 部署仍完整
-    支持账号 / 名册 / 临时准入）。
+  - `admission.federated` 的部署前提：`publicWebOrigin` 必须是 https，或为纯
+    loopback origin（`localhost` / `127.0.0.1` / `[::1]`——单机部署与 CI 向
+    浏览器交付 LaunchGrant 的唯一 http 豁免面），否则启动失败（fail-closed）。
+    LaunchGrant 是 bearer 断言，只允许经 https 页面（或纯 loopback 的本地
+    页面）交付。runbook 的**传输模式** Mode A（LAN HTTP）/ Mode B（HTTPS
+    ingress）（`docs/deployment/mvp-deployment-runbook.md:164-177`）与本文的
+    准入 Mode A/B/C 是两套无关的 Mode 标签；非 loopback 的 HTTP LAN 传输下
+    `publicWebOrigin` 不是 https，该部署仍不能启用 `admission.federated`
+    （即：Mode A 部署仍完整支持账号 / 名册 / 临时准入）。
   - federation audience：LaunchGrant 的 `aud` 必须等于它；追加 `admission.federated`
     时必填，缺失则启动失败；
   - 外部结果签名私钥、算法与 `kid`：追加 `integration.external_result` 时必填；
@@ -2367,8 +2373,9 @@ D12 的 `req.body.token`
     `rosterEntryId` 不出现在响应或审计中。
 23. 恢复的审批—领取 TOCTOU：审批后开启名册准入、禁用签发方、撤销绑定或取消
     考试，领取一律同形 409，不铸造临时/联邦会话。
-24. 部署前提：http origin 追加 `admission.federated` 启动失败（fail-closed）；
-    https origin 正常启动。
+24. 部署前提：非 loopback 的 http origin 追加 `admission.federated` 启动
+    失败（fail-closed）；纯 loopback origin（本地/CI 交付面）与 https origin
+    正常启动。
 25. 锁序：D7 launch、D7.1 复核/领取、D2.7 复核/领取、禁用签发方、bind/unbind、
     改绑复核、考试绑定创建/更新/撤销、清场在任意两两并发下按统一锁序串行，不出现
     死锁超时或非映射的 500；清场与 D2.4/D2.7/D7.1/D5.2 经考试行锁互斥（清场
