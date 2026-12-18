@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Permission, permissionsForRole } from "@exam/authz";
@@ -696,6 +696,78 @@ describe("OperationsPage permission & session matrix (#1032)", () => {
   // only seeds mount state (no in-place identity mutation path exists
   // today), so the page-level rerender cannot observe a user change.
 
+  it("a stale-by-age source keeps its 访问正常 chip — the age fact stays with the per-source banner (#1032)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    renderPage();
+    await act(async () => {
+      healthReads[0]!.resolve(healthOf(10));
+      diagReads[0]!.resolve(diagOf(5));
+    });
+    expect(screen.getAllByText("访问正常")).toHaveLength(2);
+
+    // t=21s: the poll reads hang; manual retries supersede them with reads
+    // whose 10s deadlines (t=31s) sit AFTER the age boundary below.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(21_000);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重试健康读取" }));
+    fireEvent.click(screen.getByRole("button", { name: "重试诊断读取" }));
+
+    // t=30s: both snapshots cross the freshness window while the current
+    // reads are still pending — the stale markers appear…
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(
+      screen.getByText("系统健康数据已过期，显示上次成功接收的结果"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("运行时诊断已过期，显示上次成功接收的结果"),
+    ).toBeInTheDocument();
+    // …but the chips still report the ACCESS dimension: no read has failed,
+    // so both stay 访问正常 and the age fact never leaks into the chips.
+    expect(screen.getAllByText("访问正常")).toHaveLength(2);
+    expect(screen.queryByText("数据降级")).not.toBeInTheDocument();
+
+    // The entry itself stays clean: stale banners and receive times belong
+    // to the per-source status bars only (one fact, one display) — the
+    // auth-access section never duplicates either.
+    const authAccessSection = screen
+      .getByText("认证与访问")
+      .closest("section")!;
+    expect(
+      within(authAccessSection).queryByText(/已过期/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(authAccessSection).queryByText(/最近成功接收/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("a proven diagnostics 403 flips that source's chip to 无权访问 while health keeps 访问正常 (#1032)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    renderPage();
+    await act(async () => {
+      healthReads[0]!.resolve(healthOf(10));
+      diagReads[0]!.resolve(diagOf(5));
+    });
+    expect(screen.getAllByText("访问正常")).toHaveLength(2);
+
+    // t=15s: the diagnostics poll hangs; a manual retry supersedes it, and
+    // the CURRENT read lands 403 PERMISSION_DENIED.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重试诊断读取" }));
+    await act(async () => {
+      healthReads[1]!.resolve(healthOf(11));
+      diagReads[2]!.reject(deniedError());
+    });
+    expect(screen.getByText(/无权访问运行时诊断/)).toBeInTheDocument();
+    // The chips classify per source: diagnostics denied, health untouched.
+    expect(screen.getAllByText("访问正常")).toHaveLength(1);
+    expect(screen.getAllByText("无权访问")).toHaveLength(1);
+  });
+
   it("a current 401 invalidates this page's snapshots and in-flight reads (navigation itself is owned by the API client)", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     renderPage();
@@ -712,6 +784,11 @@ describe("OperationsPage permission & session matrix (#1032)", () => {
     });
     expect(screen.queryByText("10")).not.toBeInTheDocument();
     expect(screen.queryByText("5 ms")).not.toBeInTheDocument();
+    // The chips classify session loss truthfully (#1032 review fix): both
+    // invalidated sources report no-presentable-data (不可用) — never the
+    // permission label 无权访问, which is a 403 fact.
+    expect(screen.getAllByText("不可用")).toHaveLength(2);
+    expect(screen.queryAllByText("无权访问")).toHaveLength(0);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(45_000);

@@ -265,5 +265,6 @@ for the full recovery protocol.
 | WSL2 / Docker Desktop | See [`docker-troubleshooting.md`](../docker-troubleshooting.md) |
 | China mainland mirrors | Build args: `--build-arg NPM_REGISTRY=... --build-arg DEBIAN_MIRROR=...` |
 | JWT expired / 401 | Check `JWT_SECRET` hasn't changed between restarts |
+| 401/403/429 auth & access anomaly | See [`auth-access-troubleshooting.md`](auth-access-troubleshooting.md) |
 | Email not sending | Check `EMAIL_ENABLED=true` and `SMTP_HOST` in `.env.production` |
 | Redis connection refused | Redis is optional; only needed with `--profile redis` |

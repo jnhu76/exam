@@ -209,6 +209,7 @@ compiled into the site and appears there only as pinned GitHub links.
 | --- | --- |
 | [`operations/README.md`](operations/README.md) | Operations landing page — backup, upgrade, diagnostics, email |
 | [`operations/email-config.md`](operations/email-config.md) | Email outbox/SMTP operator reference |
+| [`operations/auth-access-troubleshooting.md`](operations/auth-access-troubleshooting.md) | 401/403/429 & authority anomaly triage, per-role procedures, drill protocol |
 
 ### Development
 

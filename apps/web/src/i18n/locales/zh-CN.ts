@@ -79,6 +79,14 @@ const zhCN = {
       disabled: "已禁用",
       unknown: "未知",
     },
+    /** Operations-overview access family (#1032): viewer-access dimension. */
+    access: {
+      ok: "访问正常",
+      degraded: "数据降级",
+      denied: "无权访问",
+      unavailable: "不可用",
+      loading: "加载中",
+    },
     account: {
       active: "已启用",
       inactive: "已停用",
@@ -534,6 +542,32 @@ const zhCN = {
       heartbeatScanner: "心跳扫描",
       deadlineScanner: "截止扫描",
       emailWorker: "邮件 Worker",
+    },
+    // WHY: section title deliberately omits「异常」(#1032) — the page-wide
+    // no-business-integrity assertion keys on that word; this entry reports
+    // access state, and「认证与访问」names the dimension truthfully.
+    authAccess: {
+      section: "认证与访问",
+      sources: {
+        health: "系统健康入口",
+        diagnostics: "运行时诊断入口",
+      },
+      guide: {
+        auditTitle: "登录失败排查",
+        auditDetail: "筛选 action = login.failure 并按日期定位",
+        linkAudit: "查看审计日志",
+        handoff:
+          "联系 Host Operator 按排障手册 docs/operations/auth-access-troubleshooting.md 排查 stdout / x-request-id",
+        diag: "依赖与运行时诊断",
+        linkSystem: "打开系统诊断",
+        perm: "权限边界复核",
+        linkPerms: "查看权限注册表",
+        quantify: "会话失效 / 集中 401 / 429 量化",
+      },
+      // The no-counters fact follows the #1005 DEFER disposition — issue
+      // provenance stays in this comment, not in operator-facing copy.
+      footnote:
+        "本入口不提供 401/403/429 计数；影响范围量化需按排障手册查询 stdout；匿名事件无组织归属。",
     },
   },
 

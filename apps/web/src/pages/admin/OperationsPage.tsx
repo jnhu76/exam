@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router";
 import { Permission } from "@exam/authz";
 import type {
   SystemHealthResponse,
@@ -7,6 +8,7 @@ import type {
 } from "@exam/contracts";
 import { api } from "@/lib/api";
 import { can } from "@/lib/capabilities";
+import { routes } from "@/lib/routes";
 import { useAuth } from "@/hooks/useAuth";
 import {
   useOperationsSource,
@@ -194,6 +196,15 @@ export function OperationsPage() {
           )}
         </PageSection>
       )}
+
+      {/* ── Auth & access entry (#1032) ── */}
+      <AuthAccessSection
+        healthView={healthView}
+        diagView={diagView}
+        canDiagnose={canDiagnose}
+        canAudit={user ? can(user, Permission.AuditLogView) : false}
+        canPermissions={user ? can(user, Permission.UserView) : false}
+      />
     </PageContainer>
   );
 }
@@ -267,6 +278,139 @@ function DiagnosticsRows({ diag }: { diag: DiagnosticsResponse }) {
         </span>
       </div>
     </>
+  );
+}
+
+/**
+ * Chip state of one source's AUTH-ACCESS dimension (#1032). Settle-order
+ * priority: denied > (failed, no snapshot) unavailable > (failed, snapshot
+ * kept) degraded > ok. A capability-gated-off source (enabled=false) is
+ * 无权访问 without any request; an unsettleable source shows the neutral
+ * loading chip. A 401 is NOT 无权访问 — session loss is not a permission
+ * fact; the hook clears its snapshot, so it falls through to 不可用 until
+ * the client-owned login redirect removes the state. The post-invalidate
+ * edge (settled, no snapshot, no failure) is unreachable in practice — the
+ * page collapses to the denied state or the session redirects before it can
+ * render — and reports 不可用 as the truthful no-presentable-data state.
+ */
+type AccessChipStatus =
+  | "accessOk"
+  | "accessDegraded"
+  | "accessDenied"
+  | "accessUnavailable"
+  | "accessLoading";
+
+function accessChipStatus(
+  view: OperationsSourceView<unknown>,
+  enabled: boolean,
+): AccessChipStatus {
+  if (!enabled) return "accessDenied";
+  if (!view.settled) return "accessLoading";
+  if (view.failure === "denied") return "accessDenied";
+  if (view.failure !== null) {
+    return view.snapshot === null ? "accessUnavailable" : "accessDegraded";
+  }
+  return view.snapshot === null ? "accessUnavailable" : "accessOk";
+}
+
+/** In-page deep-link label; ui-system's legal weight-emphasized link stack. */
+const GUIDE_LINK_CLASS =
+  "text-primary text-sm font-medium underline-offset-4 hover:underline";
+
+/**
+ * Auth & access entry (#1032): the per-source access chips plus the
+ * authorized next-step guidance. It renders page-local classification ONLY —
+ * no fetches, no counters (the #1005 DEFER is asserted in the footnote), no
+ * receive-time duplication (the per-source status bars above own that fact).
+ * Deep links are gated by the same capabilities as their target routes. The
+ * Host Operator handoff covers stdout work that is never an in-window action
+ * (ADR-018 D6): a viewer without the audit capability gets it on the
+ * login-failure row; a viewer WITH it gets it on the quantify row — either
+ * way the handoff renders exactly once.
+ */
+function AuthAccessSection({
+  healthView,
+  diagView,
+  canDiagnose,
+  canAudit,
+  canPermissions,
+}: {
+  healthView: OperationsSourceView<SystemHealthResponse>;
+  diagView: OperationsSourceView<DiagnosticsResponse>;
+  canDiagnose: boolean;
+  canAudit: boolean;
+  canPermissions: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <PageSection
+      title={t("ops.authAccess.section")}
+      contentClassName="space-y-3"
+    >
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div
+          data-slot="auth-access-row"
+          className="flex items-center justify-between gap-2 py-1"
+        >
+          <span className="type-secondary">
+            {t("ops.authAccess.sources.health")}
+          </span>
+          <StatusBadge status={accessChipStatus(healthView, true)} />
+        </div>
+        <div
+          data-slot="auth-access-row"
+          className="flex items-center justify-between gap-2 py-1"
+        >
+          <span className="type-secondary">
+            {t("ops.authAccess.sources.diagnostics")}
+          </span>
+          <StatusBadge status={accessChipStatus(diagView, canDiagnose)} />
+        </div>
+      </div>
+      <ul className="space-y-1 px-1">
+        <li className="type-secondary">
+          {t("ops.authAccess.guide.auditTitle")}
+          {"："}
+          {canAudit ? (
+            <>
+              <Link to={routes.admin.auditLogs} className={GUIDE_LINK_CLASS}>
+                {t("ops.authAccess.guide.linkAudit")}
+              </Link>
+              {" · "}
+              {t("ops.authAccess.guide.auditDetail")}
+            </>
+          ) : (
+            t("ops.authAccess.guide.handoff")
+          )}
+        </li>
+        {canDiagnose && (
+          <li className="type-secondary">
+            {t("ops.authAccess.guide.diag")}
+            {"："}
+            <Link to={routes.admin.system} className={GUIDE_LINK_CLASS}>
+              {t("ops.authAccess.guide.linkSystem")}
+            </Link>
+          </li>
+        )}
+        {canPermissions && (
+          <li className="type-secondary">
+            {t("ops.authAccess.guide.perm")}
+            {"："}
+            <Link to={routes.admin.permissions} className={GUIDE_LINK_CLASS}>
+              {t("ops.authAccess.guide.linkPerms")}
+            </Link>
+          </li>
+        )}
+        {canAudit && (
+          <li className="type-secondary">
+            {t("ops.authAccess.guide.quantify")}
+            {"："}
+            {t("ops.authAccess.guide.handoff")}
+          </li>
+        )}
+      </ul>
+      <p className="type-secondary px-1">{t("ops.authAccess.footnote")}</p>
+    </PageSection>
   );
 }
 
