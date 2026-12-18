@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeAll, afterAll, afterEach } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { schema } from "@exam/db/schema/pg";
+import { schema, type AssignableRole } from "@exam/db/schema/pg";
 import { hashPassword } from "@exam/auth/password";
 import { signJWT, verifyJWT, type JwtPayload } from "@exam/auth/session";
 import {
@@ -21,12 +21,15 @@ import {
 /**
  * Mode A continuity (#1097; #645 AC12/AC14 Mode A, design output #9).
  *
- * Already-satisfied behavior pinning (zero production diff): the fixed 24h
- * account JWT is not renewed, but its natural expiry is non-destructive — the
- * in-progress attempt and its saved draft answers survive, protected entries
- * answer 401 AUTH_REQUIRED, and a fresh login restores the same unsubmitted
- * attempt so the candidate can keep answering and submit, subject to the exam
- * deadline.
+ * Continuity behavior pins: the fixed 24h account JWT is not renewed, but its
+ * natural expiry is non-destructive — the in-progress attempt and its saved
+ * draft answers survive, protected entries answer 401 AUTH_REQUIRED, and a
+ * fresh login restores the same unsubmitted attempt so the candidate can keep
+ * answering and submit, subject to the exam deadline. Single-device lease
+ * preservation across an account re-login is the production fix under test
+ * (`POST /api/auth/login` clear-only purge, including its pure-Candidate
+ * role-set narrowing); the expiry/deadline and clear-only negative cases pin
+ * already-satisfied behavior.
  *
  * Deterministic fixtures: real PostgreSQL in the default organization (the
  * login route resolves the default tenant); the expired token uses the same
@@ -115,20 +118,21 @@ afterEach(() => {
   ctx.setNow(null);
 });
 
-async function createDefaultOrgCandidate(
+async function createDefaultOrgUser(
   label: string,
-): Promise<CandidateFixture> {
+  primaryRole: AssignableRole,
+  extraRoles: readonly AssignableRole[] = [],
+): Promise<{ userId: string; username: string }> {
   const now = new Date();
   const userId = randomUUID();
   const username = `modea-${label}-${randomUUID().slice(0, 8)}`;
-  const profileId = randomUUID();
   await ctx.db.insert(schema.users).values({
     id: userId,
     organizationId: ctx.org.id,
     username,
     passwordHash: await hashPassword("password123"),
     name: `Mode A ${label}`,
-    role: "Candidate",
+    role: primaryRole,
     isActive: true,
     createdAt: now,
     updatedAt: now,
@@ -137,30 +141,50 @@ async function createDefaultOrgCandidate(
     id: randomUUID(),
     organizationId: ctx.org.id,
     userId,
-    role: "Candidate",
+    role: primaryRole,
     isPrimary: true,
     isActive: true,
     createdAt: now,
     updatedAt: now,
   });
+  for (const role of extraRoles) {
+    await ctx.db.insert(schema.userRoleAssignments).values({
+      id: randomUUID(),
+      organizationId: ctx.org.id,
+      userId,
+      role,
+      isPrimary: false,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return { userId, username };
+}
+
+async function createDefaultOrgCandidate(
+  label: string,
+): Promise<CandidateFixture> {
+  const user = await createDefaultOrgUser(label, "Candidate");
+  const profileId = randomUUID();
   await ctx.db.insert(schema.candidateProfiles).values({
     id: profileId,
     organizationId: ctx.org.id,
-    userId,
+    userId: user.userId,
     fields: {},
-    createdAt: now,
-    updatedAt: now,
+    createdAt: new Date(),
+    updatedAt: new Date(),
   });
-  return { userId, username, profileId };
+  return { ...user, profileId };
 }
 
-async function candidateLogin(
+async function accountLogin(
   username: string,
   cookies?: Record<string, string>,
 ): Promise<{
   token: string;
   setCookie: string;
-  responseCookies: Array<{ name: string; value: string }>;
+  responseCookies: Array<{ name: string; value: string; expired: boolean }>;
 }> {
   const res = await ctx.app.inject({
     method: "POST",
@@ -177,9 +201,11 @@ async function candidateLogin(
     token: cookie!.value as string,
     setCookie: String(res.headers["set-cookie"]),
     responseCookies: res.cookies.map(
-      (entry: { name: string; value: string }) => ({
+      (entry: { name: string; value: string; expires?: Date }) => ({
         name: entry.name,
         value: entry.value,
+        expired:
+          entry.expires instanceof Date && entry.expires.getTime() < Date.now(),
       }),
     ),
   };
@@ -323,7 +349,7 @@ async function attemptsOfExam(examId: string, candidateId: string) {
 describe("Mode A natural expiry and re-login recovery (#1097)", () => {
   it("keeps the in-progress attempt and saved answers across expiry, then resumes and submits after re-login", async () => {
     const candidate = await createDefaultOrgCandidate("expiry");
-    const initialLogin = await candidateLogin(candidate.username);
+    const initialLogin = await accountLogin(candidate.username);
     const { examId, attemptId, questionId } = await createExamAndStart(
       candidate,
       initialLogin.token,
@@ -399,7 +425,7 @@ describe("Mode A natural expiry and re-login recovery (#1097)", () => {
     expect(await attemptsOfExam(examId, candidate.profileId)).toHaveLength(1);
 
     // Re-login issues a fresh fixed-24h token; the old expired token stays dead.
-    const login = await candidateLogin(candidate.username);
+    const login = await accountLogin(candidate.username);
     expect(login.setCookie).toMatch(/Max-Age=86400/i);
     const decoded = verifyJWT(
       login.token,
@@ -492,7 +518,7 @@ describe("Mode A natural expiry and re-login recovery (#1097)", () => {
 
   it("keeps the exam deadline authoritative after expiry and re-login", async () => {
     const candidate = await createDefaultOrgCandidate("deadline");
-    const initialLogin = await candidateLogin(candidate.username);
+    const initialLogin = await accountLogin(candidate.username);
     const { attemptId, questionId } = await createExamAndStart(
       candidate,
       initialLogin.token,
@@ -521,7 +547,7 @@ describe("Mode A natural expiry and re-login recovery (#1097)", () => {
     expect(expiredTake.statusCode).toBe(401);
     expect((await attemptRow(attemptId)).status).toBe("in_progress");
 
-    const login = await candidateLogin(candidate.username);
+    const login = await accountLogin(candidate.username);
     const frozenTake = await ctx.app.inject({
       method: "GET",
       url: `/api/candidate/attempts/${attemptId}/take`,
@@ -543,7 +569,7 @@ describe("Mode A natural expiry and re-login recovery (#1097)", () => {
 
   it("retains a single-device lease proof across an expired-token Candidate re-login", async () => {
     const candidate = await createDefaultOrgCandidate("lease");
-    const initialLogin = await candidateLogin(candidate.username);
+    const initialLogin = await accountLogin(candidate.username);
     const { examId, attemptId, questionId, leaseCookieName, leaseToken } =
       await createExamAndStart(
         candidate,
@@ -585,13 +611,16 @@ describe("Mode A natural expiry and re-login recovery (#1097)", () => {
     // The browser carries the expired auth cookie (or none) and its attempt
     // lease cookie into the login request; the account re-login must not clear
     // the same-device lease proof.
-    const login = await candidateLogin(candidate.username, {
+    const login = await accountLogin(candidate.username, {
       "auth-token": expiredToken,
       ...leaseCookies,
     });
     expect(
       login.responseCookies.some(
-        (cookie) => cookie.name === leaseCookieName && cookie.value === "",
+        (cookie) =>
+          cookie.name === leaseCookieName &&
+          cookie.value === "" &&
+          cookie.expired,
       ),
       "same-account Candidate re-login must preserve the attempt lease cookie",
     ).toBe(false);
@@ -644,5 +673,59 @@ describe("Mode A natural expiry and re-login recovery (#1097)", () => {
     });
     expect(submit.statusCode, submit.body).toBe(200);
     expect(submit.json()).toMatchObject({ id: attemptId, status: "graded" });
+  });
+
+  it("clears presented attempt leases for a non-Candidate login", async () => {
+    const teacher = await createDefaultOrgUser("teacher", "Teacher");
+    const leaseCookieName = `attempt-lease.${randomUUID()}`;
+    const login = await accountLogin(teacher.username, {
+      [leaseCookieName]: "residual-lease",
+    });
+    expect(
+      login.responseCookies.some(
+        (cookie) =>
+          cookie.name === leaseCookieName &&
+          cookie.value === "" &&
+          cookie.expired,
+      ),
+      "non-Candidate login must clear the presented attempt lease cookie",
+    ).toBe(true);
+  });
+
+  it("clears presented attempt leases when a Candidate login carries admission-session", async () => {
+    const candidate = await createDefaultOrgCandidate("residual-session");
+    const leaseCookieName = `attempt-lease.${randomUUID()}`;
+    const login = await accountLogin(candidate.username, {
+      [leaseCookieName]: "residual-lease",
+      "admission-session": "residual-admission-session",
+    });
+    expect(
+      login.responseCookies.some(
+        (cookie) =>
+          cookie.name === leaseCookieName &&
+          cookie.value === "" &&
+          cookie.expired,
+      ),
+      "a login carrying admission-session must clear the attempt lease cookie",
+    ).toBe(true);
+  });
+
+  it("clears presented attempt leases for a multi-role account whose primary role is Candidate", async () => {
+    const user = await createDefaultOrgUser("multi-role", "Candidate", [
+      "Teacher",
+    ]);
+    const leaseCookieName = `attempt-lease.${randomUUID()}`;
+    const login = await accountLogin(user.username, {
+      [leaseCookieName]: "residual-lease",
+    });
+    expect(
+      login.responseCookies.some(
+        (cookie) =>
+          cookie.name === leaseCookieName &&
+          cookie.value === "" &&
+          cookie.expired,
+      ),
+      "only a pure Candidate role set may preserve the attempt lease cookie",
+    ).toBe(true);
   });
 });
