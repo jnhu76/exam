@@ -341,4 +341,17 @@ describe("OperationsPage auth-access entry (#1032)", () => {
     expect(screen.queryByText(/会话失效 \/ 集中 401/)).not.toBeInTheDocument();
     expect(screen.getAllByText(/联系 Host Operator/)).toHaveLength(1);
   });
+
+  it("carries the truth-boundary footnote: no counters and no anonymous org attribution", async () => {
+    mockSurvivingEndpoints();
+    await renderPage("Admin");
+
+    await waitFor(() => {
+      expect(screen.getByText("认证与访问")).toBeInTheDocument();
+    });
+    // D2.6 truthfulness: the entry states what it does NOT provide, so an
+    // operator cannot mistake page-local chips for a quantified view.
+    expect(screen.getByText(/不提供 401\/403\/429 计数/)).toBeInTheDocument();
+    expect(screen.getByText(/匿名事件无组织归属/)).toBeInTheDocument();
+  });
 });

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Permission, permissionsForRole } from "@exam/authz";
@@ -728,6 +728,19 @@ describe("OperationsPage permission & session matrix (#1032)", () => {
     // so both stay 访问正常 and the age fact never leaks into the chips.
     expect(screen.getAllByText("访问正常")).toHaveLength(2);
     expect(screen.queryByText("数据降级")).not.toBeInTheDocument();
+
+    // The entry itself stays clean: stale banners and receive times belong
+    // to the per-source status bars only (one fact, one display) — the
+    // auth-access section never duplicates either.
+    const authAccessSection = screen
+      .getByText("认证与访问")
+      .closest("section")!;
+    expect(
+      within(authAccessSection).queryByText(/已过期/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(authAccessSection).queryByText(/最近成功接收/),
+    ).not.toBeInTheDocument();
   });
 
   it("a proven diagnostics 403 flips that source's chip to 无权访问 while health keeps 访问正常 (#1032)", async () => {
