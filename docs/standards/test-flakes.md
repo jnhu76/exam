@@ -4167,6 +4167,61 @@ NEXT_DIAGNOSTIC_ACTION = 保持 OPEN；复发时先保全失败时点的 ss -ltn
 （PR4_GATE_RUN=baseline-r2，EXIT=0）。本条由主控以独立 docs 提交写入 PR-4 分支
 （先例：OBS-2026-12-14-001 随 PR-3 以 ed493da2 合入），未并入任何 case。
 
+### OBS-2026-12-18-001 — PR-5 C12 施工中的本地 API 包级全量运行单例失败：`adminCommandOutcome.test.ts:450` 固定 5000ms 超时（非断言失败）；未做同 lane 重跑；CI API tests 全绿为不同 lane 独立事实
+
+```text
+OBSERVATION_ID = OBS-2026-12-18-001
+OBSERVED_AT = 2026-12-18 02:27:31 本地（失败 run 的 vitest Start at；+08:00）
+GIT_SHA = 747f5ac9（C12 施工时点提交，工作树仅含本提交两个文件；该 SHA 随后经
+  交叉复核 autosquash 折叠，最终分支上对应 b2f015b6；747f5ac9 只在本机
+  reflog 中可解析，将来可能被 GC——身份按失败时点 SHA 记录）
+BRANCH = feat/645-mode-d-external-results-closure（#645 PR-5，C12 文档提交）
+LANE = 本地包级全量（不是 pnpm verify 的 coverage lane，也不是 CI lane）
+COMMAND = pnpm --filter @exam/api test
+TEST_TOPOLOGY = 仓库默认 API 串行拓扑（apps/api/vitest.config.ts：未设
+  API_TEST_MAX_WORKERS 时 fileParallelism=false、单 worker、exam_test 库）
+HOST_OR_RUNNER_CONTEXT = 本地 WSL2（Windows 宿主上的 Docker Desktop）；
+  PostgreSQL 是同宿主容器 exam-dev-db-1
+RELEVANT_CONCURRENCY = 单 vitest worker（串行）；该时间窗内宿主上是否还有
+  其它负载 UNKNOWN（没有留存宿主负载数据）
+DB_ISOLATION_MODE = UNKNOWN（run 环境未捕获，不编造）
+FAILED_FILE = src/routes/attempts/adminCommandOutcome.test.ts
+FAILED_TEST = :450「replay of an applied receipt and replay of a no_change
+  receipt both record idempotent_replay」
+FAILURE_PHASE = 测试相位（it 体）；非 bootstrap / 序列化相位
+FAILURE_CLASS = 固定预算超时（vitest 默认 testTimeout 5000ms，非断言失败）
+ERROR = Test timed out in 5000ms.；汇总：Test Files 1 failed | 322 passed；
+  其余 3752 个测试全部通过（完整日志 /tmp/pr5-c12-full.log，EXIT=1）
+ASSERTION_FAILURE = NO
+AUTHORITATIVE_RUN_RESULT = FAIL（开发中的包级全量运行，不是门禁 run；
+  失败事实不被后续任何重跑改写）
+
+RERUN_PERFORMED = NO（按 STEP 1/3 未做同 lane 重跑转绿；PR-5 最终顶点
+  046e050b 上的新顶点权威门禁 pnpm verify 全绿与 CI API tests 全绿是不同
+  提交、不同 lane 的独立事实，不构成本条的重跑证据）
+
+NONDETERMINISM_CONFIRMED = 未确立（单次观测，无同 lane 复跑对照）
+CURRENT_CHANGE_CAUSALITY = PLAUSIBLY_UNRELATED（受害文件在本分支零改动、C12
+  为文档提交不被其读取、分支新增测试与其无 import 边；按 STEP 7 这些排除
+  不充分——测试数量/调度等间接通道未做受控实验，不写 PROVEN_UNRELATED）
+ROOT_CAUSE_CONFIDENCE = UNKNOWN
+ROOT_CAUSE_HYPOTHESIS = UNKNOWN
+CASE_ID = UNASSIGNED（AGGREGATION_BASIS = NONE：受害文件在本登记册零既有
+  条目；BUG-FLAKE-001 已 REPAIRED 且明令禁止按签名相似归桶；与
+  OBS-2026-12-14-001 的固定预算超时家族仅有签名级相似，无共享机制的聚合
+  证据）
+TRACE_AVAILABLE = PARTIAL（/tmp/pr5-c12-full.log:33946-33965 有测试级身份；
+  /tmp 不持久）
+NEXT_DIAGNOSTIC_ACTION = 保持 OPEN；此后本地包级全量出现失败时保全完整输出
+  与测试级身份并对照本条签名
+```
+
+上下文补充（登记时刻事实）：occurrence 的原始登记来自 PR-5 施工工作流
+（dwfrun-0b38cc5d）C12 实现者的 STEP 1 报告（身份、行号、汇总数字按其原样
+转录）；施工期间登记册对实现者冻结，本条由主控以独立 docs 提交随 #645 收尾
+PR 正式编号入册（先例：OBS-2026-12-14-001 随 PR-3 以 ed493da2 合入、
+EADDRINUSE 条随 PR-4 以 6b0792f1 合入），未并入任何 case。
+
 ---
 
 ## Non-Flake / Misclassification Lessons（非 Flake / 误分类教训）
