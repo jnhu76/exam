@@ -1,6 +1,8 @@
 <div align="center">
 
-# Exam
+![KnowScale — Self-hosted Exam & Assessment Platform](docs/assets/brand/knowscale-banner.png)
+
+# KnowScale
 
 **Self-hosted exam & assessment platform for controlled testing, grading, and on-premise deployment.**
 
@@ -28,9 +30,9 @@ recovery, audit, and day-2 operations.
 
 ---
 
-## ✨ What is Exam?
+## ✨ What is KnowScale?
 
-Exam is a LAN/on-premise, single-tenant platform for creating, delivering,
+KnowScale is a LAN/on-premise, single-tenant platform for creating, delivering,
 and grading exams. An institution deploys one instance; candidates take
 exams on the local network. There are no cloud dependencies, no external
 APIs, and no telemetry.
@@ -85,7 +87,7 @@ docker compose --env-file .env.production up -d        # pull prebuilt images, s
 docker compose --env-file .env.production ps           # wait for all three (healthy)
 ```
 
-Each Exam release publishes a matched pair of images — the API image and
+Each KnowScale release publishes a matched pair of images — the API image and
 the Web image under the same version tag. `init-production-env.mjs` fills
 both image references from `.release-version`, so a normal install never
 chooses between them.
