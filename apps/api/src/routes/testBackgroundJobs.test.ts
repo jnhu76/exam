@@ -21,9 +21,22 @@
  * opt-in should be added at that time (see the Phase 4 follow-up note in
  * test-ci-parallelism-plan.md).
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { FastifyPluginAsync } from "fastify";
+import { createDatabase } from "@exam/db/database";
+import { migratePostgres } from "@exam/db/postgres";
+import { setupIsolatedTestDb } from "@exam/db/testIsolation";
+import { resolveTestDbUrl } from "@exam/db/testDb";
 import { buildTestApp } from "./testHelpers.js";
+import { isWorkerDatabaseMode } from "./testDatabase.js";
 
 /** A no-op route plugin so buildTestApp has something to register. */
 const noopRoute: FastifyPluginAsync = async () => {};
@@ -68,14 +81,44 @@ async function captureSetIntervalDuring<T>(
 
 describe("Phase 4 — buildTestApp background-job default-off", () => {
   let cleanup: (() => Promise<void>) | undefined;
+  let iso: Awaited<ReturnType<typeof setupIsolatedTestDb>> | undefined;
+
+  // File-schema lane: one schema + full migration, prepared outside every
+  // `it()` 5000ms budget. Worker-database lane keeps its migrated slot DB.
+  // Each test still performs a real `buildTestApp(noopRoute)`.
+  beforeAll(async () => {
+    if (isWorkerDatabaseMode()) return;
+    iso = await setupIsolatedTestDb({
+      namespace: "api-background-jobs",
+      databaseUrl: resolveTestDbUrl(),
+    });
+    const conn = await createDatabase(iso.databaseUrl, iso.schemaName);
+    try {
+      await migratePostgres(conn.db, { migrationsSchema: iso.schemaName });
+    } finally {
+      await conn.sql.end();
+    }
+  }, 30_000);
+
+  afterAll(async () => {
+    await iso?.cleanup();
+  }, 30_000);
 
   afterEach(async () => {
     if (cleanup) await cleanup();
     cleanup = undefined;
   });
 
+  function sharedSchemaOptions() {
+    return iso
+      ? { databaseUrl: iso.databaseUrl, schemaName: iso.schemaName }
+      : {};
+  }
+
   it("ordinary buildTestApp() does NOT register the heartbeat scanner plugin", async () => {
-    const ctx = await captureSetIntervalDuring(() => buildTestApp(noopRoute));
+    const ctx = await captureSetIntervalDuring(() =>
+      buildTestApp(noopRoute, sharedSchemaOptions()),
+    );
     cleanup = ctx.cleanup;
     // heartbeatPlugin is the only place that runs the disrupted-attempt
     // scanner timer; it must never be registered by the test factory.
@@ -83,7 +126,9 @@ describe("Phase 4 — buildTestApp background-job default-off", () => {
   });
 
   it("ordinary buildTestApp() does NOT register the deadline scanner plugin", async () => {
-    const ctx = await captureSetIntervalDuring(() => buildTestApp(noopRoute));
+    const ctx = await captureSetIntervalDuring(() =>
+      buildTestApp(noopRoute, sharedSchemaOptions()),
+    );
     cleanup = ctx.cleanup;
     // deadlineScannerPlugin is the only place that runs the expired-attempt
     // auto-submit timer; it must never be registered by the test factory.
@@ -94,7 +139,9 @@ describe("Phase 4 — buildTestApp background-job default-off", () => {
     // The decisive, name-independent invariant: a test app build creates no
     // repeating background timers at all. This catches a future scanner /
     // poller / worker registered under any name, not just the two known ones.
-    const ctx = await captureSetIntervalDuring(() => buildTestApp(noopRoute));
+    const ctx = await captureSetIntervalDuring(() =>
+      buildTestApp(noopRoute, sharedSchemaOptions()),
+    );
     cleanup = ctx.cleanup;
     expect(ctx.setIntervalCalls).toHaveLength(0);
   });
@@ -103,7 +150,7 @@ describe("Phase 4 — buildTestApp background-job default-off", () => {
     // Sanity: the built app still seeds and is ready to serve requests
     // WITHOUT any scanner running. If a future change made ordinary route
     // behavior depend on a background tick, this assertion would catch it.
-    const ctx = await buildTestApp(noopRoute);
+    const ctx = await buildTestApp(noopRoute, sharedSchemaOptions());
     cleanup = ctx.cleanup;
     expect(ctx.app).toBeDefined();
     expect(ctx.org).toBeDefined();
