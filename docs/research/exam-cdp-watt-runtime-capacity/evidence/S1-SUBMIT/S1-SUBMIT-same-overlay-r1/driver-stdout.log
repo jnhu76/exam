@@ -1,0 +1,4 @@
+[s1] S1-SUBMIT-same-overlay-r1: arm=same mode=overlay n=200 bg=20 → /tmp/run/S1-SUBMIT-same-overlay-r1
+[s1] prep done in 11753ms: ok=222/222 failures=0
+[s1] T0 in 75000ms (epoch 2026-11-24T13:29:26.269Z)
+[s1] done: submits ok=200/200 dropped=0 p99=1923ms lagP99=21ms cpuMax=13.8%(1core)

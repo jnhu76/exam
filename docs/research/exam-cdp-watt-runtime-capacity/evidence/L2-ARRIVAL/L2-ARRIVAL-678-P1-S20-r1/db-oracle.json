@@ -1,0 +1,13 @@
+{
+  "loginSuccessAll": 22,
+  "loginSuccessCandidates": 20,
+  "loginSuccessDistinctCandidates": 20,
+  "loginSuccessDistinctCandidateIps": 20,
+  "loginFailure": 0,
+  "loginFailureReasons": null,
+  "auditTotal": 122,
+  "attemptsByStatus": {
+    "graded": 20
+  },
+  "inProgressAttempts": 0
+}

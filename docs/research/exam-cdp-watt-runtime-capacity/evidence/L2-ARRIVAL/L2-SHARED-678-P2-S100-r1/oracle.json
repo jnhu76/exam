@@ -1,0 +1,583 @@
+{
+  "runId": "L2-SHARED-678-P2-S100-r1",
+  "loginAudit": {
+    "successRows": 34,
+    "distinctCandidates": 34,
+    "ipTally": {
+      "172.28.10.3": 34
+    }
+  },
+  "attempts": {
+    "total": 21,
+    "byStatus": {
+      "in_progress": 7,
+      "graded": 14
+    },
+    "terminalOk": 14,
+    "flowIncomplete": 7,
+    "mismatches": [],
+    "noAttempt": 79
+  },
+  "invariants": {
+    "duplicateActiveAttempts": 0,
+    "duplicateTerminalTransitions": 0
+  },
+  "perCandidate": [
+    {
+      "candidate": "cap9same-c0000-e3c394",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0001-62b684",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0002-a6572c",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0003-f61f5f",
+      "status": "in_progress",
+      "submissionReason": null,
+      "gradingEntries": 0,
+      "frozenQuestions": 12,
+      "outcome": "flow-incomplete:in_progress"
+    },
+    {
+      "candidate": "cap9same-c0004-7b7a64",
+      "status": "in_progress",
+      "submissionReason": null,
+      "gradingEntries": 0,
+      "frozenQuestions": 12,
+      "outcome": "flow-incomplete:in_progress"
+    },
+    {
+      "candidate": "cap9same-c0005-e8ad2f",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0006-e1c3fd",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0007-54d025",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0008-3bfe91",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0009-d87ad8",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0010-fdf198",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0011-7b30e8",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0012-6f07cb",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0013-e392dc",
+      "status": "in_progress",
+      "submissionReason": null,
+      "gradingEntries": 0,
+      "frozenQuestions": 12,
+      "outcome": "flow-incomplete:in_progress"
+    },
+    {
+      "candidate": "cap9same-c0014-eae502",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0015-f986e4",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0016-ca7696",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0017-cb7e25",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0018-8aa96d",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0019-08b7a6",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0020-f02fd6",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0021-572928",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0022-5012ee",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0023-110357",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0024-c1ca86",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0025-356ef3",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0026-cd6adb",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0027-ae7ac8",
+      "status": "in_progress",
+      "submissionReason": null,
+      "gradingEntries": 0,
+      "frozenQuestions": 12,
+      "outcome": "flow-incomplete:in_progress"
+    },
+    {
+      "candidate": "cap9same-c0028-e0022e",
+      "status": "in_progress",
+      "submissionReason": null,
+      "gradingEntries": 0,
+      "frozenQuestions": 12,
+      "outcome": "flow-incomplete:in_progress",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0029-03d059",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0030-a1c79f",
+      "status": "in_progress",
+      "submissionReason": null,
+      "gradingEntries": 0,
+      "frozenQuestions": 12,
+      "outcome": "flow-incomplete:in_progress"
+    },
+    {
+      "candidate": "cap9same-c0031-e2261f",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0032-8a6512",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0033-59bfd8",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0034-e656fd",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0035-3e38fa",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0036-0ba80a",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1
+      ]
+    },
+    {
+      "candidate": "cap9same-c0037-b67d8b",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0038-f46856",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0039-658bf0",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0040-0e2639",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0041-d3c517",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0042-8bf12a",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0043-28a986",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0044-a2f37a",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0045-9591aa",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0046-ba48e8",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0047-59f0cd",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0048-af554c",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0049-2d78d5",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0050-2fea8d",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0051-7b74fc",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0052-808d74",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0053-ff25b5",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0054-ec9cc3",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0055-170e5a",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0056-076b49",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0057-1541fe",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0058-6b2160",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0059-53aa74",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0060-8c8564",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0061-50f6e2",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0062-f7b22e",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0063-ae4e1b",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0064-4447a5",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0065-6877a1",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0066-1f504a",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0067-31cac9",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0068-86d5dd",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0069-6ee523",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0070-d66e46",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0071-d73572",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1
+      ]
+    },
+    {
+      "candidate": "cap9same-c0072-e98f85",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0073-9b554a",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1
+      ]
+    },
+    {
+      "candidate": "cap9same-c0074-558833",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0075-d9df9d",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0076-e3b4c7",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0077-48d36e",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0078-a00313",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0079-511c42",
+      "status": "in_progress",
+      "submissionReason": null,
+      "gradingEntries": 0,
+      "frozenQuestions": 12,
+      "outcome": "flow-incomplete:in_progress"
+    },
+    {
+      "candidate": "cap9same-c0080-11a3cc",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0081-135206",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0082-bb9eef",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0083-97748e",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0084-365116",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0085-040406",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0086-f60a8c",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0087-b6fff7",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0088-5c63a2",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0089-b6d71b",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0090-b79727",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0091-2cae24",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0092-f2b0ab",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0093-9996c8",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0094-f519c4",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0095-ccee04",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0096-e42881",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0097-fde163",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0098-fbbec7",
+      "outcome": "no-attempt"
+    },
+    {
+      "candidate": "cap9same-c0099-eecee5",
+      "outcome": "no-attempt"
+    }
+  ]
+}

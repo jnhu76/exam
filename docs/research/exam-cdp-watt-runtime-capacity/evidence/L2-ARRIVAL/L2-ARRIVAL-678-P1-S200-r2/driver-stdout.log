@@ -1,0 +1,3 @@
+[driver] L2-ARRIVAL-678-P1-S200-r2: scenario=full topo=direct n=200 profile=p1 ops=3236 span≈284s → /tmp/run/L2-ARRIVAL-678-P1-S200-r2
+[driver] done: offered=3236 sent=3236 resp=3236 verified=3218
+[driver] login ok=200/200 sessionValid=200 lagP99=4ms dropped=0 cpuMax=5%(1core)

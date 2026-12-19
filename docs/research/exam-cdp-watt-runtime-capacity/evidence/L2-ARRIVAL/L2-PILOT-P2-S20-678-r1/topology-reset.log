@@ -1,0 +1,34 @@
+[topology] removing nginx container exam-cap-nginx
+[topology] DOWN: nginx + API stopped (dev compose PG/Redis and exam_550_e2e left in place)
+[topology] 1/6 dev compose (pnpm db:up; idempotent)
+$ docker compose -f docker-compose.dev.yml up -d
+ Container exam-dev-redis-1 Starting 
+ Container exam-dev-db-1 Starting 
+ Container exam-dev-redis-1 Started 
+ Container exam-dev-db-1 Started 
+[topology] 2/6 rebuilding research database (name-guarded exam_550_e2e)
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+PostgresError: the database system is starting up
+    at ErrorResponse (file:///home/hoo/Source/exam-worktrees/exam-678-capacity/node_modules/.pnpm/postgres@3.4.9/node_modules/postgres/src/connection.js:817:22)
+    at handle (file:///home/hoo/Source/exam-worktrees/exam-678-capacity/node_modules/.pnpm/postgres@3.4.9/node_modules/postgres/src/connection.js:489:6)
+    at Socket.data (file:///home/hoo/Source/exam-worktrees/exam-678-capacity/node_modules/.pnpm/postgres@3.4.9/node_modules/postgres/src/connection.js:324:9)
+    at Socket.emit (node:events:509:28)
+    at addChunk (node:internal/streams/readable:563:12)
+    at readableAddChunkPushByteMode (node:internal/streams/readable:514:3)
+    at Readable.push (node:internal/streams/readable:394:5)
+    at TCP.onStreamRead (node:internal/stream_base_commons:189:23) {
+  severity_local: 'FATAL',
+  severity: 'FATAL',
+  code: '57P03',
+  file: 'backend_startup.c',
+  line: '307',
+  routine: 'BackendInitialize'
+}
+
+Node.js v24.15.0
+undefined
+/home/hoo/Source/exam-worktrees/exam-678-capacity/packages/db:
+[ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL] Command failed with exit code 1: tsx /home/hoo/Source/exam-worktrees/exam-678-capacity/docs/research/exam-cdp-watt-runtime-capacity/evidence/fixtures/seed-capacity.ts '--phase=db'

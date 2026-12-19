@@ -1,0 +1,32 @@
+{
+  "runId": "S1-SUBMIT-same-pure-r1",
+  "arm": "same",
+  "mode": "pure",
+  "submitters": {
+    "total": 200,
+    "byStatus": {
+      "graded": 200
+    },
+    "terminalOk": 200,
+    "mismatches": [],
+    "mismatchCount": 0,
+    "confirmedReceipts": 400,
+    "confirmedAnswersPerCandidate": "2 (save:1 true + save:2 false)",
+    "submittedAtFirst": "2026-11-24 21:25:55.48+08",
+    "submittedAtLast": "2026-11-24 21:25:56.393+08",
+    "perExam": {
+      "77e4fc16-03b9-4702-8c77-3c7c0f4b8eff": {
+        "total": 200,
+        "terminal": 200,
+        "firstSubmittedAt": "2026-11-24 21:25:55.48+08",
+        "lastSubmittedAt": "2026-11-24 21:25:56.393+08"
+      }
+    }
+  },
+  "background": null,
+  "invariants": {
+    "duplicateActiveAttempts": 0,
+    "duplicateTerminalTransitions": 0
+  },
+  "perSubmitter": []
+}

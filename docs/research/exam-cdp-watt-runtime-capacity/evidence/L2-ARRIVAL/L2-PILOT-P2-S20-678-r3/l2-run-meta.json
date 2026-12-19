@@ -1,0 +1,21 @@
+{
+  "runId": "L2-PILOT-P2-S20-678-r3",
+  "experiment": "L2-ARRIVAL",
+  "profile": "p2",
+  "n": 20,
+  "topology": "direct",
+  "scenario": "full",
+  "reset": 1,
+  "pairIndex": 1,
+  "windowMs": 240000,
+  "tailMs": 30000,
+  "seed": 9001021,
+  "flow": "mix",
+  "bShare": 0.1,
+  "headSha": "2be87f7cf8d7147b36b7e59a53b5e1a58d822a39",
+  "db": "exam_550_e2e",
+  "apiPid": 7035,
+  "fromCandidate": 0,
+  "topologyChain": "driver-container --(unique src IPs 172.28.10.10+k | shared egress)--> nginx 172.28.10.2:80 --> host API :3300 --> PG exam_550_e2e",
+  "instrumentation": "l1-api-sampler 250ms /proc + ~1/s /api/research/capacity (admin, API-direct, not via nginx)"
+}

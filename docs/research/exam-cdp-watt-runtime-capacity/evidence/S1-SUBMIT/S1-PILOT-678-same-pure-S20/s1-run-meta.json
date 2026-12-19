@@ -1,0 +1,17 @@
+{
+  "runId": "S1-PILOT-678-same-pure-S20",
+  "experiment": "S1-SUBMIT-678",
+  "arm": "same",
+  "mode": "pure",
+  "n": 20,
+  "bgN": 20,
+  "reset": 1,
+  "pairIndex": null,
+  "headSha": "714993725eb371b6c0c62f1c905e11f8e2bbcd9d",
+  "db": "exam_550_e2e",
+  "apiPid": 14381,
+  "arrivalFile": "arrival-p3-20.json",
+  "candidatesFile": "candidates.json",
+  "topologyChain": "driver-container --(unique src IPs .10+k|bg .210+j|proctors .230/.231)--> nginx 172.28.10.2:80 --> host API :3300 --> PG exam_550_e2e",
+  "orchestration": "s1-run-678.sh (#678 rebuild of unarchived #900 s1-run.sh)"
+}

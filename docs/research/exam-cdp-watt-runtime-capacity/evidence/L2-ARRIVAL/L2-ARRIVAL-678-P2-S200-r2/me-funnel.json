@@ -1,0 +1,142 @@
+{
+ "runId": "L2-ARRIVAL-678-P2-S200-r2",
+ "topology": "direct",
+ "mePrecheck": {
+  "me200PostLogin": {
+   "count": 29,
+   "latency": {
+    "n": 29,
+    "p50Ms": 9,
+    "p95Ms": 29,
+    "p99Ms": 62,
+    "maxMs": 62
+   }
+  },
+  "me401Expected": {
+   "count": 200,
+   "latency": {
+    "n": 200,
+    "p50Ms": 7,
+    "p95Ms": 18,
+    "p99Ms": 71,
+    "maxMs": 107
+   }
+  }
+ },
+ "entryStages": {
+  "branding": {
+   "total": 229,
+   "verifiedOk": 229,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 229,
+    "p50Ms": 9,
+    "p95Ms": 18,
+    "p99Ms": 48,
+    "maxMs": 71
+   },
+   "otherFailDetail": []
+  },
+  "me": {
+   "total": 229,
+   "verifiedOk": 229,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 229,
+    "p50Ms": 7,
+    "p95Ms": 20,
+    "p99Ms": 62,
+    "maxMs": 107
+   },
+   "otherFailDetail": []
+  },
+  "login": {
+   "total": 200,
+   "verifiedOk": 200,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 200,
+    "p50Ms": 57,
+    "p95Ms": 78,
+    "p99Ms": 101,
+    "maxMs": 104
+   },
+   "otherFailDetail": []
+  },
+  "unread": {
+   "total": 229,
+   "verifiedOk": 229,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 229,
+    "p50Ms": 9,
+    "p95Ms": 17,
+    "p99Ms": 26,
+    "maxMs": 51
+   },
+   "otherFailDetail": []
+  },
+  "exams": {
+   "total": 200,
+   "verifiedOk": 200,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 200,
+    "p50Ms": 17,
+    "p95Ms": 37,
+    "p99Ms": 53,
+    "maxMs": 56
+   },
+   "otherFailDetail": []
+  },
+  "exam-detail": {
+   "total": 200,
+   "verifiedOk": 200,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 200,
+    "p50Ms": 18,
+    "p95Ms": 40,
+    "p99Ms": 50,
+    "maxMs": 53
+   },
+   "otherFailDetail": []
+  },
+  "start": {
+   "total": 200,
+   "verifiedOk": 200,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 200,
+    "p50Ms": 29,
+    "p95Ms": 59,
+    "p99Ms": 80,
+    "maxMs": 92
+   },
+   "otherFailDetail": []
+  },
+  "take": {
+   "total": 429,
+   "verifiedOk": 429,
+   "status429": 0,
+   "otherFail": 0,
+   "latencyAll": {
+    "n": 429,
+    "p50Ms": 23,
+    "p95Ms": 43,
+    "p99Ms": 81,
+    "maxMs": 364
+   },
+   "otherFailDetail": []
+  }
+ },
+ "status429ByEndpoint": {},
+ "status429Total": 0
+}

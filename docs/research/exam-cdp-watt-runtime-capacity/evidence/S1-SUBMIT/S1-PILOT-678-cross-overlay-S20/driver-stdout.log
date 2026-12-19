@@ -1,0 +1,4 @@
+[s1] S1-PILOT-678-cross-overlay-S20: arm=cross mode=overlay n=20 bg=20 → /tmp/run/S1-PILOT-678-cross-overlay-S20
+[s1] prep done in 2337ms: ok=42/42 failures=0
+[s1] T0 in 75000ms (epoch 2026-11-24T13:22:14.434Z)
+[s1] done: submits ok=20/20 dropped=0 p99=258ms lagP99=2ms cpuMax=10.2%(1core)

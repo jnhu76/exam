@@ -1,0 +1,22 @@
+{
+  "pid": 68210,
+  "windowStartIso": "2026-11-24T13:30:01.630Z",
+  "windowEndIso": "2026-11-24T13:31:46.904Z",
+  "wallMs": 105019,
+  "tickCount": 412,
+  "intervalMs": 250,
+  "apiProcCpuMs": 52830,
+  "apiMainThreadCpuMs": 14650,
+  "hostCpuTicksDelta": 211323,
+  "vmHwmKb": 577336,
+  "vmRssKbMax": 547072,
+  "threadsTotalMax": 27,
+  "busyThreadsMax": 9,
+  "busyThreadsNonMainMax": 8,
+  "snapshots": {
+    "count": 103,
+    "errors": 0,
+    "enabled": true
+  },
+  "note": "ELU 代理=mainThreadCpu/wall；busyThreads 为 250ms tick 内 CPU 有增量的线程数（含瞬态 argon2 pthread，粒度下限）；vmHwm 为进程高水位（精确）"
+}

@@ -14,7 +14,10 @@
 # cwd=/home/hoo/Source/exam 下原样可执行）。
 set -euo pipefail
 
-WORKTREE="/home/hoo/Source/exam/.wt-capacity"
+# 自定位（与 l2-run.sh:26 / driver/run.sh:18 同性质）：harness 目录向上 4 级
+# 即容量 worktree 根——不硬编码 .wt-capacity（#900 旧研究 worktree 已清空，
+# 678 基线改用 exam-worktrees/exam-678-capacity）。
+WORKTREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 RESEARCH="$WORKTREE/docs/research/exam-cdp-watt-runtime-capacity"
 HARNESS="$RESEARCH/harness"
 LOGS="$HARNESS/logs"
@@ -51,6 +54,21 @@ require_build() {
 seed_ts() { # $1 = --phase=...
   pnpm -C "$WORKTREE" --filter @exam/db exec tsx \
     "$RESEARCH/evidence/fixtures/seed-capacity.ts" "$1"
+}
+
+# PG 就绪门：`pnpm db:up` 在容器 Starting 即返回；若 PG 此刻仍在启动恢复期
+# （57P03 the database system is starting up），随后的 seed --phase=db 会立即
+# 失败（L2-PILOT-P2-S20-678-r1 实证）。等待 compose 自身 healthcheck
+# （docker-compose.dev.yml pg_isready）转 healthy 后再触库。容器名与
+# cmd_status 同源（compose project=exam-dev + service=db）。
+wait_db_ready() {
+  local i
+  for i in $(seq 1 60); do
+    [ "$(docker inspect exam-dev-db-1 --format '{{.State.Health.Status}}' 2>/dev/null)" = "healthy" ] \
+      && { log "dev PG healthy"; return 0; }
+    sleep 1
+  done
+  die "dev PG not healthy within 60s (docker inspect exam-dev-db-1)"
 }
 
 api_running() {
@@ -199,6 +217,7 @@ cmd_up() {
   require_build
   log "1/6 dev compose (pnpm db:up; idempotent)"
   pnpm -C "$WORKTREE" db:up >/dev/null
+  wait_db_ready
   if api_running; then
     log "API already running — skipping db rebuild (use '$0 reset' for full rebuild)"
   else

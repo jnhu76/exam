@@ -1,0 +1,250 @@
+{
+  "runId": "L2-ARRIVAL-678-P1-S20-r2",
+  "profile": "p1",
+  "n": 20,
+  "scenario": "full",
+  "topology": "direct",
+  "fourLevel": {
+    "planned": 328,
+    "actuallySent": 328,
+    "gotResponse": 328,
+    "gotCorrectSessionOrTerminal": {
+      "loginSessionsIssued": 20,
+      "loginSessionsValidOnProtectedCall": 20
+    }
+  },
+  "offered": 328,
+  "sent": 328,
+  "login": {
+    "offered": 20,
+    "ok": 20,
+    "failedOrRejected": 0,
+    "statusTally": {
+      "200": 20
+    },
+    "latencyOk": {
+      "n": 20,
+      "p50": 59,
+      "p95": 72,
+      "p99": 72,
+      "max": 72
+    },
+    "independentSuccessDbOracle": 20,
+    "independentSuccessDriverSessionValid": 20,
+    "lastOkAfterWindowStartMs": 230803
+  },
+  "rejections": {
+    "http429": 0,
+    "http401": 0,
+    "http503": 0,
+    "httpOther4xx5xx": {},
+    "networkTimeout": 0,
+    "networkOther": {},
+    "noResponse": 0,
+    "cancelledDepFailed": 0,
+    "driverDropped": 0,
+    "designedAbortReplay": 4
+  },
+  "completion": {
+    "lastLoginOkAfterWindowStartMs": 230803,
+    "lastSubmitOkAfterWindowStartMs": 274652,
+    "lastVerifiedOpAfterWindowStartMs": 274813
+  },
+  "inProgressOps": {
+    "saveAll": {
+      "runWide": {
+        "n": 36,
+        "p50": 27,
+        "p95": 48,
+        "p99": 63,
+        "max": 63
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 34,
+        "p50": 27,
+        "p95": 38,
+        "p99": 63,
+        "max": 63
+      }
+    },
+    "save1": {
+      "runWide": {
+        "n": 20,
+        "p50": 27,
+        "p95": 63,
+        "p99": 63,
+        "max": 63
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 19,
+        "p50": 26,
+        "p95": 63,
+        "p99": 63,
+        "max": 63
+      }
+    },
+    "save2": {
+      "runWide": {
+        "n": 16,
+        "p50": 28,
+        "p95": 38,
+        "p99": 38,
+        "max": 38
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 15,
+        "p50": 27,
+        "p95": 38,
+        "p99": 38,
+        "max": 38
+      }
+    },
+    "heartbeat": {
+      "runWide": {
+        "n": 16,
+        "p50": 16,
+        "p95": 19,
+        "p99": 19,
+        "max": 19
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 14,
+        "p50": 17,
+        "p95": 19,
+        "p99": 19,
+        "max": 19
+      }
+    },
+    "start": {
+      "runWide": {
+        "n": 20,
+        "p50": 27,
+        "p95": 84,
+        "p99": 84,
+        "max": 84
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 20,
+        "p50": 27,
+        "p95": 84,
+        "p99": 84,
+        "max": 84
+      }
+    },
+    "take": {
+      "runWide": {
+        "n": 44,
+        "p50": 23,
+        "p95": 30,
+        "p99": 53,
+        "max": 53
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 42,
+        "p50": 24,
+        "p95": 30,
+        "p99": 53,
+        "max": 53
+      }
+    },
+    "submit": {
+      "runWide": {
+        "n": 20,
+        "p50": 44,
+        "p95": 59,
+        "p99": 59,
+        "max": 59
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 18,
+        "p50": 44,
+        "p95": 59,
+        "p99": 59,
+        "max": 59
+      }
+    },
+    "clientEvents": {
+      "runWide": {
+        "n": 32,
+        "p50": 16,
+        "p95": 20,
+        "p99": 20,
+        "max": 20
+      },
+      "failures": 0,
+      "withinArrivalWindow": {
+        "n": 30,
+        "p50": 16,
+        "p95": 20,
+        "p99": 20,
+        "max": 20
+      }
+    }
+  },
+  "arrival": {
+    "loginPlannedFirstMs": 4003,
+    "loginPlannedLastMs": 230752,
+    "sameMomentActualEmitWidthMs": null
+  },
+  "apiCpu": {
+    "procCpuMsWindow": 9700,
+    "mainThreadCpuMsWindow": 8170,
+    "wallMsWindow": 275880,
+    "cpuPerSuccessMs": 485.0,
+    "vmHwmKb": 330132,
+    "busyThreadsMax": 5,
+    "busyThreadsNonMainMax": 4,
+    "hostCpuMsWindow": 5518150
+  },
+  "eventLoop": {
+    "p90MaxMs": 1.44,
+    "maxMs": 21.59,
+    "snapshots": 273
+  },
+  "t6": {
+    "driverCpuMax1Core": 2.6,
+    "driverCpuAvg1Core": 0.5,
+    "emitLagP99Ms": 4,
+    "emitLagMaxMs": 12,
+    "emitLagOver50": 0,
+    "dropped": 0,
+    "verdict": "PASS",
+    "notes": []
+  },
+  "oracle": {
+    "attempts": {
+      "total": 20,
+      "byStatus": {
+        "graded": 20
+      },
+      "terminalOk": 20,
+      "flowIncomplete": 0,
+      "mismatches": [],
+      "noAttempt": 0
+    },
+    "invariants": {
+      "duplicateActiveAttempts": 0,
+      "duplicateTerminalTransitions": 0
+    },
+    "dbOracle": {
+      "loginSuccessAll": 22,
+      "loginSuccessCandidates": 20,
+      "loginSuccessDistinctCandidates": 20,
+      "loginSuccessDistinctCandidateIps": 20,
+      "loginFailure": 0,
+      "loginFailureReasons": null,
+      "auditTotal": 122,
+      "attemptsByStatus": {
+        "graded": 20
+      },
+      "inProgressAttempts": 0
+    }
+  }
+}

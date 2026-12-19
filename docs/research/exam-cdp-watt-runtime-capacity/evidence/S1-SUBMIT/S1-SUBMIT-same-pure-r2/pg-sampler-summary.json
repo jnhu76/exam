@@ -1,0 +1,158 @@
+{
+  "intervalMs": 250,
+  "startedAtEpochMs": 1795526791988,
+  "polls": 278,
+  "pollErrors": 0,
+  "windowSec": 70,
+  "txDuration": {
+    "note": "per-pid 观测到的最大 xact 年龄（ms）；250ms 采样的下界估计，短事务可能整段错过",
+    "distinctPids": 11,
+    "p50Ms": 99,
+    "p95Ms": 157,
+    "p99Ms": 157,
+    "maxMs": 157,
+    "sortedMaxAgeMs": [
+      3,
+      81,
+      81,
+      86,
+      96,
+      99,
+      105,
+      141,
+      146,
+      155,
+      157
+    ]
+  },
+  "lockWaits": {
+    "distinctPids": 10,
+    "events": [
+      {
+        "pid": 5379,
+        "firstTMs": 753,
+        "lastTMs": 10029,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5383
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 64
+      },
+      {
+        "pid": 5383,
+        "firstTMs": 753,
+        "lastTMs": 10029,
+        "waitEvent": "Lock:transactionid",
+        "blockers": [
+          5386
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 65
+      },
+      {
+        "pid": 5382,
+        "firstTMs": 753,
+        "lastTMs": 10029,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5383,
+          5379
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 43
+      },
+      {
+        "pid": 5376,
+        "firstTMs": 1253,
+        "lastTMs": 10029,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5380,
+          5385,
+          5386,
+          5381
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 69
+      },
+      {
+        "pid": 5381,
+        "firstTMs": 1253,
+        "lastTMs": 9779,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5380,
+          5385,
+          5386
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 81
+      },
+      {
+        "pid": 5380,
+        "firstTMs": 1253,
+        "lastTMs": 10029,
+        "waitEvent": "Lock:transactionid",
+        "blockers": [
+          5377
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 155
+      },
+      {
+        "pid": 5386,
+        "firstTMs": 1253,
+        "lastTMs": 8274,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5380,
+          5385
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 157
+      },
+      {
+        "pid": 5385,
+        "firstTMs": 1253,
+        "lastTMs": 9779,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5380
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 122
+      },
+      {
+        "pid": 5384,
+        "firstTMs": 1755,
+        "lastTMs": 9528,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5379,
+          5383
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 54
+      },
+      {
+        "pid": 5377,
+        "firstTMs": 2507,
+        "lastTMs": 8776,
+        "waitEvent": "Lock:tuple",
+        "blockers": [
+          5386
+        ],
+        "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+        "maxAgeMs": 146
+      }
+    ]
+  },
+  "waitEventTally": {
+    "Client:ClientRead": 192,
+    "IO:WalSync": 8,
+    "LWLock:WALWrite": 5,
+    "Lock:transactionid": 30,
+    "Lock:tuple": 63
+  }
+}

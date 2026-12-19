@@ -1,0 +1,39 @@
+{
+  "runId": "S1-SUBMIT-same-overlay-r1",
+  "arm": "same",
+  "mode": "overlay",
+  "submitters": {
+    "total": 200,
+    "byStatus": {
+      "graded": 200
+    },
+    "terminalOk": 200,
+    "mismatches": [],
+    "mismatchCount": 0,
+    "confirmedReceipts": 400,
+    "confirmedAnswersPerCandidate": "2 (save:1 true + save:2 false)",
+    "submittedAtFirst": "2026-11-24 21:29:26.32+08",
+    "submittedAtLast": "2026-11-24 21:29:27.408+08",
+    "perExam": {
+      "30282171-a18c-4c72-940a-fb6180975fa1": {
+        "total": 200,
+        "terminal": 200,
+        "firstSubmittedAt": "2026-11-24 21:29:26.32+08",
+        "lastSubmittedAt": "2026-11-24 21:29:27.408+08"
+      }
+    }
+  },
+  "background": {
+    "total": 20,
+    "byStatus": {
+      "in_progress": 20
+    },
+    "stillInProgress": 20,
+    "receipts": 407
+  },
+  "invariants": {
+    "duplicateActiveAttempts": 0,
+    "duplicateTerminalTransitions": 0
+  },
+  "perSubmitter": []
+}

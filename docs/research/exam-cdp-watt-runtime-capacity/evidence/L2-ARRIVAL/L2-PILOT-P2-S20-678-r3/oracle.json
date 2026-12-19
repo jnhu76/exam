@@ -1,0 +1,302 @@
+{
+  "runId": "L2-PILOT-P2-S20-678-r3",
+  "loginAudit": {
+    "successRows": 20,
+    "distinctCandidates": 20,
+    "ipTally": {
+      "172.28.10.10": 1,
+      "172.28.10.11": 1,
+      "172.28.10.12": 1,
+      "172.28.10.13": 1,
+      "172.28.10.14": 1,
+      "172.28.10.15": 1,
+      "172.28.10.16": 1,
+      "172.28.10.17": 1,
+      "172.28.10.18": 1,
+      "172.28.10.19": 1,
+      "172.28.10.20": 1,
+      "172.28.10.21": 1,
+      "172.28.10.22": 1,
+      "172.28.10.23": 1,
+      "172.28.10.24": 1,
+      "172.28.10.25": 1,
+      "172.28.10.26": 1,
+      "172.28.10.27": 1,
+      "172.28.10.28": 1,
+      "172.28.10.29": 1
+    }
+  },
+  "attempts": {
+    "total": 20,
+    "byStatus": {
+      "graded": 20
+    },
+    "terminalOk": 20,
+    "flowIncomplete": 0,
+    "mismatches": [],
+    "noAttempt": 0
+  },
+  "invariants": {
+    "duplicateActiveAttempts": 0,
+    "duplicateTerminalTransitions": 0
+  },
+  "perCandidate": [
+    {
+      "candidate": "cap9same-c0000-5ab514",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0001-e7655f",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0002-7ac072",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0003-f8328f",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0004-746996",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0005-69b70a",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0006-91383a",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0007-030585",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0008-439bb5",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0009-0a453a",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1
+      ]
+    },
+    {
+      "candidate": "cap9same-c0010-cd1ca0",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0011-cfb074",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0012-ad4104",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0013-28b61e",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0014-52198c",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0015-cad2d1",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1
+      ]
+    },
+    {
+      "candidate": "cap9same-c0016-acd341",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0017-7f33bc",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1
+      ]
+    },
+    {
+      "candidate": "cap9same-c0018-943667",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    },
+    {
+      "candidate": "cap9same-c0019-ff0ad6",
+      "status": "graded",
+      "submissionReason": "manual",
+      "gradingEntries": 12,
+      "frozenQuestions": 12,
+      "outcome": "terminal-ok",
+      "answersMatchDriver": true,
+      "receiptClientSeqs": [
+        1,
+        2
+      ]
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+{
+  "runId": "L2-ARRIVAL-678-P1-S20-r2",
+  "offered": 328,
+  "sent": 328,
+  "cancelledDepFailed": 0,
+  "driverDropped": 0,
+  "responsesObtained": 328,
+  "verifiedOps": 324,
+  "fourLevelCounts": {
+    "planned": 328,
+    "actuallySent": 328,
+    "gotResponse": 328,
+    "gotCorrectSessionOrTerminal": {
+      "loginSessionsIssued": 20,
+      "loginSessionsValidOnProtectedCall": 20
+    }
+  },
+  "login": {
+    "offered": 20,
+    "ok": 20,
+    "statusTally": {
+      "200": 288,
+      "201": 20,
+      "401": 20
+    },
+    "independentSuccessfulCandidates": 20,
+    "p50LatencyMs": 59,
+    "p95LatencyMs": 72,
+    "p99LatencyMs": 72,
+    "maxLatencyMs": 72,
+    "firstOkAtMs": 6562,
+    "lastOkAtMs": 233303
+  },
+  "sendLag": {
+    "n": 328,
+    "p50Ms": 0,
+    "p95Ms": 2,
+    "p99Ms": 4,
+    "maxMs": 12,
+    "over50ms": 0,
+    "depBlockedCount": 1,
+    "emitOnly": {
+      "n": 327,
+      "p50Ms": 0,
+      "p95Ms": 2,
+      "p99Ms": 4,
+      "maxMs": 12,
+      "over50ms": 0
+    }
+  },
+  "statusTally": {
+    "200": 288,
+    "201": 20,
+    "401": 20
+  },
+  "driverCpu": {
+    "samples": 565,
+    "cpuUsagePctMax1Core": 2.6,
+    "cpuUsagePctAvg1Core": 0.5,
+    "procStatCpuPctMax": 0,
+    "threadMaxCpuPctMax": 0,
+    "threadMaxCpuNote": "per-thread 读数受 Docker Desktop VM 计账粒度限制（粗粒度下限）",
+    "elDelayP99MaxMs": 30.38,
+    "rssMbMax": 71
+  },
+  "expectedLastAcceptedAnswers": {
+    "cap9same-c0005-0749a7": {
+      "attemptId": "6c6e1adb-5d49-4bae-9fc8-623d9a55a4a6",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0012-0f4ff9": {
+      "attemptId": "f4003e90-48b8-4200-bce7-888b838a4071",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0013-4f2e3e": {
+      "attemptId": "df3403f4-a5c6-4569-839f-16d3229d9fa0",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": true
+    },
+    "cap9same-c0001-3b8ef2": {
+      "attemptId": "5ce2ecd9-6d3e-4515-a757-44b89e020e0c",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": true
+    },
+    "cap9same-c0008-e6e54d": {
+      "attemptId": "ca37a248-08d4-4a75-a6bf-d0418d759b2c",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0006-64e773": {
+      "attemptId": "270927c8-2a6c-403e-9d0e-0921b52e9aa0",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0003-76e797": {
+      "attemptId": "49861ed5-e9f8-483a-be71-71d698ebdbc5",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0017-0edde7": {
+      "attemptId": "e9087541-0d92-4f0d-a69e-99e4363be16b",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0009-d174af": {
+      "attemptId": "057173fc-727c-4c40-a36f-d042ec9bd7ec",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0000-df77a4": {
+      "attemptId": "d6219faa-35fc-4ad4-a418-07be11de8f1a",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0014-29b2d9": {
+      "attemptId": "28f07dfb-2a86-4d4b-97bd-7f2320ff740b",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0002-201284": {
+      "attemptId": "250dbac6-426a-4261-aa8d-88c2b27d3d5e",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0018-d23d17": {
+      "attemptId": "308177e9-698c-47c3-9227-853f9d70cca7",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0019-d7ec3f": {
+      "attemptId": "bd52c9e4-5acc-4d32-bce5-f23fe07d260a",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0015-3e00ab": {
+      "attemptId": "a6a6cf31-3dfe-4044-8fbe-805a44eb578e",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0004-4d8dd6": {
+      "attemptId": "d4ded33d-3496-46e3-acbf-baeff509dafa",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": true
+    },
+    "cap9same-c0016-9727e3": {
+      "attemptId": "f425d564-9e0c-4828-a39f-469ca167fd23",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0007-287373": {
+      "attemptId": "dad533f2-4fbc-48d2-b3cf-16d7fed5fe73",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": true
+    },
+    "cap9same-c0011-31058f": {
+      "attemptId": "9b7b224e-2b05-4a6b-bcb1-b08a9cee94fb",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    },
+    "cap9same-c0010-09b8f9": {
+      "attemptId": "c3afa2ab-9740-4dfc-bb08-d0102c77b92c",
+      "questionId": "2c9fc6ac-0e72-493d-9d5f-a49a5c105e60",
+      "answer": false
+    }
+  }
+}

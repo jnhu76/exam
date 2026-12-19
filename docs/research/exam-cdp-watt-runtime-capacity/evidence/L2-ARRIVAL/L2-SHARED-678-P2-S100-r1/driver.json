@@ -1,0 +1,146 @@
+{
+  "runId": "L2-SHARED-678-P2-S100-r1",
+  "offered": 1622,
+  "sent": 626,
+  "cancelledDepFailed": 996,
+  "driverDropped": 0,
+  "responsesObtained": 626,
+  "verifiedOps": 417,
+  "fourLevelCounts": {
+    "planned": 1622,
+    "actuallySent": 626,
+    "gotResponse": 626,
+    "gotCorrectSessionOrTerminal": {
+      "loginSessionsIssued": 34,
+      "loginSessionsValidOnProtectedCall": 26
+    }
+  },
+  "login": {
+    "offered": 100,
+    "ok": 34,
+    "statusTally": {
+      "200": 289,
+      "201": 21,
+      "401": 40,
+      "429": 276
+    },
+    "independentSuccessfulCandidates": 26,
+    "p50LatencyMs": 60,
+    "p95LatencyMs": 97,
+    "p99LatencyMs": 98,
+    "maxLatencyMs": 98,
+    "firstOkAtMs": 22697,
+    "lastOkAtMs": 223570
+  },
+  "sendLag": {
+    "n": 626,
+    "p50Ms": 0,
+    "p95Ms": 1,
+    "p99Ms": 1,
+    "maxMs": 6,
+    "over50ms": 0,
+    "depBlockedCount": 0,
+    "emitOnly": {
+      "n": 626,
+      "p50Ms": 0,
+      "p95Ms": 1,
+      "p99Ms": 1,
+      "maxMs": 6,
+      "over50ms": 0
+    }
+  },
+  "statusTally": {
+    "200": 289,
+    "201": 21,
+    "401": 40,
+    "429": 276,
+    "none": 996
+  },
+  "driverCpu": {
+    "samples": 583,
+    "cpuUsagePctMax1Core": 4.2,
+    "cpuUsagePctAvg1Core": 0.6,
+    "procStatCpuPctMax": 0,
+    "threadMaxCpuPctMax": 0,
+    "threadMaxCpuNote": "per-thread 读数受 Docker Desktop VM 计账粒度限制（粗粒度下限）",
+    "elDelayP99MaxMs": 28.15,
+    "rssMbMax": 78
+  },
+  "expectedLastAcceptedAnswers": {
+    "cap9same-c0008-3bfe91": {
+      "attemptId": "d52340b0-b737-472f-aa8e-aa77f25ab911",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0091-2cae24": {
+      "attemptId": "ecc21e52-aa32-4400-a224-482c6941a098",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0014-eae502": {
+      "attemptId": "a8c1ae7e-be77-4030-bc5a-5a4aac6ac64c",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0058-6b2160": {
+      "attemptId": "1a5e564a-049f-495a-a15f-c106231fca17",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0088-5c63a2": {
+      "attemptId": "128e58ad-76d9-4490-a25d-f07dccf507d6",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0019-08b7a6": {
+      "attemptId": "32195acd-2b82-410f-982b-1f9e78c66b1b",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0045-9591aa": {
+      "attemptId": "09c83530-8c52-4d6a-bd8d-58d1bafcfe01",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0052-808d74": {
+      "attemptId": "1ecfdebd-9ae0-46c9-8c60-68c2a76802dd",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0096-e42881": {
+      "attemptId": "656d725d-e7e8-4bf5-bea8-cfe81c887598",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0074-558833": {
+      "attemptId": "b0cfc86e-0a77-443f-bfee-7f9362f3e51c",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0071-d73572": {
+      "attemptId": "a30fc13c-c783-46cc-8881-497cfd5034d0",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": true
+    },
+    "cap9same-c0073-9b554a": {
+      "attemptId": "a0f88dcc-f09e-4a26-9787-978c68ecdd17",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": true
+    },
+    "cap9same-c0036-0ba80a": {
+      "attemptId": "7d15ce97-0d77-4081-9660-95c71c5d8b2d",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": true
+    },
+    "cap9same-c0024-c1ca86": {
+      "attemptId": "d2d63f28-7c9e-42a8-bb59-65ab7b11c94b",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    },
+    "cap9same-c0028-e0022e": {
+      "attemptId": "6d1c8093-cde4-4044-a493-bf915241a673",
+      "questionId": "e0f85744-aa0b-439e-a1dc-ceadf3d03b7d",
+      "answer": false
+    }
+  }
+}

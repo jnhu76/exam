@@ -1,0 +1,14 @@
+{
+  "loginSuccessAll": 36,
+  "loginSuccessCandidates": 34,
+  "loginSuccessDistinctCandidates": 34,
+  "loginSuccessDistinctCandidateIps": 1,
+  "loginFailure": 0,
+  "loginFailureReasons": null,
+  "auditTotal": 130,
+  "attemptsByStatus": {
+    "in_progress": 7,
+    "graded": 14
+  },
+  "inProgressAttempts": 7
+}

@@ -1,0 +1,3 @@
+[s1-pg-sampler] connected to exam_550_e2e (name-guarded exam_550_e2e)
+[s1-pg-sampler] stop file observed
+[s1-pg-sampler] stopped: polls=418(err 0) txPids=10 txMax=162ms lockWaitPids=10

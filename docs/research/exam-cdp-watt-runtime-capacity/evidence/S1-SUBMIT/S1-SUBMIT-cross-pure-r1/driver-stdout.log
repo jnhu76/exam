@@ -1,0 +1,4 @@
+[s1] S1-SUBMIT-cross-pure-r1: arm=cross mode=pure n=200 bg=0 → /tmp/run/S1-SUBMIT-cross-pure-r1
+[s1] prep done in 10085ms: ok=200/200 failures=0
+[s1] T0 in 40000ms (epoch 2026-11-24T13:24:27.785Z)
+[s1] done: submits ok=200/200 dropped=0 p99=2106ms lagP99=23ms cpuMax=12.8%(1core)

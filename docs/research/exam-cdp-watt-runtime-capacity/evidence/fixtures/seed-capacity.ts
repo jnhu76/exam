@@ -1,7 +1,10 @@
 /**
- * [ARCHIVE DERIVED COPY] #900/#1021 归档脱敏副本：第 139 行的合成 proctor 口令字面量已替换为
- * "<redacted-for-archive>"；原字节版本仅研究机保留（研究 worktree
- * docs/research/exam-cdp-watt-runtime-capacity/evidence/fixtures/seed-capacity.ts）。
+ * [678 BASELINE DERIVED COPY] #900/#1021 归档脱敏副本的 678 基线恢复版：
+ * 归档第 139 行（现 145 行附近）的 proctor 口令占位 "<redacted-for-archive>"
+ * 恢复为 config.ts 的 PROCTOR_PASSWORD 合成常量（env 可覆盖；原 #900 字节版
+ * 口令不可得也无需可得——678 基线是独立合成凭据世代，见 harness/lib/config.ts
+ * 头注）。seed-manifest.json 的 candidateCredentials.passwordConstant 指针
+ * 口径与归档 manifest 保持一致；proctor 口令不在 manifest 记录（同归档口径）。
  */
 /**
  * #900/#1021 容量战役合成 fixture 播种（RESEARCH ONLY）。
@@ -34,6 +37,7 @@ import {
   API_BASE_URL,
   args,
   FIXTURES_DIR,
+  PROCTOR_PASSWORD,
   PUBLIC_ORIGIN,
   RUN_DB,
   RUN_DB_URL,
@@ -44,6 +48,10 @@ const SAME_FIELD_CANDIDATES = 200;
 const CROSS_FIELD_EXAMS = 10;
 const CROSS_FIELD_CANDIDATES_PER_EXAM = 20;
 const QUESTIONS_PER_BLUEPRINT = 12;
+// #678 C2 显式 A/B 两场（登记 W5-registration.md §9/§10）：A=活跃保存场
+// （overlay 背景 cohort），B=集中交卷场（submitter 同场臂 cohort）。
+const AB_SAVERS = 20;
+const AB_SUBMITTERS = 200;
 
 interface ExamFixture {
   examId: string;
@@ -141,7 +149,7 @@ async function createProctor(
   const username = `cap900p${Date.now()}${name.slice(-1)}`;
   const created = await admin.json("POST", "/api/users", {
     username,
-    password: "<redacted-for-archive>", // 脱敏；见文件头
+    password: PROCTOR_PASSWORD, // 合成常量（env 可覆盖）；见文件头
     name,
     role: "Proctor",
   });
@@ -232,19 +240,68 @@ async function phaseData(apiBaseUrl: string): Promise<void> {
     });
   }
 
+  // ── 蓝图 C：#678 C2 显式 A/B 两场（同 ab 蓝图：同 course、同 12 题）────
+  // A 场接收全局 2 名 proctor 中的 cross 名（proctorB 轮询 A）；
+  // B 场接收 same 名（proctorA 轮询 B）。考生 DB 批量直插（非测量路径）。
+  const abBp = await createCourseAndQuestions(admin, "ab");
+  const examAId = await createPublishedExam(
+    admin,
+    abBp.courseId,
+    abBp.questionIds,
+    "cap678 A-field savers",
+  );
+  await assignProctor(admin, examAId, crossProctorId);
+  const abSavers = await seedCandidates(conn, {
+    orgId,
+    examId: examAId,
+    count: AB_SAVERS,
+    prefix: "cap678a",
+  });
+  const examBId = await createPublishedExam(
+    admin,
+    abBp.courseId,
+    abBp.questionIds,
+    "cap678 B-field submitters",
+  );
+  await assignProctor(admin, examBId, sameProctorId);
+  const abSubmitters = await seedCandidates(conn, {
+    orgId,
+    examId: examBId,
+    count: AB_SUBMITTERS,
+    prefix: "cap678b",
+  });
+  const abField = {
+    examA: {
+      examId: examAId,
+      title: "cap678 A-field savers",
+      candidates: abSavers.usernames,
+      candidateIds: abSavers.candidateIds,
+    },
+    examB: {
+      examId: examBId,
+      title: "cap678 B-field submitters",
+      candidates: abSubmitters.usernames,
+      candidateIds: abSubmitters.candidateIds,
+    },
+  };
+
   // ── manifest（无凭据：合成密码为 config.ts 常量；哈希只记算法与参数）─
   const manifest = {
-    campaign: "exam-cdp-watt-runtime-capacity (#900/#1021)",
+    campaign: "exam-cdp-watt-runtime-capacity (#678 baseline; harness lineage #900/#1021)",
     generatedAt: new Date().toISOString(),
     database: RUN_DB,
     sameField: sameFixture,
     crossField: crossFixtures,
+    abField,
     totals: {
       syntheticCandidates:
-        SAME_FIELD_CANDIDATES + CROSS_FIELD_EXAMS * CROSS_FIELD_CANDIDATES_PER_EXAM,
-      exams: 1 + CROSS_FIELD_EXAMS,
+        SAME_FIELD_CANDIDATES +
+        CROSS_FIELD_EXAMS * CROSS_FIELD_CANDIDATES_PER_EXAM +
+        AB_SAVERS +
+        AB_SUBMITTERS,
+      exams: 1 + CROSS_FIELD_EXAMS + 2,
       questionsPerExam: QUESTIONS_PER_BLUEPRINT,
-      blueprintCourses: 2,
+      blueprintCourses: 3,
       proctors: 2,
       adminViaCanonicalSeed: 1,
     },

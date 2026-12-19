@@ -1,0 +1,320 @@
+{
+ "runId": "S1-SUBMIT-cross-pure-r1",
+ "arm": "cross",
+ "mode": "pure",
+ "t6": {
+  "verdict": "PASS",
+  "reasons": []
+ },
+ "submit": {
+  "offered": 200,
+  "verified": 200,
+  "dropped": 0,
+  "statusTally": {
+   "200": 200
+  },
+  "p50Ms": 2053,
+  "p95Ms": 2101,
+  "p99Ms": 2106,
+  "maxMs": 2113,
+  "n": 200,
+  "drainMs": 2128,
+  "lastConfirmMinusT0Ms": 2128,
+  "errors": []
+ },
+ "emitLag": {
+  "p99Ms": 23,
+  "maxMs": 23,
+  "widthMs": 27,
+  "over50": 0
+ },
+ "pool": {
+  "note": "postgres.js 3.4.9 不暴露 reserved/pending（capacityResearch 探测为空，L2 系列同）——池证据=sqlDelta 到达计数 + RT 分解 + pgSide 会话占用",
+  "t7Window": {
+   "samples": 11,
+   "sqlArrivalsInWindow": 1438,
+   "sqlDeltaMaxPer250ms": 1249,
+   "eventLoopMaxMs": 23.28
+  },
+  "preWindow": {
+   "samples": 50,
+   "sqlArrivalsInWindow": 6335,
+   "sqlDeltaMaxPer250ms": 552,
+   "eventLoopMaxMs": 66.88
+  },
+  "snapshotCount": 68
+ },
+ "pgSide": {
+  "note": "API postgres.js 池 max=10；busy=pg_stat_activity 中 active 或 idle-in-transaction 会话数（执行侧占用，客户端排队不可见于 PG）",
+  "polls": 49,
+  "maxBusySessions": 10,
+  "pollsAtMax10": 6,
+  "pollsAtLeast8": 7,
+  "busySeries": [
+   0,
+   9,
+   6,
+   10,
+   10,
+   10,
+   10,
+   10,
+   10,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   1,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "pgTx": {
+  "t7Window": {
+   "note": "T7 窗口内 per-pid 最大 xact 年龄（250ms 采样下界，短事务可能整段错过）",
+   "distinctPids": 11,
+   "p50Ms": 83,
+   "p95Ms": 93,
+   "p99Ms": 93,
+   "maxMs": 93
+  },
+  "wholeRun": {
+   "note": "per-pid 观测到的最大 xact 年龄（ms）；250ms 采样的下界估计，短事务可能整段错过",
+   "distinctPids": 12,
+   "p50Ms": 97,
+   "p95Ms": 175,
+   "p99Ms": 175,
+   "maxMs": 175,
+   "sortedMaxAgeMs": [
+    9,
+    10,
+    83,
+    85,
+    87,
+    93,
+    97,
+    104,
+    123,
+    123,
+    168,
+    175
+   ]
+  }
+ },
+ "lockWaits": {
+  "t7Window": {
+   "distinctPids": 0,
+   "events": []
+  },
+  "wholeRun": {
+   "distinctPids": 10,
+   "events": [
+    {
+     "pid": 4710,
+     "firstTMs": 754,
+     "lastTMs": 10034,
+     "waitEvent": "Lock:tuple",
+     "blockers": [
+      4711,
+      4716
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 78
+    },
+    {
+     "pid": 4714,
+     "firstTMs": 754,
+     "lastTMs": 10285,
+     "waitEvent": "Lock:tuple",
+     "blockers": [
+      4711,
+      4716,
+      4710,
+      4700,
+      4699
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 104
+    },
+    {
+     "pid": 4716,
+     "firstTMs": 754,
+     "lastTMs": 9281,
+     "waitEvent": "Lock:tuple",
+     "blockers": [
+      4711
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 74
+    },
+    {
+     "pid": 4700,
+     "firstTMs": 754,
+     "lastTMs": 8779,
+     "waitEvent": "Lock:tuple",
+     "blockers": [
+      4711,
+      4716,
+      4710
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 49
+    },
+    {
+     "pid": 4699,
+     "firstTMs": 754,
+     "lastTMs": 5772,
+     "waitEvent": "Lock:tuple",
+     "blockers": [
+      4711,
+      4716,
+      4710,
+      4700
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 60
+    },
+    {
+     "pid": 4711,
+     "firstTMs": 754,
+     "lastTMs": 10285,
+     "waitEvent": "Lock:transactionid",
+     "blockers": [
+      4715
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 59
+    },
+    {
+     "pid": 4713,
+     "firstTMs": 1005,
+     "lastTMs": 10034,
+     "waitEvent": "Lock:tuple",
+     "blockers": [
+      4715
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 168
+    },
+    {
+     "pid": 4715,
+     "firstTMs": 1005,
+     "lastTMs": 10285,
+     "waitEvent": "Lock:transactionid",
+     "blockers": [
+      4714
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 175
+    },
+    {
+     "pid": 4712,
+     "firstTMs": 1758,
+     "lastTMs": 9281,
+     "waitEvent": "Lock:tuple",
+     "blockers": [
+      4715,
+      4710
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 76
+    },
+    {
+     "pid": 4709,
+     "firstTMs": 3011,
+     "lastTMs": 10034,
+     "waitEvent": "Lock:transactionid",
+     "blockers": [
+      4699
+     ],
+     "q": "select \"id\", \"organization_id\", \"title\", \"description\", \"course_id\", \"status\", \"timing_mode\", \"duration_minutes\", \"open_at\", \"close_at\", \"sync_started_at\", \"passing_score\", \"total_score\", \"question_se",
+     "maxAgeMs": 123
+    }
+   ]
+  }
+ },
+ "borrowWaitEstimate": {
+  "submitP99Ms": 2106,
+  "pgTxP99Ms": 93,
+  "nonBorrowUpperMs": 143,
+  "borrowP99EstMs": 1963,
+  "derivation": "submitHTTP_p99 − (pgTx_p99[T7窗] + 无事务请求RT_p99[监考读] 或 +50ms[纯臂兜底])；measurement-neutrality law 禁止进程内逐请求观测，此为保守分解（池等待为唯一剩余大头）"
+ },
+ "bg": null,
+ "cpuT7Window": {
+  "ticksInWindow": 43,
+  "apiProcCpuMs": 2420,
+  "apiMainThreadCpuMs": 2040,
+  "hostCpuTicksDelta": 24174,
+  "cpuMsPerVerifiedSubmit": 12.1,
+  "mainThreadSharePct": 84.3
+ },
+ "driverCpu": {
+  "samples": 119,
+  "cpuUsagePctMax1Core": 12.8,
+  "cpuUsagePctAvg1Core": 1.2,
+  "elDelayP99MaxMs": 21.92,
+  "rssMbMax": 82
+ },
+ "oracle": {
+  "terminalOk": 200,
+  "mismatchCount": 0,
+  "byStatus": {
+   "graded": 200
+  },
+  "receipts": 400,
+  "dupActive": 0,
+  "dupTerminal": 0,
+  "perExamTerminal": {
+   "176da5df": 20,
+   "86e05ae8": 20,
+   "77de5fa9": 20,
+   "dc542001": 20,
+   "093e16e9": 20,
+   "9485d725": 20,
+   "38a7ba1a": 20,
+   "ab2de286": 20,
+   "fd98a68d": 20,
+   "ebad3450": 20
+  },
+  "bgInProgress": null
+ },
+ "clockOffsetContainerMinusHostMs": 90,
+ "t7Window": {
+  "startHostEpoch": 1795526667695,
+  "endHostEpoch": 1795526679823
+ }
+}

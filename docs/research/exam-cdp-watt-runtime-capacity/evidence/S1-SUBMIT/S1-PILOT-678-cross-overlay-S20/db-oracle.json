@@ -1,0 +1,12 @@
+{
+  "attemptsByStatus": {
+    "in_progress": 20,
+    "graded": 20
+  },
+  "inProgressAttempts": 20,
+  "receiptsTotal": 446,
+  "submitAudits": 20,
+  "loginSuccess": 44,
+  "loginFailure": 0,
+  "gradingEntriesTotal": 240
+}

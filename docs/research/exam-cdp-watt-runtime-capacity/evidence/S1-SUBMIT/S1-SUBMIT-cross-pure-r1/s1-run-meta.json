@@ -1,0 +1,17 @@
+{
+  "runId": "S1-SUBMIT-cross-pure-r1",
+  "experiment": "S1-SUBMIT-678",
+  "arm": "cross",
+  "mode": "pure",
+  "n": 200,
+  "bgN": 20,
+  "reset": 1,
+  "pairIndex": 1,
+  "headSha": "714993725eb371b6c0c62f1c905e11f8e2bbcd9d",
+  "db": "exam_550_e2e",
+  "apiPid": 21200,
+  "arrivalFile": "arrival-p3-200.json",
+  "candidatesFile": "candidates.json",
+  "topologyChain": "driver-container --(unique src IPs .10+k|bg .210+j|proctors .230/.231)--> nginx 172.28.10.2:80 --> host API :3300 --> PG exam_550_e2e",
+  "orchestration": "s1-run-678.sh (#678 rebuild of unarchived #900 s1-run.sh)"
+}

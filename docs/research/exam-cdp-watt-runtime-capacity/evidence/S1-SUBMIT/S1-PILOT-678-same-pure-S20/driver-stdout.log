@@ -1,0 +1,4 @@
+[s1] S1-PILOT-678-same-pure-S20: arm=same mode=pure n=20 bg=0 → /tmp/run/S1-PILOT-678-same-pure-S20
+[s1] prep done in 971ms: ok=20/20 failures=0
+[s1] T0 in 40000ms (epoch 2026-11-24T13:20:08.818Z)
+[s1] done: submits ok=20/20 dropped=0 p99=228ms lagP99=3ms cpuMax=8.7%(1core)
