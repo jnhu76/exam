@@ -104,6 +104,17 @@ export interface TimezoneConfig {
 
 export interface DatabaseConfig {
   url: string;
+  /**
+   * #1109 bounded-failure budget for the DB dependency. The values come from
+   * the `DB_*` settings leaves and are passed to `createPostgresDatabase`;
+   * the enforcement mechanism (driver `connect_timeout`, server-side
+   * `statement_timeout` startup parameter, client-side dispatch deadline)
+   * lives in @exam/db. Every outage family fails within these budgets —
+   * see docs/contracts/observability.md §DB timeout budgets.
+   */
+  connectTimeoutMs: number;
+  statementTimeoutMs: number;
+  queryDeadlineMs: number;
 }
 
 /**
@@ -805,7 +816,12 @@ export function loadRuntimeConfig(
     },
     port: resolveApiBindPort(s, mode),
     host: s.app.HOST,
-    database: { url: databaseUrl },
+    database: {
+      url: databaseUrl,
+      connectTimeoutMs: s.database.DB_CONNECT_TIMEOUT_MS,
+      statementTimeoutMs: s.database.DB_STATEMENT_TIMEOUT_MS,
+      queryDeadlineMs: s.database.DB_QUERY_DEADLINE_MS,
+    },
     redis: resolveRedisConfig(s),
     authSecret: {
       jwtSecret: s.auth.JWT_SECRET,

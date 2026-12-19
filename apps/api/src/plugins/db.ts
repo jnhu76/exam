@@ -23,7 +23,15 @@ declare module "fastify" {
  */
 const dbPlugin: FastifyPluginAsync = async (fastify) => {
   const { database } = getRuntimeConfig();
-  const conn = await createDatabase(database.url);
+  // #1109: the bounded-failure budget (connect timeout, server-side
+  // statement_timeout, client-side dispatch deadline) is passed from runtime
+  // config so every outage family rejects deterministically inside the API
+  // budget instead of hanging until the gateway times out.
+  const conn = await createDatabase(database.url, undefined, {
+    connectTimeoutMs: database.connectTimeoutMs,
+    statementTimeoutMs: database.statementTimeoutMs,
+    queryDeadlineMs: database.queryDeadlineMs,
+  });
   // RESEARCH ONLY (#550): observation wrapper, inert unless CAPACITY_RESEARCH=1.
   if (isCapacityResearchEnabled()) {
     installCapacityResearchInstrumentation(conn.sql);

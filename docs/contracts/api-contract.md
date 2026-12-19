@@ -193,6 +193,17 @@ Explicitly rejected:
 one ErrorCode = one unique logical failure
 ```
 
+Code applicability (ADR-010 §3.9 / #1109): `AUTHZ_UNAVAILABLE` (503) is the
+ONE dependency-unavailable code of the WHOLE authentication surface — both
+authorization resolution (ADR-010's AuthZ resolver failures, never a 403
+masquerade) and identity/session resolution (account user lookup, admission
+session, candidate profile, login credential resolution, logout revocation).
+A DB operational failure at any authentication touchpoint maps to it; a DB
+failure can never surface as 401/403, and only a non-DB internal defect
+yields 500 `INTERNAL_ERROR`. Observability-side log shapes per touchpoint:
+`docs/contracts/observability.md` §Auth-surface response & failure-mode
+matrix.
+
 **CURRENT:** the registry holds ~60 codes; some codes carry multiple
 specific failures. Since C1, the overloaded `RESOURCE_CONFLICT` business
 failures identified by #413 (course-code conflict, course-has-questions,

@@ -2102,3 +2102,46 @@ describe("external result deployment guard (ADR-031 D3.1 :870-873 / D8.4 :1641-1
     ).toThrow(/EXTERNAL_RESULT_SIGNING_PRIVATE_KEY/);
   });
 });
+
+describe("database timeout budget (#1109)", () => {
+  it("defaults to the bounded budgets (connect 10s, statement 30s, query deadline 15s)", () => {
+    const config = loadRuntimeConfig({
+      APP_MODE: "test",
+      TEST_DATABASE_URL: "postgresql://t:t@h:5432/testdb",
+    });
+    expect(config.database.connectTimeoutMs).toBe(10_000);
+    expect(config.database.statementTimeoutMs).toBe(30_000);
+    expect(config.database.queryDeadlineMs).toBe(15_000);
+  });
+
+  it("honors environment overrides for all three budgets", () => {
+    const config = loadRuntimeConfig({
+      APP_MODE: "test",
+      TEST_DATABASE_URL: "postgresql://t:t@h:5432/testdb",
+      DB_CONNECT_TIMEOUT_MS: "3000",
+      DB_STATEMENT_TIMEOUT_MS: "120000",
+      DB_QUERY_DEADLINE_MS: "0",
+    });
+    expect(config.database.connectTimeoutMs).toBe(3_000);
+    expect(config.database.statementTimeoutMs).toBe(120_000);
+    // 0 is the documented disable value (driver as-built for that knob).
+    expect(config.database.queryDeadlineMs).toBe(0);
+  });
+
+  it("rejects non-positive connect timeouts and negative budgets", () => {
+    expect(() =>
+      loadRuntimeConfig({
+        APP_MODE: "test",
+        TEST_DATABASE_URL: "postgresql://t:t@h:5432/testdb",
+        DB_CONNECT_TIMEOUT_MS: "0",
+      }),
+    ).toThrow(/DB_CONNECT_TIMEOUT_MS/);
+    expect(() =>
+      loadRuntimeConfig({
+        APP_MODE: "test",
+        TEST_DATABASE_URL: "postgresql://t:t@h:5432/testdb",
+        DB_QUERY_DEADLINE_MS: "-5",
+      }),
+    ).toThrow(/DB_QUERY_DEADLINE_MS/);
+  });
+});

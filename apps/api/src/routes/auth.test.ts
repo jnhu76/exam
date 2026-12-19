@@ -1348,7 +1348,12 @@ describe("auth epoch revocation (#325)", () => {
       let failing = false;
       dbHandle.update = (...args: never[]) => {
         if (failing) {
-          throw new Error("simulated postgres outage during logout CAS");
+          // Simulated PG outage: carries the driver connection code the
+          // #1109 classifier keys on (structured codes, never message text).
+          throw Object.assign(
+            new Error("simulated postgres outage during logout CAS"),
+            { code: "CONNECTION_CLOSED" },
+          );
         }
         return originalUpdate(...args);
       };

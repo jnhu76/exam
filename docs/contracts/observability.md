@@ -285,20 +285,24 @@ code PR) and describes only the as-built behavior of existing code.
 
 ### Unified anonymous 401 surface (deliberate)
 
-Every 401 emitted by the `authenticate` preHandler returns the SAME envelope
-— `{error: {code: "AUTH_REQUIRED", message, requestId}}` — from all its
-anonymous exits: missing/unreadable auth cookie (`apps/api/src/plugins/auth.ts:68-77`),
-failed JWT verification (`:82-86`), unknown or inactive user (`:112-116`),
-and authEpoch mismatch (`:123-127`). The no-context exits of
-`requireRole` / `requireCapability` use the same 401 `AUTH_REQUIRED` form
-(`:226-230`, `:267-272`). No reason, epoch value, or credential shape is
-disclosed to the anonymous caller.
+Every 401 emitted by the account authentication boundary
+(`authenticateAccount`, `authenticateCandidateRuntime`,
+`resolveSessionPrincipal` in `apps/api/src/plugins/auth.ts`) returns the SAME
+envelope — `{error: {code: "AUTH_REQUIRED", message, requestId}}` — from all
+its anonymous exits: missing/unreadable auth cookie (the
+`request.cookies["auth-token"]` pre-DB exit of `authenticateAccount`),
+failed JWT verification (`verifyJWT` throw → `AUTH_REQUIRED`),
+unknown or inactive user, and authEpoch mismatch. The no-context exits of
+`requireRole` / `requireCapability` use the same 401 `AUTH_REQUIRED` form.
+No reason, epoch value, or credential shape is disclosed to the anonymous
+caller.
 
 This is deliberate design, anchored in two places:
 
-- `apps/api/src/plugins/auth.ts:118-122` — the epoch-mismatch exit shares the
-  generic failure surface by intent ("Same generic failure surface as invalid
-  or expired tokens — no epoch values, no reason distinction"), citing #325.
+- `apps/api/src/plugins/auth.ts` — the epoch-mismatch exit (`resolveAccountContext`,
+  the `payload.authEpoch !== user.authEpoch` branch) shares the generic
+  failure surface by intent ("Same generic failure surface as invalid or
+  expired tokens — no epoch values, no reason distinction"), citing #325.
   #325 established the durable revocation authority itself — per-user
   `auth_epoch`, the JWT `authEpoch` claim compared against the persisted
   epoch on every authenticated request, legacy tokens failing closed — and
@@ -318,14 +322,16 @@ today is timestamp correlation plus, for the no-active-assignment case, the
 WARN documented below.
 
 Distinct shapes that are NOT this surface: a failed interactive login
-returns 401 `AUTH_INVALID_CREDENTIALS` (`apps/api/src/routes/auth.ts:167-169`
-and the other login-failure exits), and operational failures of the authority
-loader fail closed as 503 `AUTHZ_UNAVAILABLE`, never masquerading as 401
-(`apps/api/src/plugins/auth.ts:146-153`, `:167-174`).
+returns 401 `AUTH_INVALID_CREDENTIALS` (the `POST /api/auth/login` failure
+exits in `apps/api/src/routes/auth.ts`), and DB operational failures of the
+authentication chain fail closed as 503 `AUTHZ_UNAVAILABLE`, never
+masquerading as 401 or 500 (see the failure-mode matrix and classification
+sections below, #1109).
 
-### What a 401/403/429 leaves in stdout
+### What an auth-surface response leaves in stdout
 
-For these responses, start with the two Pino request trace lines
+For every auth-surface response (the full matrix below), start with the two
+Pino request trace lines
 (see Request trace fields / Request correlation semantics). Interactive
 login and the no-active-assignment path can add the separate evidence
 described below.
@@ -346,11 +352,13 @@ a caller-reported request id is directly greppable in stdout.
 
 Key-spelling hazard for aggregation: request-bound lines (the two trace
 lines and anything emitted via `request.log`) carry the Pino binding
-`reqId`, while root-logger events — the login `security.authentication`
-events (`apps/api/src/routes/auth.ts:156-404`), the auth operational error
-lines, and the transaction-retry WARN's `correlation.requestId` (#1006) —
-carry the request identity in `requestId` or `correlation.requestId`, depending
-on the event. A query must state which line families it searches.
+`reqId`, while root-logger events — the interactive-login
+`security.authentication` events (`apps/api/src/routes/auth.ts`, emitted via
+`fastify.log`) — carry the request identity in a `requestId` payload key.
+Auth-boundary operational error lines (#1109) all ride `request.log` and
+therefore carry BOTH the `reqId` binding and an explicit `requestId` payload;
+the transaction-retry WARN keeps `correlation.requestId` (#1006). A query
+must state which line families it searches.
 
 ### stdout jq recipes
 
@@ -416,49 +424,137 @@ jq -r 'select(.msg == "request completed" and .res.statusCode == 429)
   | (.time / 1000 | todate)' app.jsonl
 ```
 
-### The no-active-assignment WARN and its missing reqId
+### The no-active-assignment WARN
 
 Naming mapping first: the #1005 disposition calls this the "authority_denied
 WARN". `authority_denied` is the counter-enum vocabulary of the design
 catalog (`docs/design/native-observability-contracts.md:133,406`); no such
-key exists in code. The as-built emission is
-`apps/api/src/plugins/auth.ts:159-162`:
+key exists in code. The as-built emission is the
+`request.log.warn(..., "authenticate: no active assignment authority — deny login")`
+line inside `resolveAccountContext` (`apps/api/src/plugins/auth.ts`), with
+`reason` fixed to `no_active_assignments` — the only member of
+`AUTHORITY_401_REASONS`. It fires when the JWT verified, the user is active,
+and the epoch matched (i.e. past all anonymous 401 exits) but no ACTIVE
+`user_role_assignments` row resolves: one WARN per request.
 
-```ts
-fastify.log.warn(
-  { actorId: user.id, reason: authority.reason },
-  "authenticate: no active assignment authority — deny login",
-);
-```
+Correlation shape (as-built since the #1032 four-boundary refactor): the
+WARN rides `request.log`, so it carries the Pino `reqId` binding; it
+carries `actorId` and `reason` but no `requestId` payload and no `err`
+(nothing threw — the loader returned a domain reason). The earlier
+"root logger, missing reqId" known-limitation note from the #1005 DEFER no
+longer describes the code and is superseded here. The counter-only
+projection from the design catalog remains NOT implemented —
+`GET /api/system/diagnostics` exposes no 401/authDenied counters
+(`apps/api/src/routes/system.ts`).
 
-with `reason` fixed to `no_active_assignments` — the only member of
-`AUTHORITY_401_REASONS` (`apps/api/src/plugins/auth.ts:24-27`). It fires when
-the JWT verified, the user is active, and the epoch matched (i.e. past all
-anonymous 401 exits) but no ACTIVE `user_role_assignments` row resolves: one
-WARN per request, carrying `actorId` and `reason` only.
+### Auth-surface response & failure-mode matrix (#1109)
 
-Known limitation (accepted with the DEFER): the line goes through the ROOT
-logger (`fastify.log`), so it carries neither the `reqId` binding nor a
-`requestId` payload — unlike the sibling operational error lines in the same
-function (`apps/api/src/plugins/auth.ts:103-106`, `:146-149`, `:167-170`),
-which all carry `requestId: request.id`. Until re-evaluation, correlation is
-timestamp-proximity plus `actorId` only. The counter-only projection from
-the design catalog is NOT implemented — `GET /api/system/diagnostics`
-exposes no 401/authDenied counters (`apps/api/src/routes/system.ts`).
+The complete response contract of the authentication surface. Every row
+carries the standard envelope (`error.code`, registry compatibility message,
+`error.requestId`), the `x-request-id` response header, and a completed
+`request completed` trace line — including every failure row. Anchor rule:
+exits are cited by SYMBOL NAME + exact log message text, never by line
+number.
 
-### 401 vs 403 vs 429 response shapes
-
-| status | code | exit | notes |
+| status | code | exit (trigger condition) | stdout evidence beyond the two trace lines |
 | --- | --- | --- | --- |
-| 401 | `AUTH_REQUIRED` | authenticate anonymous exits + no-ctx gates | unified surface above; no reason disclosed |
-| 401 | `AUTH_INVALID_CREDENTIALS` | interactive login failures (`apps/api/src/routes/auth.ts`) | distinct code; has its own `security.authentication` WARN line |
-| 403 | `PERMISSION_DENIED` | requireRole / requireCapability denials (`apps/api/src/plugins/auth.ts:232-236`, `:274-278`) | authenticated but unauthorized |
-| 403 | `AUTH_REGISTER_DISABLED` | register route disabled (`apps/api/src/routes/auth.ts:115`) | deployment state, not caller fault |
-| 403 | `CSRF_ORIGIN_REJECTED` | origin check (`apps/api/src/plugins/security.ts:160-169`) | onRequest-stage rejection |
-| 429 | `RATE_LIMITED` | limiter `errorResponseBuilder` throws `AppError` → global error handler (`apps/api/src/plugins/rateLimit.ts:107-113`, `apps/api/src/plugins/errors.ts:106-111`) | standard envelope plus rate headers below |
+| 401 | `AUTH_REQUIRED` | anonymous exits of the account boundary (missing/unreadable `auth-token`, JWT invalid/expired, unknown/inactive user, epoch mismatch) + no-ctx gates of `requireRole`/`requireCapability` | none — pre-DB or silent domain rejection |
+| 401 | `AUTH_REQUIRED` | active user whose assignments resolve to none — WARN `"authenticate: no active assignment authority — deny login"` (`resolveAccountContext`, `reason: no_active_assignments`) | one WARN, `reqId` binding + `actorId` |
+| 401 | `ADMISSION_SESSION_ENDED` | presented `admission-session` (no `auth-token`) that is unknown/revoked/expired/ended — selected by PRESENTED COOKIES, never row existence | none |
+| 401 | `AUTH_INVALID_CREDENTIALS` | interactive `POST /api/auth/login` failures (unknown org/user, disabled user, bad password, no-active-assignment, dual Admin+Maintainer, non-login role) | root-logger `security.authentication` events with `requestId` payload + closed `reason` enum |
+| 403 | `PERMISSION_DENIED` | `requireRole` / `requireCapability` capability denials (authenticated but unauthorized) | none |
+| 403 | `AUTH_REGISTER_DISABLED` | `POST /api/auth/register` (deployment state, not caller fault) | none |
+| 403 | `CSRF_ORIGIN_REJECTED` | origin check at onRequest stage | none |
+| 429 | `RATE_LIMITED` | limiter `errorResponseBuilder` throws `AppError` → global error handler | rate headers below |
+| 503 | `AUTHZ_UNAVAILABLE` | **DB operational failure at ANY authentication touchpoint** (see classification section): account user lookup (`"Database error during authentication"`), assignment authority loader (`"authenticate: assignment authority resolution failed — fail closed"` / thrown: `"authenticate: assignment authority loader threw — fail closed"`), admission session (`"Database error during admission-session authentication"` / continuity: `"...admission-session continuity resolution"`), candidate profile (`"Database error during candidate profile resolution"`), login credential resolution (`"Database error during login credential resolution"`), logout revocation (`"logout: epoch revocation failed — failing closed with 503"` / `"logout: admission-session revocation failed — failing closed with 503"`) | one ERROR line per touchpoint via `request.log`: `reqId` binding + explicit `requestId` payload + `failureCode: "AUTHZ_UNAVAILABLE"` + redacted `err` channel (`drizzle_query_error`/`db_query_deadline_error` label, `[redacted error message]`, SQLSTATE `code` when recognized) |
+| 500 | `INTERNAL_ERROR` | **only** non-DB internal defects at a touchpoint (an unexpected non-operational error reached a classified catch) or unhandled handler bugs (global error handler `"Unhandled request error"`) | global-handler ERROR line; touchpoint lines carry `failureCode: "INTERNAL_ERROR"` |
+| — | — | **Gateway 504 (residual outer defense only)**: since the #1109 DB timeout budgets, every DB outage family fails inside the API budget and NO auth request should reach the gateway timeout. A 504 with zero `request completed` line for its `reqId` now indicates a mechanism breach (event-loop starvation, budget misconfiguration) — treat as a defect signal, not an accepted mode | incoming trace line only |
 
-All rows carry the standard envelope, the registry compatibility message,
-and `x-request-id`.
+Domain rejections (401/403) are produced exclusively by explicit code paths;
+a DB failure can never surface as 401/403, and a DB operational failure can
+never surface as 500.
+
+### Auth-boundary DB operational failure classification (#1109)
+
+Single authoritative chain, two modules:
+
+1. **Recognition** — `@exam/db`'s `isDatabaseOperationalFailure(err)` (the
+   driver boundary owns the failure shapes): structured codes only, never
+   message text. Recognized: the client-side deadline error
+   (`DatabaseQueryDeadlineError`), OS socket codes (`ECONNREFUSED`,
+   `ECONNRESET`, `ETIMEDOUT`, ...), driver connection codes
+   (`CONNECTION_CLOSED`, `CONNECT_TIMEOUT`, `CONNECTION_DESTROYED` — the
+   pool was destroyed with queries in flight), SQLSTATE classes `08xxx`
+   (connection), `57xxx` (operator intervention incl. `57014`), resource
+   exhaustion (`53000`-`53400`), and `42P01` (undefined relation = broken
+   dependency, per the #1109 failure matrix). NOT operational (never map to
+   503): constraint/conflict SQLSTATEs (`23505`, `40001`, `40P01`, `23503`,
+   `23514`), validation classes, anything without a structured code.
+2. **Mapping** — `apps/api/src/plugins/authDbFailure.ts`
+   (`authDbFailureOrNull`): operational → `{503, AUTHZ_UNAVAILABLE}`;
+   anything else → null (the caller keeps its 500 internal-defect surface or
+   rethrows to the global handler).
+
+The 503 code is `AUTHZ_UNAVAILABLE` for the WHOLE authentication boundary —
+identity resolution and authorization resolution alike. ADR-010 §3.9 (503
+for AuthZ resolver failures, never a 403 masquerade) is unaffected; this
+section extends the SAME code to identity-resolution outages instead of
+minting a second 503 code. `docs/contracts/api-contract.md` D0.2 carries the
+machine-code authority; the web client already maps the code
+(`apps/web/src/lib/apiErrors.ts`).
+
+Dual-principal rule (`resolveSessionPrincipal`, the `/auth/me` and
+`/auth/logout` chain): a PRESENTED principal whose validity could not be
+RESOLVED fails the request with the 503 row above even when the OTHER
+principal resolved — account precedence never swallows an operational
+failure (logout would otherwise clear the admission cookie without the
+durable revocation the #1079 revoke-first contract requires). A 401 outcome
+for the non-effective principal (unknown/expired/ended session) stays
+skippable exactly as before: only unresolvable, never invalid, principals
+fail closed.
+
+Boundary scope note: the external Pull surface
+(`authenticateIntegrationIssuer`, ADR-031 D8.6) is NOT part of this matrix —
+its uniform opaque 401 contract and its failure shapes are governed by that
+ADR; a DB outage there surfaces through the global handler (500) and any
+change requires an ADR-031-scoped decision.
+
+### DB timeout budgets (#1109)
+
+The DB dependency is bounded so every outage family fails deterministically
+INSIDE the API budget — with a completed trace line and a classified error
+log — instead of hanging until the gateway times out. The enforcement
+mechanism lives in `@exam/db` (`createPostgresDatabase` options, applied by
+`apps/api/src/plugins/db.ts` from runtime config); the runtime values are
+the following settings leaves (env-overridable):
+
+| leaf | default | enforcement |
+| --- | --- | --- |
+| `DB_CONNECT_TIMEOUT_MS` | 10000 | driver `connect_timeout` (seconds internally); NOT disableable — an unbounded connect is the hang family itself |
+| `DB_STATEMENT_TIMEOUT_MS` | 30000 (0 = off) | server-side session `statement_timeout` via the startup packet — applies to every pool connection including transactional reserved ones; reaps orphaned statements after the client released |
+| `DB_QUERY_DEADLINE_MS` | 15000 (0 = off) | client-side dispatch deadline in `@exam/db`: bounds pool-queue wait + connect (incl. the driver's initial-connect reconnect loop) + execution — for a transaction the WHOLE body (pool wait + connect + every statement in it) rides the single deadline; rejects with `DatabaseQueryDeadlineError` (log label `db_query_deadline_error`) |
+
+Failure-family durations under the defaults: connect refusal (OS-coded) and
+code-less closes (`accept+FIN`) fail in ms–15s; frozen servers (pause) and
+exhausted pool queues fail at the 15s deadline; transient-coded connect
+retry loops (proxy topologies) are cut off at the deadline. Residuals: a
+deadline rejection releases the CALLER while the server-side work keeps
+running — an orphaned statement is reaped by `statement_timeout` once the
+server is reachable (a paused server reaps nothing until it resumes), and a
+rejected transaction may still COMMIT server-side (auth-touchpoint
+transactions are CAS-idempotent, so a retry converges); a healthy
+multi-statement transaction whose total exceeds the budget is rejected —
+retryable, and the fail-safe side (an unbounded transaction body would
+reopen the hang families inside `begin`). The deadline bounds every AWAIT
+of the driver facade (query awaits, `unsafe`, `begin`); non-await
+consumption (cursor iteration, stream reads) is a passthrough with no
+production caller. The deadline race is always hand-marked so
+fire-and-forget background work (audit drains, scanners) cannot escalate
+into unhandled rejections.
+
+Harness boundary: test setup (migrate + seed) runs on a raw connection —
+the budget belongs to runtime queries, mirroring production (seed/migrate
+scripts own unbudgeted connections).
 
 ### Rate-limit boundary (429)
 
@@ -481,10 +577,10 @@ Budgets (defaults from the settings leaves `RATE_LIMIT_MAX` = 100 and
 | bucket | budget | dimension |
 | --- | --- | --- |
 | all non-override /api routes | 100 per 60 s | ONE shared per-IP bucket across ALL such routes |
-| POST /api/auth/login (`routes/auth.ts:122`) | 10 per 60 s | per method+route+IP |
-| POST /api/auth/invitations/accept (`routes/auth.ts:755`) | 10 per 60 s | per method+route+IP |
-| POST /api/auth/password-reset/consume (`routes/auth.ts:995`) | 10 per 60 s | per method+route+IP |
-| POST /api/auth/password-reset/request (`routes/auth.ts:861`) | 5 per 600 s | per method+route+IP |
+| POST /api/auth/login | 10 per 60 s | per method+route+IP |
+| POST /api/auth/invitations/accept | 10 per 60 s | per method+route+IP |
+| POST /api/auth/password-reset/consume | 10 per 60 s | per method+route+IP |
+| POST /api/auth/password-reset/request | 5 per 600 s | per method+route+IP |
 | POST /api/candidates/import (`routes/candidate.ts:533-537`) | 10 per 60 s | per method+route+IP |
 | POST /api/invitations (`routes/invitation.ts:73`) | 20 per 60 s | per method+route+IP |
 | POST /api/launchpad/bootstrap (`routes/launchpad.ts:107`) | 5 per 60 s | per method+route+IP |

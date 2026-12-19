@@ -38,10 +38,12 @@ describe("db plugin: uses runtimeConfig.database.url", () => {
 
   // Per-mode URL RESOLUTION is owned by runtimeConfig's "database URL
   // resolution" matrix. One wiring row here proves the plugin forwards the
-  // resolved URL and closes the pool; the ci row is the wiring witness (it
-  // also covers the DATABASE_URL-unset edge and the close call).
+  // resolved URL WITH the #1109 bounded-failure budget (mechanism applied by
+  // @exam/db from these values) and closes the pool; the ci row is the
+  // wiring witness (it also covers the DATABASE_URL-unset edge and the close
+  // call).
 
-  it("APP_MODE=ci + TEST_DATABASE_URL set + DATABASE_URL unset uses TEST_DATABASE_URL", async () => {
+  it("APP_MODE=ci + TEST_DATABASE_URL set + DATABASE_URL unset uses TEST_DATABASE_URL with the DB budget", async () => {
     vi.stubEnv("APP_MODE", "ci");
     vi.stubEnv("TEST_DATABASE_URL", "postgresql://ci:ci@host:5432/ci_db");
     vi.stubEnv("DATABASE_URL", "");
@@ -54,6 +56,12 @@ describe("db plugin: uses runtimeConfig.database.url", () => {
 
     expect(createDatabaseMock).toHaveBeenCalledWith(
       "postgresql://ci:ci@host:5432/ci_db",
+      undefined,
+      {
+        connectTimeoutMs: 10_000,
+        statementTimeoutMs: 30_000,
+        queryDeadlineMs: 15_000,
+      },
     );
     await app.close();
     expect(sqlEndMock).toHaveBeenCalledOnce();

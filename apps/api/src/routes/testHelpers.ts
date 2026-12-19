@@ -16,6 +16,7 @@ import setupSecurity from "../plugins/security.js";
 import admissionClearancePortPlugin from "../plugins/admissionClearancePort.js";
 import { hashPassword } from "@exam/auth/password";
 import { createDatabase } from "@exam/db/database";
+import type { CreatePostgresDatabaseOptions } from "@exam/db/postgres";
 import { migratePostgres } from "@exam/db/postgres";
 import { schema, type AssignableRole } from "@exam/db/schema/pg";
 import { sql } from "drizzle-orm";
@@ -41,6 +42,22 @@ import {
   isWorkerDatabaseMode,
   type ApiTestDatabaseHandle,
 } from "./testDatabase.js";
+
+/**
+ * The DB connection budget the test harness composes with — the SAME values
+ * the production `dbPlugin` passes (#1109), read from runtime config so env
+ * overrides (e.g. a shrunken `DB_QUERY_DEADLINE_MS` for deadline tests)
+ * reach the harness connection exactly as they reach the server. The test
+ * harness is the production composition, not a second database layer.
+ */
+function dbBudgetOptions(): CreatePostgresDatabaseOptions {
+  const { database } = getRuntimeConfig();
+  return {
+    connectTimeoutMs: database.connectTimeoutMs,
+    statementTimeoutMs: database.statementTimeoutMs,
+    queryDeadlineMs: database.queryDeadlineMs,
+  };
+}
 
 /**
  * Module-level flag: has the business-data reset for the CURRENT test file
@@ -200,10 +217,14 @@ export async function buildTestApp(
     // No migratePostgres() here: the adapter already migrated the worker DB
     // (see setupWorkerTestDatabase). Migration state persists in the DB, so
     // conn.db sees it and a re-run would just be a redundant no-op per build.
-    const conn = await createDatabase(workerUrl, undefined);
+    const conn = await createDatabase(workerUrl, undefined, dbBudgetOptions());
     return finishBuildTestApp({
       routePlugin,
       conn,
+      databaseUrl: workerUrl,
+      // The worker adapter owns that database's migrations (see the
+      // no-migratePostgres note above) — this tail must not re-run them.
+      runMigrations: false,
       ...(opts ? { opts } : {}),
       customCleanup: isolatedCleanup,
     });
@@ -219,14 +240,20 @@ export async function buildTestApp(
     isolatedCleanup = iso.cleanup;
   }
 
-  const conn = await createDatabase(dbUrl, resolvedSchemaName);
-  await migratePostgres(
-    conn.db,
-    resolvedSchemaName ? { migrationsSchema: resolvedSchemaName } : undefined,
+  const conn = await createDatabase(
+    dbUrl,
+    resolvedSchemaName,
+    dbBudgetOptions(),
   );
   return finishBuildTestApp({
     routePlugin,
     conn,
+    databaseUrl: dbUrl,
+    searchPath: resolvedSchemaName,
+    // File-schema and legacy shared-public paths: migrations belong to this
+    // tail (the legacy path has no schema name yet still needs it before
+    // seed — nothing else migrates a fresh self-provisioned DB).
+    runMigrations: true,
     ...(opts ? { opts } : {}),
     ...(isolatedCleanup ? { customCleanup: isolatedCleanup } : {}),
   });
@@ -240,6 +267,19 @@ export async function buildTestApp(
 async function finishBuildTestApp(args: {
   routePlugin: FastifyPluginAsync;
   conn: Awaited<ReturnType<typeof createDatabase>>;
+  /** The URL the caller's `conn` was built from — reused for the raw setup connection. */
+  databaseUrl: string;
+  /** Schema isolation searchPath, when the caller's conn pins one. */
+  searchPath?: string | undefined;
+  /**
+   * Whether THIS setup block owns migrations. True for the file-schema and
+   * legacy shared-public paths — the legacy no-isolation path has no schema
+   * name but still needs the migrate step before seed (nothing else would
+   * migrate a fresh self-provisioned DB). False for the worker-DB path,
+   * whose database the worker adapter already migrated (OWNERSHIP: the
+   * adapter, not this harness tail).
+   */
+  runMigrations: boolean;
   opts?: {
     prefix?: string;
     rateLimit?: boolean;
@@ -253,7 +293,25 @@ async function finishBuildTestApp(args: {
   const { routePlugin } = args;
   const db = conn.db;
 
-  const seedResult = await seed(db, hashPassword);
+  // #1109: setup (migrate + seed) is HARNESS infrastructure and runs on a
+  // raw connection, closed immediately after. The runtime budget
+  // (dbBudgetOptions) belongs to the app's queries — production mirrors the
+  // split (seed/migrate scripts own unbudgeted connections; the API pool
+  // only serves runtime queries), and an artificially-tight test budget
+  // (e.g. a deadline probe) must not fail schema setup or seeding.
+  const setupConn = await createDatabase(args.databaseUrl, args.searchPath);
+  let seedResult: Awaited<ReturnType<typeof seed>>;
+  try {
+    if (args.runMigrations) {
+      await migratePostgres(
+        setupConn.db,
+        args.searchPath ? { migrationsSchema: args.searchPath } : undefined,
+      );
+    }
+    seedResult = await seed(setupConn.db, hashPassword);
+  } finally {
+    await setupConn.sql.end();
+  }
 
   // Rate limiting is part of the /api surface (apiSurface registers the
   // limiter internally). Whole-app
