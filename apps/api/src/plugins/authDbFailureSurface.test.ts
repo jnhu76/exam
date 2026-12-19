@@ -1,5 +1,5 @@
 /**
- * Auth-boundary DB operational failure surface (#1109) — real-PostgreSQL
+ * Auth-boundary DB operational failure surface (#1109 / #1110) — real-PostgreSQL
  * owners for the unified classification contract.
  *
  * The authentication chain has multiple DB touchpoints (user lookup →
@@ -13,94 +13,63 @@
  * the redacted `err` channel and a `failureCode` field naming the mapped
  * envelope code.
  *
- * Fault injections:
+ * Fault injections (all via the shared `dbFaultTestHelpers` composition —
+ * ONE app assembler, ONE owned-schema lifecycle, no per-suite copies):
  *   - dead DB: an ECONNREFUSED URL (OS-coded, ms-fast failure — no retries)
- *   - loader-only failure: isolated schema with user_role_assignments
- *     dropped (42P01) while users stays reachable
- *   - profile-only failure: candidates dropped (42P01) after the user row
- *     resolves
- *   - frozen DB: in-process TCP pause proxy + a small DB_QUERY_DEADLINE_MS
- *     budget (the deadline error family end-to-end)
+ *   - frozen DB: in-process TCP pause proxy + a small query-deadline budget
+ *   - accept+FIN: a live listener that code-less-closes every accepted
+ *     connection during the initial connect (driver retries forever)
+ *   - pool exhaustion: the pool's only connection reserved out of circulation
+ *   - statement_timeout (57014): a real server-side cancel of a lock-blocked
+ *     statement (lock holder + startup budget — no wall-clock sampling)
+ *   - loader 42P01: user_role_assignments dropped in a test-owned isolated
+ *     schema while users stays reachable (T1 passes, the loader query is the
+ *     first statement to hit the missing relation)
+ *   - candidate profile 42P01: candidate_profiles dropped after the account
+ *     chain (users + assignments) resolves
+ *   - logout revocation: the epoch CAS blocked on a row lock held through
+ *     the control handle (auth resolves — MVCC reads never block — the
+ *     durable write is what the deadline bounds)
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { Writable } from "node:stream";
-import Fastify, { type FastifyInstance } from "fastify";
-import fastifyCookie from "@fastify/cookie";
-import fp from "fastify-plugin";
 import type { FastifyPluginAsync } from "fastify";
-import { signJWT } from "@exam/auth/session";
+import { sql as drizzleSql } from "drizzle-orm";
+import { schema } from "@exam/db/schema/pg";
+import { createDatabase } from "@exam/db/database";
+import type { CreatePostgresDatabaseOptions } from "@exam/db/postgres";
+import { startTcpPauseProxy } from "@exam/db/testHelpers/tcpPauseProxy";
+import { startAcceptFinListener } from "@exam/db/testHelpers/acceptFinListener";
+import { resolveTestDbUrl } from "@exam/db/testDb";
 import {
   buildTestApp,
   dbBudgetOptions,
   type TestContext,
 } from "../routes/testHelpers.js";
 import apiSurfacePlugin from "../routes/apiSurface.js";
-import authPlugin from "../plugins/auth.js";
-import authzScopedPlugin from "../plugins/authz.js";
-import nowPlugin from "../plugins/now.js";
-import zodProviderPlugin from "../plugins/zodProvider.js";
-import emailPlugin from "../plugins/email.js";
-import auditLifecyclePlugin from "../plugins/auditLifecycle.js";
-import admissionClearancePortPlugin from "../plugins/admissionClearancePort.js";
-import { setupErrorHandler } from "../plugins/errors.js";
-import setupSecurity from "../plugins/security.js";
-import { resetRuntimeConfigForTest } from "../config/runtimeConfig.js";
 import {
-  REDACT_CONFIG,
-  serializeErrorForLog,
-  serializeReqForLog,
-} from "../lib/logRedaction.js";
-import { createDatabase } from "@exam/db/database";
-import type { CreatePostgresDatabaseOptions } from "@exam/db/postgres";
-import { startTcpPauseProxy } from "@exam/db/testHelpers/tcpPauseProxy";
-import { resolveTestDbUrl } from "@exam/db/testDb";
-import type { Database } from "@exam/db/types";
+  getRuntimeConfig,
+  resetRuntimeConfigForTest,
+} from "../config/runtimeConfig.js";
+import {
+  LogCapture,
+  prodLogger,
+  envelopeRequestIdOf,
+  mintAccountToken,
+  buildDeadDbApp,
+  buildIsolatedDbApp,
+  buildFaultSchemaApp,
+} from "../routes/dbFaultTestHelpers.js";
 
-/** Captures every pino JSON line emitted by the app under test. */
-class LogCapture extends Writable {
-  lines: string[] = [];
-  override _write(
-    chunk: unknown,
-    _enc: BufferEncoding,
-    cb: (err?: Error | null) => void,
-  ) {
-    this.lines.push(String(chunk));
-    cb();
-  }
-  json(): Record<string, unknown>[] {
-    const out: Record<string, unknown>[] = [];
-    for (const l of this.lines) {
-      try {
-        out.push(JSON.parse(l) as Record<string, unknown>);
-      } catch {
-        /* non-JSON line */
-      }
-    }
-    return out;
-  }
-  find(msg: string): Record<string, unknown>[] {
-    return this.json().filter((e) => e.msg === msg);
-  }
-}
-
-/** Production-shaped capturing logger options (mirrors server.ts). */
-function prodLogger(stream: LogCapture) {
-  return {
-    level: "info",
-    redact: REDACT_CONFIG,
-    serializers: {
-      req: serializeReqForLog,
-      err: serializeErrorForLog,
-    },
-    stream,
-  } as never;
-}
-
-/** The envelope requestId a client received. */
-function envelopeRequestIdOf(res: { json: () => unknown }): string {
-  return (res.json() as { error: { requestId: string } }).error.requestId;
-}
+/**
+ * Deadline budget for the bounded fault families — inside the #1110
+ * 500ms–1000ms range. The deadline itself is what bounds each faulted
+ * request; a regression where it never fires is caught by the vitest test
+ * timeout, so the suites carry NO wall-clock elapsed assertions
+ * (testing.md §3.1 forbids `Date.now()` elapsed checks — they flake on
+ * loaded CI runners).
+ */
+const BUDGET_MS = 500;
 
 /** One structured assertion block for the unified operational log line. */
 function expectOperationalLogLine(
@@ -119,64 +88,41 @@ function expectOperationalLogLine(
   return line;
 }
 
-/**
- * A closed local port: every connect attempt fails with ECONNREFUSED —
- * the OS-coded, non-transient, ms-fast DB failure family.
- */
-const DEAD_DB_URL = "postgresql://exam:exam@127.0.0.1:1/exam_test";
-
 const apiRoutes: FastifyPluginAsync = async (fastify) => {
   await fastify.register(apiSurfacePlugin, { prefix: "/api" });
 };
 
 /**
- * Hand-assembled full app against an arbitrary DB URL — the production
- * composition (mirrors finishBuildTestApp's plugin sequence minus migrate
- * and seed; postgres.js pools open lazily on first query, so boot must not
- * touch DB). Used by the dead-DB family (unreachable URL) and the frozen
- * family (proxied URL + explicit budget): buildTestApp's worker-database
- * branch provisions its database from the environment and cannot honor a
- * URL override, so URL-addressed failure-injection apps must not ride it.
+ * Account session token minted with the `JWT_SECRET` stubbed in the file-level
+ * beforeAll — valid ONLY for the apps built while that stub is live (the
+ * shared dead-DB app and the frozen app, both used before the frozen test's
+ * `vi.unstubAllEnvs()` finally). Tests running after any sibling's unstub
+ * must call `tokenForCurrentConfig()` instead.
  */
-async function buildIsolatedDbApp(
-  logs: LogCapture,
-  dbUrl: string,
-  budget?: CreatePostgresDatabaseOptions,
-) {
-  process.env.RATE_LIMIT_DISABLED = "true";
-  resetRuntimeConfigForTest();
-  const conn = await createDatabase(dbUrl, undefined, budget);
-  const dbPlugin = fp(async (fastify: FastifyInstance) => {
-    fastify.decorate<Database>("db", conn.db);
+function stubbedSecretToken(): string {
+  return mintAccountToken("auth-db-failure-surface-secret", {
+    actorId: "user-surface-1",
+    role: "Admin",
+    organizationId: "org-surface-1",
+    authEpoch: 0,
   });
-  const app = Fastify({ logger: prodLogger(logs) });
-  setupSecurity(app);
-  setupErrorHandler(app);
-  await app.register(zodProviderPlugin);
-  await app.register(fastifyCookie);
-  await app.register(dbPlugin);
-  await app.register(auditLifecyclePlugin);
-  await app.register(nowPlugin);
-  await app.register(authPlugin);
-  await app.register(authzScopedPlugin);
-  await app.register(emailPlugin);
-  await app.register(admissionClearancePortPlugin);
-  await app.register(apiSurfacePlugin, { prefix: "/api" });
-  await app.ready();
-  return { app, conn };
 }
 
-/** Hand-minted structurally valid account session token. */
-function mintAccountToken(secret: string): string {
-  return signJWT(
-    {
-      actorId: "user-surface-1",
-      role: "Admin",
-      organizationId: "org-surface-1",
-      authEpoch: 0,
-    },
-    secret,
-  );
+/**
+ * Account session token minted with the secret the CURRENT runtime config
+ * resolved — order-independent against `vi.unstubAllEnvs()` in sibling tests'
+ * finally blocks. Must be called in the same test body, right after the app
+ * under test was built (a pre-built app keeps the secret it resolved at
+ * build time; the token must always match the app it is presented to, never
+ * a file-level constant).
+ */
+function tokenForCurrentConfig(): string {
+  return mintAccountToken(getRuntimeConfig().authSecret.jwtSecret, {
+    actorId: "user-surface-1",
+    role: "Admin",
+    organizationId: "org-surface-1",
+    authEpoch: 0,
+  });
 }
 
 describe("auth-boundary DB operational failure surface (real PostgreSQL)", () => {
@@ -197,7 +143,7 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
 
   beforeAll(async () => {
     deadLogs = new LogCapture();
-    deadApp = await buildIsolatedDbApp(deadLogs, DEAD_DB_URL);
+    deadApp = await buildDeadDbApp(deadLogs);
   }, 60_000);
 
   afterAll(async () => {
@@ -208,20 +154,16 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
   }, 60_000);
 
   it("dead DB + valid account session → 503 AUTHZ_UNAVAILABLE with unified operational log line", async () => {
-    const token = mintAccountToken("auth-db-failure-surface-secret");
-    const t0 = Date.now();
+    const token = stubbedSecretToken();
     const res = await deadApp.app.inject({
       method: "GET",
       url: "/api/system/health",
       cookies: { "auth-token": token },
     });
-    const durMs = Date.now() - t0;
     expect(res.statusCode).toBe(503);
     expect(res.json()).toMatchObject({
       error: { code: "AUTHZ_UNAVAILABLE" },
     });
-    // OS-coded ECONNREFUSED is non-transient: the failure is ms-fast.
-    expect(durMs).toBeLessThan(2000);
     const line = expectOperationalLogLine(
       deadLogs,
       "Database error during authentication",
@@ -234,15 +176,13 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
     expect(err.message).toBe("[redacted error message]");
   }, 60_000);
 
-  it("dead DB + anonymous request → fast 401 AUTH_REQUIRED (pre-DB exit, no operational log)", async () => {
+  it("dead DB + anonymous request → 401 AUTH_REQUIRED (pre-DB exit, no operational log)", async () => {
     // Scoped capture: this test shares the dead app with the previous one.
     deadLogs.lines.length = 0;
-    const t0 = Date.now();
     const res = await deadApp.app.inject({
       method: "GET",
       url: "/api/system/health",
     });
-    expect(Date.now() - t0).toBeLessThan(2000);
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
     expect(deadLogs.find("Database error during authentication").length).toBe(
@@ -289,7 +229,7 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
   it("dead DB + POST /api/auth/logout → 503 AUTHZ_UNAVAILABLE (session principal resolution)", async () => {
     // Scoped capture: shared dead app.
     deadLogs.lines.length = 0;
-    const token = mintAccountToken("auth-db-failure-surface-secret");
+    const token = stubbedSecretToken();
     const res = await deadApp.app.inject({
       method: "POST",
       url: "/api/auth/logout",
@@ -301,11 +241,12 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
     });
   }, 60_000);
 
-  // The loader-only (42P01) and profile-only failure compositions are owned
-  // by the E14 seam tests (loader db_error/throw → 503 with requestId/reqId
-  // assertions) and by the real-driver 42P01 classification test in
-  // @exam/db's postgresBudget suite; dropping tables in the shared worker
-  // slot here would poison the slot for subsequent files.
+  // Division of labor for the loader/profile failure compositions: the E14
+  // seam tests (auth.test.ts) pin the DESIGN INTENT with stub injection
+  // (loader db_error/throw → 503, never a handler/fallback) and stay; the
+  // @exam/db postgresBudget suite owns the classifier; THIS file owns the
+  // real-PG end-to-end regressions below (42P01/lock faults inside
+  // test-owned isolated schemas — never the shared worker slot).
 
   it("healthy DB baseline → 200 (the budget never answers healthy traffic)", async () => {
     const res = await ctx.app.inject({
@@ -344,20 +285,16 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
     );
     try {
       proxy.freeze();
-      const token = mintAccountToken("auth-db-failure-surface-secret");
-      const t0 = Date.now();
+      const token = stubbedSecretToken();
       const res = await app4.app.inject({
         method: "GET",
         url: "/api/system/health",
         cookies: { "auth-token": token },
       });
-      const elapsed = Date.now() - t0;
       expect(res.statusCode).toBe(503);
       expect(res.json()).toMatchObject({
         error: { code: "AUTHZ_UNAVAILABLE" },
       });
-      // The API budget, not the gateway, ended the request.
-      expect(elapsed).toBeLessThan(2000);
       const line = expectOperationalLogLine(
         logs4,
         "Database error during authentication",
@@ -378,4 +315,307 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
       proxy.close();
     }
   }, 60_000);
+
+  it("accept+FIN listener + query deadline budget → 503 within the budget (code-less initial-close family)", async () => {
+    // A live listener that accepts and immediately FINs keeps the driver in
+    // its silent initial-connect retry loop (no error ever surfaces to the
+    // waiting query); only the client-side deadline can bound the family.
+    const fin = startAcceptFinListener();
+    const port = await fin.listen();
+    const logsFin = new LogCapture();
+    const appFin = await buildIsolatedDbApp(
+      logsFin,
+      `postgresql://exam:exam@127.0.0.1:${port}/exam_test`,
+      { queryDeadlineMs: BUDGET_MS },
+    );
+    try {
+      const token = tokenForCurrentConfig();
+      const res = await appFin.app.inject({
+        method: "GET",
+        url: "/api/system/health",
+        cookies: { "auth-token": token },
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toMatchObject({
+        error: { code: "AUTHZ_UNAVAILABLE" },
+      });
+      const line = expectOperationalLogLine(
+        logsFin,
+        "Database error during authentication",
+        envelopeRequestIdOf(res),
+        "AUTHZ_UNAVAILABLE",
+      );
+      // Structurally the deadline family: only the client-side deadline can
+      // end this code-less close family.
+      const err = line.err as { type: string; cause?: { type: string } };
+      expect(err.cause?.type).toBe("db_query_deadline_error");
+    } finally {
+      await appFin.conn.sql.end({ timeout: 1 }).catch(() => undefined);
+      await appFin.app.close().catch(() => undefined);
+      fin.close();
+    }
+  }, 60_000);
+
+  it("pool exhaustion (max:1 connection reserved) + query deadline budget → 503, connection released afterwards", async () => {
+    // Deterministic pool-exhaustion barrier: the pool's ONLY connection is
+    // taken out of circulation via reserve() (a deadline-unbounded
+    // passthrough), so the auth query queues indefinitely — no pg_sleep, no
+    // wall-clock race (same primitive as the @exam/db budget suite's pool
+    // case). No migrate/seed: the queued statement never executes.
+    const logsPool = new LogCapture();
+    const appPool = await buildIsolatedDbApp(logsPool, resolveTestDbUrl(), {
+      max: 1,
+      queryDeadlineMs: BUDGET_MS,
+    });
+    try {
+      // Warm the pool first so the reservation holds a live connection.
+      await appPool.conn.sql`SELECT 1`;
+      const reserved = await appPool.conn.sql.reserve();
+      try {
+        const token = tokenForCurrentConfig();
+        const res = await appPool.app.inject({
+          method: "GET",
+          url: "/api/system/health",
+          cookies: { "auth-token": token },
+        });
+        expect(res.statusCode).toBe(503);
+        expect(res.json()).toMatchObject({
+          error: { code: "AUTHZ_UNAVAILABLE" },
+        });
+        const line = expectOperationalLogLine(
+          logsPool,
+          "Database error during authentication",
+          envelopeRequestIdOf(res),
+          "AUTHZ_UNAVAILABLE",
+        );
+        // Structurally the deadline family: the reserved-out pool leaves the
+        // query queued forever; only the deadline can end it.
+        const err = line.err as { type: string; cause?: { type: string } };
+        expect(err.cause?.type).toBe("db_query_deadline_error");
+      } finally {
+        reserved.release();
+      }
+      // No connection leak: the released connection serves traffic again.
+      await appPool.conn.sql`SELECT 1`;
+    } finally {
+      await appPool.conn.sql.end({ timeout: 1 }).catch(() => undefined);
+      await appPool.app.close().catch(() => undefined);
+    }
+  }, 60_000);
+
+  it("real statement_timeout (57014) cancels a lock-blocked auth query → 503 AUTHZ_UNAVAILABLE (server-side cancel, not the deadline)", async () => {
+    const logs57 = new LogCapture();
+    // Server-side per-statement budget BELOW the client deadline: whatever
+    // ends the request structurally cannot be the deadline family.
+    const budget: CreatePostgresDatabaseOptions = {
+      statementTimeoutMs: BUDGET_MS,
+      queryDeadlineMs: 10 * BUDGET_MS,
+    };
+    const faultApp = await buildFaultSchemaApp(logs57, "apifault57014", {
+      budget,
+    });
+    try {
+      // Deterministic fault: an ACCESS EXCLUSIVE lock on users blocks every
+      // auth-chain read (MVCC gives readers no lock immunity against this
+      // mode). Held from the control session — an explicit lifecycle
+      // signal, no wall-clock sampling.
+      const held = await faultApp.control.sql.reserve();
+      let probe: Awaited<ReturnType<typeof createDatabase>> | undefined;
+      try {
+        await held`BEGIN`;
+        await held`LOCK TABLE users IN ACCESS EXCLUSIVE MODE`;
+        // Real-SQLSTATE witness (the @exam/db postgresBudget 42P01 witness
+        // pattern): a direct same-budget connection runs the same blocked
+        // statement and surfaces the driver's raw code — the family IS a
+        // genuine server-side 57014.
+        probe = await createDatabase(
+          resolveTestDbUrl(),
+          faultApp.schemaName,
+          budget,
+        );
+        await expect(
+          probe.sql`SELECT * FROM users LIMIT 1`,
+        ).rejects.toMatchObject({ code: "57014" });
+
+        const res = await faultApp.app.inject({
+          method: "GET",
+          url: "/api/system/health",
+          cookies: { "auth-token": faultApp.adminToken },
+        });
+        expect(res.statusCode).toBe(503);
+        expect(res.json()).toMatchObject({
+          error: { code: "AUTHZ_UNAVAILABLE" },
+        });
+        const line = expectOperationalLogLine(
+          logs57,
+          "Database error during authentication",
+          envelopeRequestIdOf(res),
+          "AUTHZ_UNAVAILABLE",
+        );
+        // App-side family discriminator: the server cancel passed through
+        // the deadline wrapper UNwrapped, so the redacted cause chain ends
+        // at the raw driver error — never the deadline family's own error
+        // label. A budget regression that drops the app's statement_timeout
+        // would hang to the 10x-later deadline and turn this Red.
+        // INVARIANT: the positive 57014 witness stays on the probe
+        // connection above — logRedaction's safeCodeOf echoes only the
+        // closed SQLSTATE set (23505/40001/23503/42P01; unlisted codes are
+        // structurally absent from the log line), so no app-side `code`
+        // assertion exists unless that production whitelist is widened
+        // (owner decision, candidate follow-up).
+        const err57 = line.err as { cause?: { type?: string } };
+        expect(err57.cause?.type).not.toBe("db_query_deadline_error");
+      } finally {
+        await held`ROLLBACK`;
+        await held.release();
+        await probe?.sql.end({ timeout: 1 }).catch(() => undefined);
+      }
+      // No connection leak: the app pool serves traffic again once the
+      // lock holder rolled back.
+      await faultApp.conn.sql`SELECT 1`;
+    } finally {
+      await faultApp.cleanup();
+    }
+  }, 120_000);
+
+  it("loader 42P01 (user_role_assignments dropped in the owned schema, users intact) → 503 with reason db_error, never a 401 deny-login masquerade", async () => {
+    const logsLoader = new LogCapture();
+    const faultApp = await buildFaultSchemaApp(logsLoader, "apifaultloader");
+    try {
+      // Real PG 42P01 inside the test-owned schema: T1 (user lookup) passes,
+      // the authority loader query is the first statement to hit the
+      // missing relation — the W2 witness composition (#1110) made a suite
+      // regression pin.
+      await faultApp.control.db.execute(
+        drizzleSql`DROP TABLE ${schema.userRoleAssignments}`,
+      );
+      const res = await faultApp.app.inject({
+        method: "GET",
+        url: "/api/system/health",
+        cookies: { "auth-token": faultApp.adminToken },
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toMatchObject({
+        error: { code: "AUTHZ_UNAVAILABLE" },
+      });
+      const requestId = envelopeRequestIdOf(res);
+      const lines = logsLoader.find(
+        "authenticate: assignment authority resolution failed — fail closed",
+      );
+      expect(lines.length).toBe(1);
+      const line = lines[0]!;
+      expect(line.requestId).toBe(requestId);
+      expect(line.reqId).toBe(requestId);
+      expect(line.reason).toBe("db_error");
+      expect(line.failureCode).toBe("AUTHZ_UNAVAILABLE");
+      expect(line.actorId).toBe(faultApp.seed.users.adminId);
+      // The 401 branch is for a genuinely unauthorized actor; an
+      // operational failure must never masquerade as one.
+      expect(
+        logsLoader.find(
+          "authenticate: no active assignment authority — deny login",
+        ).length,
+      ).toBe(0);
+    } finally {
+      await faultApp.cleanup();
+    }
+  }, 120_000);
+
+  it("candidate-profile 42P01 (candidate_profiles dropped after the account chain resolves) → 503 AUTHZ_UNAVAILABLE", async () => {
+    const logsProfile = new LogCapture();
+    const faultApp = await buildFaultSchemaApp(logsProfile, "apifaultprofile");
+    try {
+      // CASCADE drops only the dependent FK constraints (attempts,
+      // enrollments, admissions… reference the profile table); inside the
+      // test-owned schema this is safe — teardown drops the whole schema.
+      await faultApp.control.db.execute(
+        drizzleSql`DROP TABLE ${schema.candidateProfiles} CASCADE`,
+      );
+      // authenticateCandidateRuntime with an account cookie: the FULL
+      // account chain (users + assignments) resolves, then the candidate
+      // profile lookup hits the missing relation.
+      const res = await faultApp.app.inject({
+        method: "GET",
+        url: `/api/candidate/exams/${randomUUID()}`,
+        cookies: { "auth-token": faultApp.adminToken },
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toMatchObject({
+        error: { code: "AUTHZ_UNAVAILABLE" },
+      });
+      const line = expectOperationalLogLine(
+        logsProfile,
+        "Database error during candidate profile resolution",
+        envelopeRequestIdOf(res),
+        "AUTHZ_UNAVAILABLE",
+      );
+      // The real SQLSTATE rides the redacted cause chain (42P01 is in the
+      // serializer's recognized set).
+      const err = line.err as { cause?: { code?: string } };
+      expect(err.cause?.code).toBe("42P01");
+    } finally {
+      await faultApp.cleanup();
+    }
+  }, 120_000);
+
+  it("logout epoch revocation blocked by a real row lock → 503, cookies NOT cleared (#1079 revoke-first invariant)", async () => {
+    const logsOut = new LogCapture();
+    const faultApp = await buildFaultSchemaApp(logsOut, "apifaultlogout", {
+      // Production-shaped budget with a shrunken deadline so the blocked
+      // CAS is bounded deterministically.
+      budget: { queryDeadlineMs: BUDGET_MS },
+    });
+    try {
+      // Deterministic fault: the seeded admin's row lock is held from the
+      // control session. MVCC readers never block, so the logout
+      // preHandler (resolveSessionPrincipal: user + assignment reads)
+      // resolves normally — the FIRST blocked statement is the epoch CAS
+      // UPDATE inside the handler, exactly the R8 revocation stage the
+      // db.update shadow approximated.
+      const held = await faultApp.control.sql.reserve();
+      try {
+        await held`BEGIN`;
+        await held`SELECT id FROM users WHERE id = ${faultApp.seed.users.adminId} FOR UPDATE`;
+        const res = await faultApp.app.inject({
+          method: "POST",
+          url: "/api/auth/logout",
+          cookies: { "auth-token": faultApp.adminToken },
+        });
+        expect(res.statusCode).toBe(503);
+        expect(res.json()).toMatchObject({
+          error: { code: "AUTHZ_UNAVAILABLE" },
+        });
+        // #1079 revoke-first: the durable revocation could not be written,
+        // so NO cookie may be cleared (the credential is honestly still
+        // live — claiming success would paper over a live session).
+        expect(res.headers["set-cookie"]).toBeUndefined();
+        const requestId = envelopeRequestIdOf(res);
+        const lines = logsOut.find(
+          "logout: epoch revocation failed — failing closed with 503",
+        );
+        expect(lines.length).toBe(1);
+        const line = lines[0]!;
+        expect(line.requestId).toBe(requestId);
+        expect(line.reqId).toBe(requestId);
+        expect(line.event).toBe("logout.revocation_failed");
+        expect(line.failureCode).toBe("AUTHZ_UNAVAILABLE");
+        expect(line.actorId).toBe(faultApp.seed.users.adminId);
+        // Structurally the deadline family: the budget carries no
+        // statement_timeout, so the row-locked CAS can only be ended by the
+        // client-side query deadline.
+        const err = line.err as { type: string; cause?: { type: string } };
+        expect(err.cause?.type).toBe("db_query_deadline_error");
+      } finally {
+        await held`ROLLBACK`;
+        await held.release();
+      }
+      // No connection leak: after the lock holder rolled back, the
+      // deadline-rejected CAS completes server-side (the documented
+      // accepted residual of the deadline) and the app pool serves
+      // traffic again.
+      await faultApp.conn.sql`SELECT 1`;
+    } finally {
+      await faultApp.cleanup();
+    }
+  }, 120_000);
 });

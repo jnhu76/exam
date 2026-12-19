@@ -125,6 +125,11 @@
       "types": "./dist/testHelpers/auditLogTestRepo.d.ts",
       "default": "./dist/testHelpers/auditLogTestRepo.js"
     },
+    "./testHelpers/acceptFinListener": {
+      "@exam/test-source": "./src/testHelpers/acceptFinListener.ts",
+      "types": "./dist/testHelpers/acceptFinListener.d.ts",
+      "default": "./dist/testHelpers/acceptFinListener.js"
+    },
     "./testHelpers/tcpPauseProxy": {
       "@exam/test-source": "./src/testHelpers/tcpPauseProxy.ts",
       "types": "./dist/testHelpers/tcpPauseProxy.d.ts",

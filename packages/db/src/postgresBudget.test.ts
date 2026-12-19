@@ -20,16 +20,17 @@
  *     healthy baseline (simulates `docker compose pause db`)
  *   - accept+FIN: a listener that closes every connection immediately
  *     (code-less close → driver's infinite initial-connect reconnect)
- *   - pool exhaustion: the pool's only connection is parked in pg_sleep
+ *   - pool exhaustion: the pool's only connection is reserved out of
+ *     circulation (reserve() is a deadline-unbounded passthrough)
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import net from "node:net";
 import { sql as drizzleSql } from "drizzle-orm";
 import { createDatabase, type DatabaseConnection } from "./database.js";
 import {
   DatabaseQueryDeadlineError,
   isDatabaseOperationalFailure,
 } from "./postgresBudget.js";
+import { startAcceptFinListener } from "./testHelpers/acceptFinListener.js";
 import { startTcpPauseProxy } from "./testHelpers/tcpPauseProxy.js";
 import { getIsolatedTestDb } from "./testDb.js";
 import { isTestDbIsolationEnabled } from "./testIsolation.js";
@@ -115,16 +116,10 @@ describe("createPostgresDatabase timeout budget (real PostgreSQL)", () => {
     // A code-less close during the initial connect makes the driver reconnect
     // forever without surfacing any error to the waiting query; only the
     // client-side deadline can bound this family.
-    const greeter = net.createServer((socket) => socket.end());
-    await new Promise<void>((resolve) =>
-      greeter.listen(0, "127.0.0.1", resolve),
-    );
-    const address = greeter.address();
-    if (address === null || typeof address === "string") {
-      throw new Error("accept+FIN server did not bind");
-    }
+    const greeter = startAcceptFinListener();
+    const port = await greeter.listen();
     const conn = await createDatabase(
-      `postgresql://exam:exam@127.0.0.1:${address.port}/exam_test`,
+      `postgresql://exam:exam@127.0.0.1:${port}/exam_test`,
       undefined,
       { queryDeadlineMs: BUDGET_MS },
     );
