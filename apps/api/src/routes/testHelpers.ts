@@ -109,6 +109,35 @@ export function uniquePrefix(): string {
   return `${Date.now().toString(36)}-${_counter}`;
 }
 
+// WHY module scope is enough: vitest runs every test file in its own OS
+// process (probe-verified for both the serial file-schema lane and the
+// worker-database lane), so this Map is never shared across files and its
+// lifetime is exactly one test-file process.
+const passwordHashCache = new Map<string, Promise<string>>();
+
+/**
+ * `hashPassword` for fixture users: one Argon2id computation per plaintext
+ * per test-file process.
+ *
+ * INVARIANT: every caller receives a real Argon2id hash of `password` that
+ * `verifyPassword` accepts; concurrent callers share one computation; a
+ * rejected computation is evicted, never served again.
+ *
+ * WHY: the fixtures hash the same few fixed passwords for every seeded user,
+ * org and role user, and Argon2id is deliberately slow — a fresh salt per
+ * fixture row buys nothing, the hash only has to verify.
+ */
+export function hashTestPasswordCached(password: string): Promise<string> {
+  const cached = passwordHashCache.get(password);
+  if (cached) {
+    return cached;
+  }
+  const hash = hashPassword(password);
+  passwordHashCache.set(password, hash);
+  void hash.catch(() => passwordHashCache.delete(password));
+  return hash;
+}
+
 /**
  * Fastify plugin that decorates the instance with a database connection.
  */
@@ -310,7 +339,7 @@ async function finishBuildTestApp(args: {
         args.searchPath ? { migrationsSchema: args.searchPath } : undefined,
       );
     }
-    seedResult = await seed(setupConn.db, hashPassword);
+    seedResult = await seed(setupConn.db, hashTestPasswordCached);
   } finally {
     await setupConn.sql.end();
   }
@@ -439,7 +468,7 @@ export async function createAssignedUserForTest(
   options: { isPrimary?: boolean; isActive?: boolean } = {},
 ): Promise<{ user: TestUser; token: string }> {
   const now = new Date();
-  const passwordHash = await hashPassword("password123");
+  const passwordHash = await hashTestPasswordCached("password123");
   const isPrimary = options.isPrimary ?? true;
   const isActive = options.isActive ?? true;
   const userId = randomUUID();
@@ -494,7 +523,7 @@ export async function createUnassignedAssignableUserForTest(
   usernamePrefix: string,
 ): Promise<{ user: TestUser; token: string }> {
   const now = new Date();
-  const passwordHash = await hashPassword("password123");
+  const passwordHash = await hashTestPasswordCached("password123");
   const userRows = await db
     .insert(schema.users)
     .values({
@@ -534,7 +563,7 @@ export async function createUnsupportedRoleUserForTest(
   usernamePrefix: string,
 ): Promise<{ user: TestUser; token: string }> {
   const now = new Date();
-  const passwordHash = await hashPassword("password123");
+  const passwordHash = await hashTestPasswordCached("password123");
   const userRows = await db
     .insert(schema.users)
     .values({
