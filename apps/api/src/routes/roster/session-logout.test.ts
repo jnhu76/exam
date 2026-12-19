@@ -453,7 +453,12 @@ describe("logout of a credential session", () => {
     let failing = false;
     dbHandle.transaction = (...args: never[]) => {
       if (failing) {
-        throw new Error("simulated postgres outage during session revoke");
+        // Simulated PG outage: carries the driver connection code the
+        // #1109 classifier keys on (structured codes, never message text).
+        throw Object.assign(
+          new Error("simulated postgres outage during session revoke"),
+          { code: "CONNECTION_CLOSED" },
+        );
       }
       return originalTransaction(...args);
     };

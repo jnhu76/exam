@@ -2,6 +2,7 @@ export * from "./schema/pg.js";
 export * from "./database.js";
 export * from "./databaseUrl.js";
 export * from "./postgres.js";
+export * from "./postgresBudget.js";
 export * from "./types.js";
 export * from "./scripts/destructiveDbNameGuard.js";
 export * from "./scripts/rollbackIncidentTables.js";

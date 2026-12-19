@@ -91,6 +91,7 @@ import {
 import { getRequestContext } from "./helpers.js";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
 import { loadAssignmentAuthority } from "../authz/assignmentAuthority.js";
+import { authDbFailureOrNull } from "../plugins/authDbFailure.js";
 
 /**
  * Fastify plugin that registers the authentication and public identity-
@@ -170,8 +171,20 @@ async function revokeAdmissionSession(
     });
     return true;
   } catch (err) {
-    fastify.log.error(
-      { err, requestId: request.id, event: "logout.session_revocation_failed" },
+    // #1109: DB operational failures report false (caller answers 503 and
+    // clears nothing); non-DB errors are internal defects — rethrow to the
+    // global 500 handler. Same request.log contract as the epoch CAS catch.
+    const dbFailure = authDbFailureOrNull(err);
+    if (!dbFailure) {
+      throw err;
+    }
+    request.log.error(
+      {
+        err,
+        requestId: request.id,
+        event: "logout.session_revocation_failed",
+        failureCode: dbFailure.code,
+      },
       "logout: admission-session revocation failed — failing closed with 503",
     );
     return false;
@@ -251,17 +264,57 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             .code(401)
             .send(buildErrorResponse(request.id, "AUTH_INVALID_CREDENTIALS"));
         }
-        throw error;
+        // #1109: a DB operational failure during credential resolution fails
+        // closed as 503 AUTHZ_UNAVAILABLE — never a 500-defect mislabel, and
+        // rethrowing would only hand a dependency outage to the global
+        // handler. Anything else is an internal defect: rethrow.
+        const dbFailure = authDbFailureOrNull(error);
+        if (!dbFailure) {
+          throw error;
+        }
+        request.log.error(
+          {
+            err: error,
+            requestId: request.id,
+            failureCode: dbFailure.code,
+          },
+          "Database error during login credential resolution",
+        );
+        return reply
+          .code(503)
+          .send(buildErrorResponse(request.id, dbFailure.code));
       }
 
       const anonCtx = {
         organizationId: org.id,
         auditActorId: "anonymous",
       };
-      const user = await userRepo.findByOrganizationAndUsername(
-        anonCtx,
-        data.username,
-      );
+      let user;
+      try {
+        user = await userRepo.findByOrganizationAndUsername(
+          anonCtx,
+          data.username,
+        );
+      } catch (error) {
+        // #1109: same classified surface as the organization lookup above —
+        // a DB operational outage during credential resolution is 503
+        // AUTHZ_UNAVAILABLE, never a silent global-handler 500.
+        const dbFailure = authDbFailureOrNull(error);
+        if (!dbFailure) {
+          throw error;
+        }
+        request.log.error(
+          {
+            err: error,
+            requestId: request.id,
+            failureCode: dbFailure.code,
+          },
+          "Database error during login credential resolution",
+        );
+        return reply
+          .code(503)
+          .send(buildErrorResponse(request.id, dbFailure.code));
+      }
 
       const isPasswordValid = await verifyPasswordOrDummy(
         data.password,
@@ -606,13 +659,24 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             fastify.db,
           ).advanceAuthEpochIfCurrent(ctx, ctx.actorId, account.authEpoch);
         } catch (err) {
-          fastify.log.error(
+          // #1109: a DB operational failure while durably revoking the
+          // session fails closed with 503 (cookies are NOT cleared); a non-DB
+          // error is an internal defect — rethrow to the global 500 handler
+          // with the same fail-closed outcome. The operational line rides
+          // request.log so it carries the reqId binding and the explicit
+          // requestId payload.
+          const dbFailure = authDbFailureOrNull(err);
+          if (!dbFailure) {
+            throw err;
+          }
+          request.log.error(
             {
               err,
               requestId: request.id,
               event: "logout.revocation_failed",
               actorId: ctx.actorId,
               organizationId: ctx.organizationId,
+              failureCode: dbFailure.code,
             },
             "logout: epoch revocation failed — failing closed with 503",
           );
@@ -624,7 +688,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
           });
           return reply
             .code(503)
-            .send(buildErrorResponse(request.id, "AUTHZ_UNAVAILABLE"));
+            .send(buildErrorResponse(request.id, dbFailure.code));
         }
         recordBestEffortAudit(fastify, request, ctx, {
           action: "logout",

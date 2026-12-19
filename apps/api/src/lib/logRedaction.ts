@@ -79,6 +79,9 @@ const ERROR_CLASS_LABELS: ReadonlyMap<string, string> = new Map<string, string>(
   [
     ["DrizzleQueryError", "drizzle_query_error"],
     ["DrizzleError", "drizzle_error"],
+    // #1109: the client-side DB query deadline error (@exam/db) — the log
+    // label lets operators grep the bounded-failure family directly.
+    ["DatabaseQueryDeadlineError", "db_query_deadline_error"],
     ["ResponseSerializationError", RESPONSE_SERIALIZATION_LABEL],
     ["ZodError", "zod_error"],
   ],

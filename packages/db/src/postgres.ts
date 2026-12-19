@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { quoteIdent } from "./sqlIdent.js";
 import { schema } from "./schema/pg.js";
+import { withSqlDeadline } from "./postgresBudget.js";
 
 /** Returns true if the URL uses the `postgresql://` or `postgres://` scheme. */
 export function isPostgresqlUrl(url: string): boolean {
@@ -24,6 +25,30 @@ export interface CreatePostgresDatabaseOptions {
    * passes 1 explicitly for the same reason (see `setupWorkerTestDatabase`).
    */
   max?: number;
+  /**
+   * Bounded TCP connect timeout in milliseconds (driver `connect_timeout`,
+   * seconds internally). Undefined keeps the driver default (30s); the
+   * production API wiring passes a bounded, env-overridable value.
+   */
+  connectTimeoutMs?: number;
+  /**
+   * Server-side session `statement_timeout` in milliseconds, applied via the
+   * startup packet so every connection of the pool (including transactional
+   * reserved ones) inherits it. `0` omits the parameter (driver as-built).
+   * This reaps orphaned statements after the client-side deadline released
+   * the caller; a paused server reaps nothing until it resumes (accepted
+   * residual — the caller is already released by the deadline).
+   */
+  statementTimeoutMs?: number;
+  /**
+   * Client-side query deadline in milliseconds (#1109): bounds the ENTIRE
+   * dispatch — pool queue wait, connect (including the driver's initial-
+   * connect reconnect loop), and execution — deterministically rejecting
+   * with `DatabaseQueryDeadlineError`. `0`/undefined disables the deadline
+   * (driver as-built); the test harness and bootstrap scripts keep that
+   * behavior, the production API wiring passes a bounded value.
+   */
+  queryDeadlineMs?: number;
 }
 
 /**
@@ -43,12 +68,40 @@ export async function createPostgresDatabase(
   searchPath?: string,
   options?: CreatePostgresDatabaseOptions,
 ): Promise<PostgresDatabaseConnection> {
-  const sql = searchPath
-    ? postgres(databaseUrl, { max: 1 })
-    : postgres(
-        databaseUrl,
-        options?.max === undefined ? {} : { max: options.max },
-      );
+  // Startup-packet session parameters: statement_timeout applies server-side
+  // to every connection of the pool (including transactional reserved ones).
+  const connectionParams: Record<string, string> = {};
+  if (options?.statementTimeoutMs) {
+    connectionParams.statement_timeout = String(options.statementTimeoutMs);
+  }
+  const driverOptions: postgres.Options<{}> = {
+    ...(Object.keys(connectionParams).length > 0
+      ? { connection: connectionParams }
+      : {}),
+    ...(options?.connectTimeoutMs
+      ? {
+          connect_timeout: Math.max(
+            1,
+            Math.ceil(options.connectTimeoutMs / 1000),
+          ),
+        }
+      : {}),
+    ...(options?.max === undefined ? {} : { max: options.max }),
+  };
+  if (searchPath) {
+    // INVARIANT (testing.md §2.8 isolation contract): a searchPath-pinned
+    // handle is ALWAYS a single-connection pool. `SET search_path` is a
+    // per-session parameter — a second pooled connection would resolve
+    // relations against `public` (42P01s against the isolated schema) — and
+    // the serialized-statement contract that BEGIN/FOR UPDATE test fixtures
+    // rely on requires every statement to share one session. `options.max`
+    // is only consulted on non-searchPath handles.
+    driverOptions.max = 1;
+  }
+  const raw = postgres(databaseUrl, driverOptions);
+  const sql = options?.queryDeadlineMs
+    ? withSqlDeadline(raw, options.queryDeadlineMs)
+    : raw;
   if (searchPath) {
     // NOTE: deliberately omit `, public` from search_path here, because
     // Drizzle's migration SQL files use `CREATE TABLE IF NOT EXISTS` and

@@ -368,7 +368,11 @@ wired into both vitest globalSetups (`apps/api/vitest.globalSetup.ts`,
   (`TEST_DATABASE_URL`, `TEST_DB_URL`, `DB_HOST_PORT`, `TEST_DB_ISOLATION`,
   `API_TEST_MAX_WORKERS`, `TEST_INFRA_SCOPE`, `TEST_SHARD_INDEX`,
   `TEST_WORKER_ID`, `TEST_ADMIN_DATABASE`, `ALLOW_UNSAFE_TEST_DATABASE_URL`,
-  `API_TEST_GROUP`, `TEST_QUEUE_MODE`)
+  `API_TEST_GROUP`, `TEST_QUEUE_MODE`) and every DB-behavior budget leaf
+  (`DB_CONNECT_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`,
+  `DB_QUERY_DEADLINE_MS` — #1109; an override changes what a green run
+  proved about query failure semantics, so it must never replay a
+  default-budget cache hit)
   is declared in the `env` key of the DB-backed test tasks in `turbo.json` —
   passed through AND hashed into the task cache key, so a routing change can
   never replay a green result recorded against a different database. The

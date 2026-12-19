@@ -794,6 +794,19 @@ export const SETTINGS = {
       "@exam/db constructed-URL port (dev compose publish owner)",
       { binding: "dev-only" },
     ),
+    // #1109 bounded-failure budget for the DB dependency. The mechanism
+    // lives in @exam/db (`createPostgresDatabase` options); these leaves own
+    // the runtime values the API passes to it. The defaults bound every
+    // outage family (connect refusal / proxy-retry backoff / code-less
+    // initial closes / frozen server / pool queue) well inside gateway
+    // timeouts: connect 10s, server-side per-statement 30s, client-side
+    // dispatch deadline 15s (queue + connect + execute). `0` on the
+    // statement/deadline budgets is the documented disable value; the
+    // connect budget cannot be disabled (an unbounded connect is exactly
+    // the hang family #1109 removes).
+    DB_CONNECT_TIMEOUT_MS: posIntLeaf(10_000),
+    DB_STATEMENT_TIMEOUT_MS: nonNegIntLeaf(30_000),
+    DB_QUERY_DEADLINE_MS: nonNegIntLeaf(15_000),
   },
   redis: {
     REDIS_URL: nullableStringLeaf(),

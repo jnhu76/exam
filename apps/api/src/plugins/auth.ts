@@ -37,6 +37,7 @@ import {
   loadAssignmentAuthority,
   type AssignmentAuthorityFailureReason,
 } from "../authz/assignmentAuthority.js";
+import { authDbFailureOrNull } from "./authDbFailure.js";
 
 /**
  * Dependency-injection seam for the assignment authority loader. Production
@@ -55,6 +56,8 @@ type AuthFailure = {
   statusCode: 401 | 403 | 500 | 503;
   code: ErrorCode;
 };
+
+export type { AuthFailure };
 
 type AccountResolution =
   | {
@@ -111,14 +114,24 @@ async function resolveAccountContext(
       payload.actorId,
     );
   } catch (err) {
+    // #1109: DB operational failures fail closed as 503 AUTHZ_UNAVAILABLE —
+    // a dependency outage is neither a credentials failure (never 401) nor
+    // an internal defect (never 500). Anything else reaching this catch is
+    // an unexpected internal defect and keeps the 500 surface.
+    const failure: AuthFailure = authDbFailureOrNull(err) ?? {
+      statusCode: 500,
+      code: "INTERNAL_ERROR",
+    };
     request.log.error(
-      { err, actorId: payload.actorId, requestId: request.id },
+      {
+        err,
+        actorId: payload.actorId,
+        requestId: request.id,
+        failureCode: failure.code,
+      },
       "Database error during authentication",
     );
-    return {
-      ok: false,
-      failure: { statusCode: 500, code: "INTERNAL_ERROR" },
-    };
+    return { ok: false, failure };
   }
 
   if (!user?.isActive) {
@@ -158,7 +171,12 @@ async function resolveAccountContext(
     // operational / integrity failure: 503, never masquerade as 401,
     // never fall back to users.role (E14 / ADR §3.9).
     request.log.error(
-      { err, actorId: user.id, requestId: request.id },
+      {
+        err,
+        actorId: user.id,
+        requestId: request.id,
+        failureCode: "AUTHZ_UNAVAILABLE",
+      },
       "authenticate: assignment authority loader threw — fail closed",
     );
     return {
@@ -181,7 +199,12 @@ async function resolveAccountContext(
       };
     }
     request.log.error(
-      { actorId: user.id, reason: authority.reason, requestId: request.id },
+      {
+        actorId: user.id,
+        reason: authority.reason,
+        requestId: request.id,
+        failureCode: "AUTHZ_UNAVAILABLE",
+      },
       "authenticate: assignment authority resolution failed — fail closed",
     );
     return {
@@ -222,7 +245,8 @@ async function resolveAccountContext(
 /**
  * Resolves an admission-session cookie through the single
  * {@link isAdmissionSessionEnded} policy. Unknown, revoked, expired and
- * already-terminal sessions all yield the same 401; DB failures are 500.
+ * already-terminal sessions all yield the same 401; DB operational failures
+ * fail closed as 503 AUTHZ_UNAVAILABLE (#1109) — never a 401 masquerade.
  */
 async function resolveAdmissionSession(
   fastify: {
@@ -238,14 +262,15 @@ async function resolveAdmissionSession(
       fastify.db,
     ).findByIdByTokenDigest(hashToken(sessionToken));
   } catch (err) {
+    const failure: AuthFailure = authDbFailureOrNull(err) ?? {
+      statusCode: 500,
+      code: "INTERNAL_ERROR",
+    };
     request.log.error(
-      { err, requestId: request.id },
+      { err, requestId: request.id, failureCode: failure.code },
       "Database error during admission-session authentication",
     );
-    return {
-      ok: false,
-      failure: { statusCode: 500, code: "INTERNAL_ERROR" },
-    };
+    return { ok: false, failure };
   }
   if (!session) {
     return {
@@ -274,14 +299,15 @@ async function resolveAdmissionSession(
           }
         : null;
     } catch (err) {
+      const failure: AuthFailure = authDbFailureOrNull(err) ?? {
+        statusCode: 500,
+        code: "INTERNAL_ERROR",
+      };
       request.log.error(
-        { err, requestId: request.id },
+        { err, requestId: request.id, failureCode: failure.code },
         "Database error during admission-session continuity resolution",
       );
-      return {
-        ok: false,
-        failure: { statusCode: 500, code: "INTERNAL_ERROR" },
-      };
+      return { ok: false, failure };
     }
   }
 
@@ -331,7 +357,10 @@ export async function admissionSessionCookieStatus(
   if (typeof token !== "string" || token.length === 0) return "absent";
   const resolved = await resolveAdmissionSession(fastify, token, request);
   if (resolved.ok) return "valid";
-  return resolved.failure.code === "INTERNAL_ERROR" ? "unavailable" : "absent";
+  // 401 = genuinely ended/unknown session (absent); anything else — DB
+  // operational outage (503) or an internal defect (500) — is reported so
+  // the caller fails closed (#1109 unified classification).
+  return resolved.failure.statusCode === 401 ? "absent" : "unavailable";
 }
 
 /**
@@ -499,14 +528,15 @@ export function buildAuthPlugin(
             resolved.ctx.actorId,
           );
         } catch (err) {
-          request.log.error(
-            { err, requestId: request.id },
-            "Database error during candidate profile resolution",
-          );
-          return sendFailure(request, reply, {
+          const failure: AuthFailure = authDbFailureOrNull(err) ?? {
             statusCode: 500,
             code: "INTERNAL_ERROR",
-          });
+          };
+          request.log.error(
+            { err, requestId: request.id, failureCode: failure.code },
+            "Database error during candidate profile resolution",
+          );
+          return sendFailure(request, reply, failure);
         }
         // Authenticated account WITHOUT a candidate profile (Admin, Teacher,
         // Proctor, Grader, Maintainer): the candidate runtime is not theirs.
@@ -573,8 +603,18 @@ export function buildAuthPlugin(
         let admission: NonNullable<
           FastifyRequest["sessionPrincipals"]
         >["admission"] = null;
-        let operationalFailure: AuthFailure | null = null;
 
+        // #1109: a PRESENTED principal that fails to RESOLVE (any non-401
+        // outcome — an operational 503 or an internal 500) fails the
+        // request IMMEDIATELY, before the other principal is looked up.
+        // Account precedence must not turn an unresolvable principal into
+        // a silent skip (logout would then clear the admission cookie
+        // without the durable revocation the #1079 revoke-first contract
+        // requires), and resolving the second principal against the same
+        // dead DB would double the outage-mode latency and open a window
+        // where a later failure overwrites the first. A 401 outcome stays
+        // skippable: an unknown/expired principal is genuinely absent,
+        // not unresolved.
         if (accountToken) {
           const resolved = await resolveAccountContext(
             { db: fastify.db, loadAuthority },
@@ -589,7 +629,7 @@ export function buildAuthPlugin(
               authEpoch: resolved.authEpoch,
             };
           } else if (resolved.failure.statusCode !== 401) {
-            operationalFailure = resolved.failure;
+            return sendFailure(request, reply, resolved.failure);
           }
         }
 
@@ -605,7 +645,7 @@ export function buildAuthPlugin(
               session: resolved.session,
             };
           } else if (resolved.failure.statusCode !== 401) {
-            operationalFailure = resolved.failure;
+            return sendFailure(request, reply, resolved.failure);
           }
         }
 
@@ -633,10 +673,10 @@ export function buildAuthPlugin(
           );
           return;
         }
+        // #1109: "optional" means ABSENT principals are fine (anonymous
+        // logout stays a 204). A principal that failed to RESOLVE never gets
+        // here — it failed closed above, in both modes.
         if (optional) return;
-        if (operationalFailure) {
-          return sendFailure(request, reply, operationalFailure);
-        }
         // Zero-oracle split: no auth-token + an admission-session cookie
         // presented → ADMISSION_SESSION_ENDED; otherwise AUTH_REQUIRED.
         return reply

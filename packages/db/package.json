@@ -15,6 +15,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./postgresBudget": {
+      "@exam/test-source": "./src/postgresBudget.ts",
+      "types": "./dist/postgresBudget.d.ts",
+      "default": "./dist/postgresBudget.js"
+    },
     "./database": {
       "@exam/test-source": "./src/database.ts",
       "types": "./dist/database.d.ts",
@@ -119,6 +124,11 @@
       "@exam/test-source": "./src/testHelpers/auditLogTestRepo.ts",
       "types": "./dist/testHelpers/auditLogTestRepo.d.ts",
       "default": "./dist/testHelpers/auditLogTestRepo.js"
+    },
+    "./testHelpers/tcpPauseProxy": {
+      "@exam/test-source": "./src/testHelpers/tcpPauseProxy.ts",
+      "types": "./dist/testHelpers/tcpPauseProxy.d.ts",
+      "default": "./dist/testHelpers/tcpPauseProxy.js"
     }
   },
   "scripts": {
