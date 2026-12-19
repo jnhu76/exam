@@ -446,19 +446,25 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
         expect(res.json()).toMatchObject({
           error: { code: "AUTHZ_UNAVAILABLE" },
         });
-        // INVARIANT: the app request rides the exact same budget as the
-        // probe, and the statement_timeout is 10x below the query deadline —
-        // the server-side cancel necessarily wins, so the request ending in
-        // 503 with this log line can only be the 57014 family, never the
-        // deadline family (both timers start with the same statement; a
-        // 57014 that never fires would surface as db_query_deadline_error
-        // after 10x longer and is caught by the vitest timeout).
-        expectOperationalLogLine(
+        const line = expectOperationalLogLine(
           logs57,
           "Database error during authentication",
           envelopeRequestIdOf(res),
           "AUTHZ_UNAVAILABLE",
         );
+        // App-side family discriminator: the server cancel passed through
+        // the deadline wrapper UNwrapped, so the redacted cause chain ends
+        // at the raw driver error — never the deadline family's own error
+        // label. A budget regression that drops the app's statement_timeout
+        // would hang to the 10x-later deadline and turn this Red.
+        // INVARIANT: the positive 57014 witness stays on the probe
+        // connection above — logRedaction's safeCodeOf echoes only the
+        // closed SQLSTATE set (23505/40001/23503/42P01; unlisted codes are
+        // structurally absent from the log line), so no app-side `code`
+        // assertion exists unless that production whitelist is widened
+        // (owner decision, candidate follow-up).
+        const err57 = line.err as { cause?: { type?: string } };
+        expect(err57.cause?.type).not.toBe("db_query_deadline_error");
       } finally {
         await held`ROLLBACK`;
         await held.release();
