@@ -4,6 +4,29 @@ name: exam-dev
 services:
   db:
     image: postgres:18.4-bookworm
+    # Dev/test-only write-path tuning: the data on this volume is disposable
+    # (pnpm db:reset), so this command trades crash durability for low write
+    # amplification under the DDL-heavy test lifecycle: fsync and
+    # full_page_writes are off, and so is synchronous_commit — NO power-loss
+    # persistence here.
+    # INVARIANT: never copy this command to the production compose
+    # (docker-compose.yml keeps the data-safety defaults).
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - checkpoint_timeout=30min
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - work_mem=16MB
     ports:
       # DB_HOST_PORT owns the dev host port (default 5432). Loopback-only:
       # the consumers are host-native processes (pnpm dev, vitest, run.sh);
