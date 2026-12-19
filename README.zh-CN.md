@@ -1,6 +1,8 @@
 <div align="center">
 
-# Exam
+![KnowScale 知衡 — 自托管考试与测评平台](docs/assets/brand/knowscale-banner.png)
+
+# KnowScale
 
 **面向受控考试、评分与本地部署的自托管考试与测评平台。**
 
@@ -27,9 +29,9 @@
 
 ---
 
-## ✨ Exam 是什么？
+## ✨ KnowScale 是什么？
 
-Exam 是一个面向 LAN / on-premise（本地部署）的单租户考试与测评平台。
+KnowScale 是一个面向 LAN / on-premise（本地部署）的单租户考试与测评平台。
 一个机构部署一个实例，考生通过局域网参加考试。产品运行时不依赖云端服务、外部 API 或遥测服务。
 
 系统支持开卷测验和在监考员（Proctor）监督下进行的考试，提供客观题自动评分、主观题人工评分，以及结果发布与站内通知。
@@ -61,7 +63,7 @@ docker compose --env-file .env.production up -d        # 拉取预构建镜像�
 docker compose --env-file .env.production ps           # 等待三个服务全部进入 healthy
 ```
 
-每个 Exam 版本都会发布一个版本匹配的 API / Web 镜像对，并使用相同的版本标签。
+每个 KnowScale 版本都会发布一个版本匹配的 API / Web 镜像对，并使用相同的版本标签。
 `init-production-env.mjs` 会依据 `.release-version` 自动填写两个镜像引用，
 正常安装不需要在两者之间做选择。
 
