@@ -6,7 +6,7 @@ import {
   randomUUID,
 } from "node:crypto";
 import { Writable } from "node:stream";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql as drizzleSql } from "drizzle-orm";
 import type { RequestContext } from "@exam/domain";
 import { hashToken } from "@exam/auth/tokens";
 import { schema } from "@exam/db/schema/pg";
@@ -20,6 +20,11 @@ import { resetRuntimeConfigForTest } from "../../config/runtimeConfig.js";
 import { resetResolvedProductConfigurationForTest } from "../../product/compositionRoot.js";
 import type { TestContext } from "../testHelpers.js";
 import { buildTestApp } from "../testHelpers.js";
+import {
+  LogCapture,
+  buildFaultSchemaApp,
+  envelopeRequestIdOf,
+} from "../dbFaultTestHelpers.js";
 import { registerApiRouteModules } from "../registerApiRouteModules.js";
 
 /**
@@ -1157,6 +1162,54 @@ describe("POST /federation/launch — gate dependency outage (SI5 :438-440)", ()
       "no session may be minted while the gate cannot judge",
     ).toHaveLength(0);
   });
+
+  it("auth-token gate: a REAL PostgreSQL outage fails closed 503 AUTHZ_UNAVAILABLE without reading the grant (#1110)", async () => {
+    // Real-PG owner for the two stub cases above — no harness arming, no
+    // repo shadow: the gate rides the FULL production account chain (user
+    // lookup → assignment authority loader) against a schema THIS test owns
+    // (shared dbFaultTestHelpers composition). user_role_assignments is
+    // dropped inside the owned schema while users stays reachable, so T1
+    // passes and the loader query is the first statement to hit the missing
+    // relation — the gate cannot judge, and the launch fails closed BEFORE
+    // any grant verification work (the garbage grant proves the ordering:
+    // verification would answer 401 LAUNCH_GRANT_INVALID, not 503).
+    const faultLogs = new LogCapture();
+    const faultApp = await buildFaultSchemaApp(faultLogs, "apifaultfederated");
+    try {
+      await faultApp.control.db.execute(
+        drizzleSql`DROP TABLE ${schema.userRoleAssignments}`,
+      );
+      const grantsBefore = await faultApp.control.db
+        .select()
+        .from(schema.launchGrants);
+      expect(grantsBefore).toHaveLength(0);
+
+      const res = await faultApp.app.inject({
+        method: "POST",
+        url: "/api/federation/launch",
+        payload: { grant: "outage-probe-grant" },
+        cookies: { "auth-token": faultApp.adminToken },
+      });
+      expect(res.statusCode, res.body).toBe(503);
+      expect(res.json().error?.code).toBe("AUTHZ_UNAVAILABLE");
+      // The 503 came from the real account-resolution outage: the loader's
+      // operational-failure line (reason db_error) carries the envelope
+      // requestId — the gate judged the real chain, not the grant.
+      const lines = faultLogs.find(
+        "authenticate: assignment authority resolution failed — fail closed",
+      );
+      expect(lines.length).toBe(1);
+      expect(lines[0]!.reason).toBe("db_error");
+      expect(lines[0]!.requestId).toBe(envelopeRequestIdOf(res));
+      // Nothing consumed or minted while the gate could not judge.
+      const grantsAfter = await faultApp.control.db
+        .select()
+        .from(schema.launchGrants);
+      expect(grantsAfter).toHaveLength(0);
+    } finally {
+      await faultApp.cleanup();
+    }
+  }, 120_000);
 });
 
 describe("POST /federation/launch — E0/E1 admission decisions (D6)", () => {

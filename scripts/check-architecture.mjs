@@ -37,7 +37,12 @@ async function files(path) {
 
 async function forbid(path, patterns) {
   for (const file of await files(path)) {
-    if (file.endsWith("testHelpers.ts") || file.includes(".test.")) continue;
+    // Suffix convention marks route-facing test-harness files
+    // (routes/testHelpers.ts, routes/dbFaultTestHelpers.ts): they hold the
+    // test composition, not production route logic, so every forbid() scan
+    // — the route DB gate and the lifecycle write funnels alike — exempts
+    // them. Production route modules never carry this suffix.
+    if (/[tT]estHelpers\.ts$/.test(file) || file.includes(".test.")) continue;
     const text = await readFile(file, "utf8");
     for (const [pattern, message] of patterns) {
       if (pattern.test(text)) {
