@@ -255,6 +255,16 @@ describe("createPostgresDatabase timeout budget (real PostgreSQL)", () => {
           () => {},
         ),
       ).toThrow("Query not called as a tagged template literal");
+      // A mistyped `null` call must reach the driver's own Builder
+      // handling — the wrapper's tagged detection may never throw a
+      // TypeError of its own (typeof null === "object").
+      const nullShaped = facade(null);
+      expect(() =>
+        nullShaped.then(
+          () => {},
+          () => {},
+        ),
+      ).toThrow("Query not called as a tagged template literal");
     } finally {
       await conn.sql.end({ timeout: 1 }).catch(() => {});
     }

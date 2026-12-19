@@ -313,7 +313,10 @@ export function withSqlDeadline(
       // and arms a deadline timer on a non-query; fragments pass through
       // RAW and stay embeddable as composition values.
       const [strings] = args as [{ raw?: unknown }?];
-      const tagged = typeof strings === "object" && Array.isArray(strings.raw);
+      // `Array.isArray(strings?.raw)` — not `typeof strings === "object"`
+      // alone — so a mistyped `sql(null)` reaches the driver's own Builder
+      // handling instead of a TypeError here (typeof null === "object").
+      const tagged = Array.isArray(strings?.raw);
       return (
         tagged ? withQueryDeadline(result as object, deadlineMs) : result
       ) as postgres.PendingQuery<postgres.MaybeRow[]>;
