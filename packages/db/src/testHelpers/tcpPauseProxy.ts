@@ -17,12 +17,16 @@ export function startTcpPauseProxy(targetHost: string, targetPort: number) {
     const remote = net.connect(targetPort, targetHost);
     const pair = { client, remote };
     pairs.push(pair);
+    // INVARIANT: install the pipes BEFORE pausing — `pipe()` re-enables
+    // flowing mode, so a pause taken before the pipe is silently undone
+    // and a connection opened while frozen would keep flowing bytes (the
+    // cold-connection freeze family depends on the pause holding).
+    client.pipe(remote);
+    remote.pipe(client);
     if (paused) {
       client.pause();
       remote.pause();
     }
-    client.pipe(remote);
-    remote.pipe(client);
     const drop = () => {
       const i = pairs.indexOf(pair);
       if (i >= 0) pairs.splice(i, 1);

@@ -31,11 +31,19 @@ const userQueryFailure = vi.hoisted(() => ({
  */
 const admissionSessionQueryFailure = vi.hoisted(() => ({
   error: undefined as Error | undefined,
+  /**
+   * Call counter: proves the #1109 fail-closed short-circuit — when the
+   * FIRST principal fails unresolvably, the admission lookup must never
+   * run (resolving a second principal against the same dead DB doubles
+   * outage-mode latency and can overwrite the first failure).
+   */
+  calls: 0,
 }));
 
 vi.mock("@exam/db/repository/admissionSessionRepo", () => ({
   createAdmissionSessionRepo: () => ({
     findByIdByTokenDigest: async () => {
+      admissionSessionQueryFailure.calls += 1;
       if (admissionSessionQueryFailure.error) {
         throw admissionSessionQueryFailure.error;
       }
@@ -632,6 +640,8 @@ describe("auth plugin: session resolution fails closed on any unresolvable prese
     vi.unstubAllEnvs();
     resetRuntimeConfigForTest();
     admissionSessionQueryFailure.error = undefined;
+    admissionSessionQueryFailure.calls = 0;
+    userQueryFailure.error = undefined;
   });
 
   function accountToken(): string {
@@ -757,6 +767,50 @@ describe("auth plugin: session resolution fails closed on any unresolvable prese
     });
     expect(required.statusCode).toBe(200);
     expect(required.json()).toMatchObject({ reached: true, actorId: "user-1" });
+    await app.close();
+  });
+
+  it("short-circuits at the FIRST unresolvable principal — the admission lookup never runs", async () => {
+    // The ACCOUNT touchpoint dies operationally while the request ALSO
+    // presents an admission-session cookie. Fail-closed must fire on the
+    // FIRST unresolvable principal: resolving the second against the same
+    // dead DB would double the outage-mode latency (2× the query budget
+    // per dual-cookie request) and open a window where a later failure
+    // overwrites the first. The admission lookup therefore must NEVER
+    // run — observable through the mocked repo's call counter.
+    userQueryFailure.error = Object.assign(new Error("connect ECONNREFUSED"), {
+      code: "ECONNREFUSED",
+    });
+    const app = await buildSessionApp();
+    const cookies = {
+      "auth-token": accountToken(),
+      "admission-session": "opaque-admission-token",
+    };
+
+    const optional = await app.inject({
+      method: "GET",
+      url: "/session-optional",
+      cookies,
+    });
+    expect(optional.statusCode).toBe(503);
+    expect(optional.json()).toMatchObject({
+      error: { code: "AUTHZ_UNAVAILABLE" },
+    });
+    expect(admissionSessionQueryFailure.calls).toBe(0);
+
+    const required = await app.inject({
+      method: "GET",
+      url: "/session-required",
+      cookies,
+    });
+    expect(required.statusCode).toBe(503);
+    expect(required.json()).toMatchObject({
+      error: { code: "AUTHZ_UNAVAILABLE" },
+    });
+    expect(admissionSessionQueryFailure.calls).toBe(0);
+
+    const line = logLineFor(app, "Database error during authentication");
+    expect(line.failureCode).toBe("AUTHZ_UNAVAILABLE");
     await app.close();
   });
 });

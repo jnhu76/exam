@@ -18,15 +18,22 @@ import postgres from "postgres";
  *   4. pool exhaustion: dispatch queues behind occupied connections forever
  *
  * The single mechanism that deterministically bounds ALL four families is
- * the client-side query deadline below: every AWAIT of the driver facade
- * (a query's `then`/`catch`/`finally`, `unsafe`, and `begin` — including
- * the WHOLE transaction callback body, so an unbounded body cannot reopen
- * the hang families inside `begin`) races the dispatch against
- * {@link DatabaseQueryDeadlineError}. Non-await consumption — `cursor`
- * async iteration, stream reads through `readable`/`writable`, `forEach`
- * row callbacks (they run as rows arrive, before any await) — is a
- * passthrough outside the race; no production query path uses them
- * (Drizzle dispatches via tagged templates, `unsafe` and `begin` only).
+ * the client-side query deadline below: every QUERY AWAIT of the driver
+ * facade — a query's `then`/`catch`/`finally` (ONE race per query, shared
+ * by every handler chain), the builder chains that return the pending
+ * query (`simple`/`describe`/`raw`/`values`/`execute`/`forEach`/
+ * `readable`/`writable` — 3.4.9 removed the stream API, so readable and
+ * writable are simple-mode query aliases — and the callback `cursor`),
+ * `unsafe`, `file`, and `begin` (the WHOLE transaction callback body
+ * rides ONE deadline, so an unbounded body cannot reopen the hang
+ * families inside `begin`) — races the dispatch against
+ * {@link DatabaseQueryDeadlineError}. Everything that is NOT a query
+ * await passes through RAW: fragment-helper calls (`sql(value)` →
+ * Identifier/Builder, which keep the driver's throwing not-tagged guard),
+ * the bare `cursor()` async iterator, and `forEach` row callbacks (they
+ * run as rows arrive on the real query, before any await); no production
+ * query path uses them (Drizzle dispatches via tagged templates,
+ * `unsafe` and `begin` only).
  *
  * Accepted residuals of the deadline: the driver-side dispatch keeps
  * running after the caller was released — an orphaned statement is reaped
@@ -174,17 +181,40 @@ function raceWithDeadline<T>(
 }
 
 /**
- * Wraps a pending postgres.js query (a `Promise` subclass with builder
- * methods) so that every AWAIT path races the deadline while the object
- * itself stays composition-safe: builder accessors (`values`, `raw`,
- * `simple`, `describe`, `execute`, `forEach`, stream init) and introspection
- * properties pass through untouched, and nothing is submitted until the
- * caller awaits (postgres.js submits lazily on `then` — eager submission
- * would reorder statements and pool acquisition, see #550's instrumentation
- * note). `cancel` stays a passthrough of the real query.
+ * Whether a postgres.js call result is a query await (the
+ * `Query extends Promise` dispatch object) — the only shape the deadline
+ * wrapper accepts. Fragment helpers are excluded BY CONSTRUCTION:
+ * Identifier/Parameter/Builder natively extend the driver's throwing
+ * NotTagged guard, so their `then` is a guard, never an await.
+ */
+function isThenable(value: unknown): value is object {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+/**
+ * Wraps a pending postgres.js query (the `Query extends Promise` dispatch
+ * object) so that every AWAIT races the deadline while the object stays
+ * composition-safe: builder accessors (`values`, `raw`, `simple`,
+ * `describe`, `execute`, `forEach`, the simple-mode `readable`/`writable`
+ * aliases, callback `cursor`) re-wrap their query result, everything else
+ * passes through with functions bound to the real query, and nothing is
+ * submitted until the caller awaits (postgres.js submits lazily on `then`
+ * — eager submission would reorder statements and pool acquisition, see
+ * #550's instrumentation note). `cancel` stays a passthrough of the real
+ * query.
  */
 function withQueryDeadline<T extends object>(query: T, deadlineMs: number): T {
-  // Builder methods that return the same pending query (thenable chains).
+  // Builder methods that return the pending query itself (thenable chains
+  // to await). `readable`/`writable` stay here on purpose: postgres.js
+  // 3.4.9 removed the stream API (`.stream()` throws "renamed to
+  // .forEach"; the `streaming` flag is never read), so they are simple-mode
+  // query aliases whose await must be bounded like any query. The bare
+  // `cursor()` (async-iterator form) is absent on purpose — it is not a
+  // query await, and its iterator object must pass through untouched.
   const CHAINED_BUILDERS = new Set([
     "simple",
     "describe",
@@ -194,7 +224,13 @@ function withQueryDeadline<T extends object>(query: T, deadlineMs: number): T {
     "values",
     "execute",
     "forEach",
+    "cursor",
   ]);
+  // INVARIANT: ONE deadline race per wrapped query. Every handler chain
+  // (await + explicit `.catch`, Promise combinators, multiple `.then`
+  // calls) shares the single lazily-created race — never a timer per
+  // then/catch/finally call.
+  let raced: Promise<unknown> | undefined;
   return new Proxy(query, {
     get(target, prop) {
       if (prop === "then" || prop === "catch" || prop === "finally") {
@@ -207,7 +243,7 @@ function withQueryDeadline<T extends object>(query: T, deadlineMs: number): T {
         // applying the query's overridden then to a foreign receiver would
         // break its `this.handle()` submission contract.
         return (...args: unknown[]) => {
-          const raced = raceWithDeadline(
+          raced ??= raceWithDeadline(
             target as unknown as Promise<unknown>,
             deadlineMs,
           );
@@ -220,17 +256,32 @@ function withQueryDeadline<T extends object>(query: T, deadlineMs: number): T {
       if (typeof prop === "string" && CHAINED_BUILDERS.has(prop)) {
         const method = Reflect.get(target, prop);
         if (typeof method === "function") {
-          return (...args: unknown[]) =>
-            withQueryDeadline(method.apply(target, args) as object, deadlineMs);
+          return (...args: unknown[]) => {
+            const result = method.apply(target, args);
+            // Only the query-shaped result rides the deadline: the
+            // callback-cursor form returns the pending query (thenable),
+            // while the bare cursor() returns a plain iterator object —
+            // wrapping a non-query would fabricate a thenable.
+            return isThenable(result)
+              ? withQueryDeadline(result, deadlineMs)
+              : result;
+          };
         }
       }
-      return Reflect.get(target, prop);
+      const value = Reflect.get(target, prop);
+      // Functions pass through bound to the real query: postgres.js
+      // members write instance state (`cancel`, `cursor`, `forEach` set
+      // fields on `this`), so bare extractions (`const { cancel } = q`)
+      // and method calls must never smuggle the Proxy in as `this`.
+      return typeof value === "function"
+        ? (value as (...args: unknown[]) => unknown).bind(target)
+        : value;
     },
   });
 }
 
 /** Deadline-bounded members of the driver facade. */
-const DEADLINE_BOUND_MEMBERS = new Set(["unsafe"]);
+const DEADLINE_BOUND_MEMBERS = new Set(["unsafe", "file"]);
 
 /**
  * Wraps the driver facade so every query dispatch and transaction entry is
@@ -249,13 +300,22 @@ export function withSqlDeadline(
 ): postgres.Sql {
   return new Proxy(sql, {
     apply(target, thisArg, args) {
-      return withQueryDeadline(
-        Reflect.apply(
-          target as unknown as (...args: unknown[]) => unknown,
-          thisArg,
-          args,
-        ) as object,
-        deadlineMs,
+      const result = Reflect.apply(
+        target as unknown as (...args: unknown[]) => unknown,
+        thisArg,
+        args,
+      );
+      // Only tagged-template calls dispatch queries. postgres.js turns
+      // every other call shape into a fragment helper — a bare string
+      // becomes an Identifier, anything else a Builder (whose only
+      // thenable members are the driver's throwing not-tagged guard).
+      // Wrapping those would fabricate a thenable that disarms the guard
+      // and arms a deadline timer on a non-query; fragments pass through
+      // RAW and stay embeddable as composition values.
+      const [strings] = args as [{ raw?: unknown }?];
+      const tagged = typeof strings === "object" && Array.isArray(strings.raw);
+      return (
+        tagged ? withQueryDeadline(result as object, deadlineMs) : result
       ) as postgres.PendingQuery<postgres.MaybeRow[]>;
     },
     get(target, prop) {

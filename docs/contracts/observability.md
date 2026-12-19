@@ -466,7 +466,7 @@ number.
 | 403 | `AUTH_REGISTER_DISABLED` | `POST /api/auth/register` (deployment state, not caller fault) | none |
 | 403 | `CSRF_ORIGIN_REJECTED` | origin check at onRequest stage | none |
 | 429 | `RATE_LIMITED` | limiter `errorResponseBuilder` throws `AppError` → global error handler | rate headers below |
-| 503 | `AUTHZ_UNAVAILABLE` | **DB operational failure at ANY authentication touchpoint** (see classification section): account user lookup (`"Database error during authentication"`), assignment authority loader (`"authenticate: assignment authority resolution failed — fail closed"` / thrown: `"authenticate: assignment authority loader threw — fail closed"`), admission session (`"Database error during admission-session authentication"` / continuity: `"...admission-session continuity resolution"`), candidate profile (`"Database error during candidate profile resolution"`), login credential resolution (`"Database error during login credential resolution"`), logout revocation (`"logout: epoch revocation failed — failing closed with 503"` / `"logout: admission-session revocation failed — failing closed with 503"`) | one ERROR line per touchpoint via `request.log`: `reqId` binding + explicit `requestId` payload + `failureCode: "AUTHZ_UNAVAILABLE"` + redacted `err` channel (`drizzle_query_error`/`db_query_deadline_error` label, `[redacted error message]`, SQLSTATE `code` when recognized) |
+| 503 | `AUTHZ_UNAVAILABLE` | **DB operational failure at ANY authentication touchpoint** (see classification section): account user lookup (`"Database error during authentication"`), assignment authority loader (`"authenticate: assignment authority resolution failed — fail closed"` / thrown: `"authenticate: assignment authority loader threw — fail closed"`), admission session (`"Database error during admission-session authentication"` / continuity: `"Database error during admission-session continuity resolution"`), candidate profile (`"Database error during candidate profile resolution"`), login credential resolution (`"Database error during login credential resolution"`), logout revocation (`"logout: epoch revocation failed — failing closed with 503"` / `"logout: admission-session revocation failed — failing closed with 503"`) | one ERROR line per touchpoint via `request.log`: `reqId` binding + explicit `requestId` payload + `failureCode: "AUTHZ_UNAVAILABLE"` + redacted `err` channel (`drizzle_query_error`/`db_query_deadline_error` label, `[redacted error message]`, SQLSTATE `code` when recognized) |
 | 500 | `INTERNAL_ERROR` | **only** non-DB internal defects at a touchpoint (an unexpected non-operational error reached a classified catch) or unhandled handler bugs (global error handler `"Unhandled request error"`) | global-handler ERROR line; touchpoint lines carry `failureCode: "INTERNAL_ERROR"` |
 | — | — | **Gateway 504 (residual outer defense only)**: since the #1109 DB timeout budgets, every DB outage family fails inside the API budget and NO auth request should reach the gateway timeout. A 504 with zero `request completed` line for its `reqId` now indicates a mechanism breach (event-loop starvation, budget misconfiguration) — treat as a defect signal, not an accepted mode | incoming trace line only |
 
@@ -505,13 +505,17 @@ machine-code authority; the web client already maps the code
 
 Dual-principal rule (`resolveSessionPrincipal`, the `/auth/me` and
 `/auth/logout` chain): a PRESENTED principal whose validity could not be
-RESOLVED fails the request with the 503 row above even when the OTHER
-principal resolved — account precedence never swallows an operational
-failure (logout would otherwise clear the admission cookie without the
-durable revocation the #1079 revoke-first contract requires). A 401 outcome
-for the non-effective principal (unknown/expired/ended session) stays
-skippable exactly as before: only unresolvable, never invalid, principals
-fail closed.
+RESOLVED (any non-401 outcome) fails the request with its failure row
+above even when the OTHER principal resolved — account precedence never
+swallows an operational failure (logout would otherwise clear the
+admission cookie without the durable revocation the #1079 revoke-first
+contract requires). The verdict fires at the FIRST unresolvable
+principal: later touchpoints are never queried, so a dual-cookie request
+under an outage costs the DB budget ONCE (not once per principal) and
+the first failure is the one reported. A 401 outcome for the
+non-effective principal (unknown/expired/ended session) stays skippable
+exactly as before: only unresolvable, never invalid, principals fail
+closed.
 
 Boundary scope note: the external Pull surface
 (`authenticateIntegrationIssuer`, ADR-031 D8.6) is NOT part of this matrix —
@@ -545,10 +549,15 @@ rejected transaction may still COMMIT server-side (auth-touchpoint
 transactions are CAS-idempotent, so a retry converges); a healthy
 multi-statement transaction whose total exceeds the budget is rejected —
 retryable, and the fail-safe side (an unbounded transaction body would
-reopen the hang families inside `begin`). The deadline bounds every AWAIT
-of the driver facade (query awaits, `unsafe`, `begin`); non-await
-consumption (cursor iteration, stream reads) is a passthrough with no
-production caller. The deadline race is always hand-marked so
+reopen the hang families inside `begin`). The deadline bounds every
+QUERY AWAIT of the driver facade (then/catch/finally with one race per
+query shared by every handler chain, the builder chains that return the
+pending query, `unsafe`, `file`, `begin`); fragment-helper calls
+(`sql(value)`/`sql.array`/`sql.json` — Identifier/Builder objects carrying
+the driver's throwing not-tagged guard), the bare `cursor()` async
+iterator, and `forEach` row callbacks pass through raw (postgres.js 3.4.9
+removed the stream API — `readable`/`writable` are simple-mode query
+aliases, not streams). The deadline race is always hand-marked so
 fire-and-forget background work (audit drains, scanners) cannot escalate
 into unhandled rejections.
 

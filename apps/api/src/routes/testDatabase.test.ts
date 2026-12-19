@@ -129,6 +129,56 @@ describe("setupApiTestDatabaseFromEnv — mode selection", () => {
     await h.close();
   });
 
+  it("worker mode THROWS on a custom databaseUrl override instead of silently dropping it", async () => {
+    // Worker slots are provisioned from the environment (the canonical
+    // test-branch resolver); a custom URL cannot be honored on that path.
+    // The #1109 frozen-DB surface test's CI pass/lie split came from
+    // exactly a silent drop — locally the override was honored, under
+    // TEST_DB_ISOLATION=worker-database the app silently connected to the
+    // healthy worker slot — so the contract fails closed instead.
+    setupWorkerMock.mockResolvedValueOnce({
+      databaseName: "exam_test_w1",
+      databaseUrl: "postgresql://exam:exam@localhost:5432/exam_test_w1",
+      resetPostgres: vi.fn(),
+      close: vi.fn(),
+    });
+    await expect(
+      setupApiTestDatabaseFromEnv({
+        env: {
+          TEST_DB_ISOLATION: "worker-database",
+          TEST_DATABASE_URL: BASE_URL,
+        },
+        namespace: "unit-wd-override",
+        databaseUrl: "postgresql://exam:exam@127.0.0.1:1/exam_test",
+      }),
+    ).rejects.toThrow(/databaseUrl/);
+  });
+
+  it("worker mode drops an override equal to the environment default URL (no-op override)", async () => {
+    // The security baselines pass `resolveTestDbUrl()` — the environment
+    // default — which is semantically "no override at all": the worker
+    // path must treat it exactly like an absent option, not as a custom
+    // URL to reject.
+    setupWorkerMock.mockResolvedValueOnce({
+      databaseName: "exam_test_w1",
+      databaseUrl: `${BASE_URL.replace(/\/[^/]+$/, "/exam_test_w1")}`,
+      scope: { dbIsolation: "worker-database" },
+      resetPostgres: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    });
+    const h = await setupApiTestDatabaseFromEnv({
+      env: {
+        TEST_DB_ISOLATION: "worker-database",
+        TEST_DATABASE_URL: BASE_URL,
+      },
+      namespace: "unit-wd-noop-override",
+      databaseUrl: BASE_URL,
+    });
+    expect(h.mode).toBe("worker-database");
+    expect(setupWorkerMock).toHaveBeenCalledTimes(1);
+    await h.close();
+  });
+
   it("worker mode does NOT return a per-file schemaName", async () => {
     setupWorkerMock.mockResolvedValueOnce({
       databaseName: "exam_test_w1",

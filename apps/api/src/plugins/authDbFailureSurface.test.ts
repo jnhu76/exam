@@ -30,7 +30,11 @@ import fastifyCookie from "@fastify/cookie";
 import fp from "fastify-plugin";
 import type { FastifyPluginAsync } from "fastify";
 import { signJWT } from "@exam/auth/session";
-import { buildTestApp, type TestContext } from "../routes/testHelpers.js";
+import {
+  buildTestApp,
+  dbBudgetOptions,
+  type TestContext,
+} from "../routes/testHelpers.js";
 import apiSurfacePlugin from "../routes/apiSurface.js";
 import authPlugin from "../plugins/auth.js";
 import authzScopedPlugin from "../plugins/authz.js";
@@ -48,6 +52,7 @@ import {
   serializeReqForLog,
 } from "../lib/logRedaction.js";
 import { createDatabase } from "@exam/db/database";
+import type { CreatePostgresDatabaseOptions } from "@exam/db/postgres";
 import { startTcpPauseProxy } from "@exam/db/testHelpers/tcpPauseProxy";
 import { resolveTestDbUrl } from "@exam/db/testDb";
 import type { Database } from "@exam/db/types";
@@ -125,14 +130,22 @@ const apiRoutes: FastifyPluginAsync = async (fastify) => {
 };
 
 /**
- * Hand-assembled full app against an unreachable DB — the production
- * composition (mirrors finishBuildTestApp's plugin sequence minus seed;
- * postgres.js pools open lazily on first query, so boot must not touch DB).
+ * Hand-assembled full app against an arbitrary DB URL — the production
+ * composition (mirrors finishBuildTestApp's plugin sequence minus migrate
+ * and seed; postgres.js pools open lazily on first query, so boot must not
+ * touch DB). Used by the dead-DB family (unreachable URL) and the frozen
+ * family (proxied URL + explicit budget): buildTestApp's worker-database
+ * branch provisions its database from the environment and cannot honor a
+ * URL override, so URL-addressed failure-injection apps must not ride it.
  */
-async function buildDeadDbApp(logs: LogCapture, deadUrl: string) {
+async function buildIsolatedDbApp(
+  logs: LogCapture,
+  dbUrl: string,
+  budget?: CreatePostgresDatabaseOptions,
+) {
   process.env.RATE_LIMIT_DISABLED = "true";
   resetRuntimeConfigForTest();
-  const conn = await createDatabase(deadUrl);
+  const conn = await createDatabase(dbUrl, undefined, budget);
   const dbPlugin = fp(async (fastify: FastifyInstance) => {
     fastify.decorate<Database>("db", conn.db);
   });
@@ -169,7 +182,7 @@ function mintAccountToken(secret: string): string {
 describe("auth-boundary DB operational failure surface (real PostgreSQL)", () => {
   let ctx: TestContext;
   let logs: LogCapture;
-  let deadApp: Awaited<ReturnType<typeof buildDeadDbApp>>;
+  let deadApp: Awaited<ReturnType<typeof buildIsolatedDbApp>>;
   let deadLogs: LogCapture;
 
   beforeAll(async () => {
@@ -184,7 +197,7 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
 
   beforeAll(async () => {
     deadLogs = new LogCapture();
-    deadApp = await buildDeadDbApp(deadLogs, DEAD_DB_URL);
+    deadApp = await buildIsolatedDbApp(deadLogs, DEAD_DB_URL);
   }, 60_000);
 
   afterAll(async () => {
@@ -315,24 +328,28 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
     const proxy = startTcpPauseProxy(u.hostname, Number(u.port || 5432));
     const port = await proxy.listen();
     const logs4 = new LogCapture();
-    const ctx4 = await buildTestApp(apiRoutes, {
-      prefix: "",
-      databaseUrl: dbUrl.replace(`@${u.host}`, `@127.0.0.1:${port}`),
-      logger: prodLogger(logs4),
-    });
+    // Hand-assembled app against the proxied URL — NOT buildTestApp: its
+    // worker-database branch rejects URL overrides fail-closed (worker
+    // slots are provisioned from the environment), so URL-addressed
+    // failure-injection apps must not ride it.
+    // No migrate/seed: the frozen family proves the FAILURE side — the
+    // deadline-error cause label below uniquely identifies the deadline
+    // family (a dead proxy or missing table would classify differently) —
+    // and the healthy side is owned by the @exam/db budget suite's
+    // healthy-traffic test plus this file's shared-ctx 200 baseline above.
+    const app4 = await buildIsolatedDbApp(
+      logs4,
+      dbUrl.replace(`@${u.host}`, `@127.0.0.1:${port}`),
+      dbBudgetOptions(),
+    );
     try {
-      const baseline = await ctx4.app.inject({
-        method: "GET",
-        url: "/api/system/health",
-        cookies: { "auth-token": ctx4.adminToken },
-      });
-      expect(baseline.statusCode).toBe(200);
       proxy.freeze();
+      const token = mintAccountToken("auth-db-failure-surface-secret");
       const t0 = Date.now();
-      const res = await ctx4.app.inject({
+      const res = await app4.app.inject({
         method: "GET",
         url: "/api/system/health",
-        cookies: { "auth-token": ctx4.adminToken },
+        cookies: { "auth-token": token },
       });
       const elapsed = Date.now() - t0;
       expect(res.statusCode).toBe(503);
@@ -356,7 +373,8 @@ describe("auth-boundary DB operational failure surface (real PostgreSQL)", () =>
       vi.unstubAllEnvs();
       resetRuntimeConfigForTest();
       proxy.resume();
-      await ctx4.cleanup();
+      await app4.conn.sql.end({ timeout: 1 }).catch(() => undefined);
+      await app4.app.close().catch(() => undefined);
       proxy.close();
     }
   }, 60_000);

@@ -22,7 +22,7 @@
  *     (code-less close → driver's infinite initial-connect reconnect)
  *   - pool exhaustion: the pool's only connection is parked in pg_sleep
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import net from "node:net";
 import { sql as drizzleSql } from "drizzle-orm";
 import { createDatabase, type DatabaseConnection } from "./database.js";
@@ -220,6 +220,112 @@ describe("createPostgresDatabase timeout budget (real PostgreSQL)", () => {
       const fragment = conn.sql`2 + 3`;
       const composed = await conn.sql`SELECT ${fragment} AS five`;
       expect(composed[0]!.five).toBe(5);
+    } finally {
+      await conn.sql.end({ timeout: 1 }).catch(() => {});
+    }
+  }, 30_000);
+
+  it("passes fragment-helper calls through raw — only tagged-template dispatches ride the deadline", async () => {
+    const conn = await createDatabase(iso.databaseUrl!, undefined, {
+      queryDeadlineMs: BUDGET_MS,
+    });
+    try {
+      // postgres.js turns every non-template facade call into a fragment
+      // helper: a bare string becomes an Identifier, anything else a
+      // Builder. Every fragment class natively extends the driver's
+      // NotTagged guard, so `then` exists RAW too — the distinguishing
+      // behavior is that the RAW guard fires SYNCHRONOUSLY on the then()
+      // call, while a wrapped fragment would swallow it into a fabricated
+      // deadline promise (and arm a timer on a non-query).
+      const facade = conn.sql as unknown as {
+        (fragment: string): { then: (a: unknown, b: unknown) => void };
+        (value: unknown): { then: (a: unknown, b: unknown) => void };
+      };
+      const identifier = facade("some_column");
+      expect(() =>
+        identifier.then(
+          () => {},
+          () => {},
+        ),
+      ).toThrow("Query not called as a tagged template literal");
+      const builder = facade({ a: 1 });
+      expect(() =>
+        builder.then(
+          () => {},
+          () => {},
+        ),
+      ).toThrow("Query not called as a tagged template literal");
+    } finally {
+      await conn.sql.end({ timeout: 1 }).catch(() => {});
+    }
+  }, 30_000);
+
+  it("keeps the driver's builder chains functional under the wrapper (values/readable/forEach/cursor)", async () => {
+    const conn = await createDatabase(iso.databaseUrl!, undefined, {
+      queryDeadlineMs: BUDGET_MS,
+    });
+    try {
+      const viaValues = await conn.sql`SELECT 1 AS one`.values();
+      expect(viaValues.length).toBe(1);
+      // postgres.js 3.4.9 removed the stream API (`.stream()` throws
+      // "renamed to .forEach"; the `streaming` flag is never read), so
+      // readable()/writable() are simple-mode query aliases: they await
+      // rows like any query and must stay deadline-bounded like one.
+      const viaReadable = await conn.sql`SELECT 2 AS two`.readable();
+      expect((viaReadable as unknown as unknown[]).length).toBe(1);
+      let seen = 0;
+      await conn.sql`SELECT v FROM generate_series(1, 3) AS v`.forEach(() => {
+        seen += 1;
+      });
+      expect(seen).toBe(3);
+      // The bare cursor()'s async-iterator object is NOT a query await: it
+      // must pass through raw (no fabricated thenable) and iterate natively.
+      const iter = conn.sql`SELECT v FROM generate_series(1, 3) AS v`.cursor();
+      expect(typeof (iter as { then?: unknown }).then).toBe("undefined");
+      const viaCursor: unknown[] = [];
+      for await (const row of iter) {
+        viaCursor.push(row);
+      }
+      expect(viaCursor.length).toBe(3);
+    } finally {
+      await conn.sql.end({ timeout: 1 }).catch(() => {});
+    }
+  }, 30_000);
+
+  it("arms exactly ONE deadline race per query across every handler chain", async () => {
+    const conn = await createDatabase(iso.databaseUrl!, undefined, {
+      queryDeadlineMs: BUDGET_MS,
+    });
+    try {
+      // A warm pool keeps the fake-timer window free of connect-path noise.
+      await conn.sql`SELECT 1`;
+      const q = conn.sql`SELECT 1 AS one`;
+      let viaThen!: PromiseLike<unknown>;
+      let viaCatch!: PromiseLike<unknown>;
+      // Fake ONLY setTimeout/clearTimeout: the deadline race arms real
+      // timer objects to count, while the driver's socket I/O (and every
+      // other scheduling primitive it uses) keeps running so the query
+      // settles normally under the fake window.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const before = vi.getTimerCount();
+        // Feature detection (property access) neither submits nor arms.
+        expect(typeof (q as { then?: unknown }).then).toBe("function");
+        expect(vi.getTimerCount()).toBe(before);
+        viaThen = q.then((rows) => rows);
+        expect(vi.getTimerCount()).toBe(before + 1);
+        // Every further handler chain on the SAME query must reuse the
+        // single race — one query, one deadline timer, never one per
+        // then/catch/finally call.
+        viaCatch = q.catch(() => null);
+        expect(vi.getTimerCount()).toBe(before + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+      // The shared race delivers to every chain.
+      const [rows, fallback] = await Promise.all([viaThen, viaCatch]);
+      expect((rows as unknown[]).length).toBe(1);
+      expect(fallback).toBeDefined();
     } finally {
       await conn.sql.end({ timeout: 1 }).catch(() => {});
     }

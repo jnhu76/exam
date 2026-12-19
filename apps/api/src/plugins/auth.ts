@@ -603,8 +603,18 @@ export function buildAuthPlugin(
         let admission: NonNullable<
           FastifyRequest["sessionPrincipals"]
         >["admission"] = null;
-        let operationalFailure: AuthFailure | null = null;
 
+        // #1109: a PRESENTED principal that fails to RESOLVE (any non-401
+        // outcome — an operational 503 or an internal 500) fails the
+        // request IMMEDIATELY, before the other principal is looked up.
+        // Account precedence must not turn an unresolvable principal into
+        // a silent skip (logout would then clear the admission cookie
+        // without the durable revocation the #1079 revoke-first contract
+        // requires), and resolving the second principal against the same
+        // dead DB would double the outage-mode latency and open a window
+        // where a later failure overwrites the first. A 401 outcome stays
+        // skippable: an unknown/expired principal is genuinely absent,
+        // not unresolved.
         if (accountToken) {
           const resolved = await resolveAccountContext(
             { db: fastify.db, loadAuthority },
@@ -619,7 +629,7 @@ export function buildAuthPlugin(
               authEpoch: resolved.authEpoch,
             };
           } else if (resolved.failure.statusCode !== 401) {
-            operationalFailure = resolved.failure;
+            return sendFailure(request, reply, resolved.failure);
           }
         }
 
@@ -635,7 +645,7 @@ export function buildAuthPlugin(
               session: resolved.session,
             };
           } else if (resolved.failure.statusCode !== 401) {
-            operationalFailure = resolved.failure;
+            return sendFailure(request, reply, resolved.failure);
           }
         }
 
@@ -645,18 +655,6 @@ export function buildAuthPlugin(
           presentedAccountToken: typeof accountToken === "string",
           presentedAdmissionSession: typeof admissionToken === "string",
         };
-
-        // #1109: a PRESENTED principal whose validity could not be RESOLVED
-        // (DB operational failure) fails the request even when the OTHER
-        // principal resolved — account precedence must not turn that into a
-        // silent skip: logout would then clear the admission cookie without
-        // the durable revocation the #1079 revoke-first contract requires
-        // (the same fail-open shape the optional rule below closes for the
-        // no-effective-principal case). A 401 outcome stays skippable: an
-        // unknown/expired principal is genuinely absent, not unresolved.
-        if (operationalFailure) {
-          return sendFailure(request, reply, operationalFailure);
-        }
 
         const effective = account ?? admission;
         if (effective) {
@@ -677,7 +675,7 @@ export function buildAuthPlugin(
         }
         // #1109: "optional" means ABSENT principals are fine (anonymous
         // logout stays a 204). A principal that failed to RESOLVE never gets
-        // here — it failed closed with 503 above, in both modes.
+        // here — it failed closed above, in both modes.
         if (optional) return;
         // Zero-oracle split: no auth-token + an admission-session cookie
         // presented → ADMISSION_SESSION_ENDED; otherwise AUTH_REQUIRED.

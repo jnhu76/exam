@@ -6,13 +6,14 @@
  * half of its effort to line anchors that had drifted after #1032). This
  * test pins both drift directions:
  *
- *   doc → source:  every log message and error code the contract cites must
- *                  exist verbatim in the named source file / contract
- *                  registry, so a rename breaks THIS test instead of
- *                  silently orphaning the contract;
+ *   doc ↔ source: every log message the contract cites must exist verbatim
+ *                 in the named source file AND stay cited verbatim in the
+ *                 contract — a source rename breaks THIS test instead of
+ *                 silently orphaning the contract, and a doc edit cannot
+ *                 silently drop or ellipsize a citation;
  *   doc shape:     auth.ts must never be cited with a line-number anchor
- *                  anywhere in the document, and the DB timeout budget
- *                  section must keep citing the live env leaf names.
+ *                 anywhere in the document, and the DB timeout budget
+ *                 section must keep citing the live env leaf names.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -77,13 +78,18 @@ function readDoc(): string {
 }
 
 describe("observability contract anchors (#1109)", () => {
-  it("anchors every cited auth log message to a live source string", () => {
+  it("anchors every cited auth log message to a live source string (doc ↔ source)", () => {
+    const doc = readDoc();
     for (const { file, messages } of ANCHORED_LOG_MESSAGES) {
       const source = readFileSync(join(REPO_ROOT, file), "utf8");
       for (const message of messages) {
         expect(
           source.includes(message),
           `${file} no longer contains the contract-anchored log message: ${message}`,
+        ).toBe(true);
+        expect(
+          doc.includes(message),
+          `observability.md no longer cites the anchored log message verbatim: ${message}`,
         ).toBe(true);
       }
     }

@@ -97,12 +97,27 @@ export async function setupApiTestDatabaseFromEnv(options?: {
 }): Promise<ApiTestDatabaseHandle> {
   const env = options?.env ?? process.env;
   const namespace = options?.namespace ?? "api";
-  // Explicit override (test-injected URL) wins; otherwise the single-source
-  // test-branch resolver picks TEST_DATABASE_URL/TEST_DB_URL, or constructs a
-  // LOCAL test URL from DB_HOST_PORT. Never falls back to DATABASE_URL.
-  const baseUrl = options?.databaseUrl ?? resolveTestBranchUrl(env);
+  // Explicit override (test-injected URL) — honored by the per-file schema
+  // path only; otherwise the single-source test-branch resolver picks
+  // TEST_DATABASE_URL/TEST_DB_URL, or constructs a LOCAL test URL from
+  // DB_HOST_PORT. Never falls back to DATABASE_URL.
+  const envUrl = resolveTestBranchUrl(env);
+  const baseUrl = options?.databaseUrl ?? envUrl;
 
   if (isWorkerDatabaseMode(env)) {
+    // A caller-supplied URL equal to the environment default is the SAME
+    // no-op override `resolveTestDbUrl()`-shaped callers (the security
+    // baselines) pass today — drop it and proceed. A genuinely custom URL
+    // cannot be honored (worker slots are provisioned from the environment)
+    // and would let a test believe it exercises its URL while the app
+    // connects to the healthy worker slot — the CI pass/lie split of the
+    // #1109 frozen-DB surface test came from exactly that, so THAT fails
+    // closed instead of being silently dropped.
+    if (options?.databaseUrl && options.databaseUrl !== envUrl) {
+      throw new Error(
+        "setupApiTestDatabaseFromEnv: TEST_DB_ISOLATION=worker-database provisions worker databases from the environment — a custom databaseUrl override cannot be honored in this mode (hand-assemble the app against the custom URL or use per-file schema isolation)",
+      );
+    }
     const worker = await setupWorkerTestDatabase({ env });
     return wrapWorkerHandle(worker);
   }

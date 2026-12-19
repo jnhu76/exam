@@ -49,8 +49,10 @@ import {
  * overrides (e.g. a shrunken `DB_QUERY_DEADLINE_MS` for deadline tests)
  * reach the harness connection exactly as they reach the server. The test
  * harness is the production composition, not a second database layer.
+ * Exported so failure-injection tests that hand-assemble an app against an
+ * isolated URL can wire the identical budget.
  */
-function dbBudgetOptions(): CreatePostgresDatabaseOptions {
+export function dbBudgetOptions(): CreatePostgresDatabaseOptions {
   const { database } = getRuntimeConfig();
   return {
     connectTimeoutMs: database.connectTimeoutMs,
