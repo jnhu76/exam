@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { FastifyLoggerOptions } from "fastify";
 import type { TestContext } from "../../testHelpers.js";
-import { buildTestApp, uniquePrefix } from "../../testHelpers.js";
+import {
+  buildTestApp,
+  hashTestPasswordCached,
+  uniquePrefix,
+} from "../../testHelpers.js";
 import examRoutes from "../../exam.js";
 import attemptRoutes from "../../attempts.js";
 import { schema } from "@exam/db/schema/pg";
 import { signJWT } from "@exam/auth/session";
-import { hashPassword } from "@exam/auth/password";
 import { getRuntimeConfig } from "../../../config/runtimeConfig.js";
 import type { Role } from "@exam/domain";
 
@@ -396,7 +399,7 @@ export async function createIsolatedAttemptOrg(
       .returning()
   )[0]!;
 
-  const passwordHash = await hashPassword("password123");
+  const passwordHash = await hashTestPasswordCached("password123");
 
   const admin = (
     await ctx.db
@@ -598,7 +601,7 @@ export async function createOrgRoleUser(
     id: userId,
     organizationId: orgId,
     username: `${role.toLowerCase()}-${slug}`,
-    passwordHash: await hashPassword("password123"),
+    passwordHash: await hashTestPasswordCached("password123"),
     name: `${label} ${role}`,
     role,
     isActive: true,

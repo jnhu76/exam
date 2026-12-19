@@ -38,6 +38,13 @@
  * A crashed run releases the lease automatically — the lease is a PG session
  * lock, and the session dies with the process.
  *
+ * TOPOLOGY SUMMARY: once the DB pre-check and the (mode-gated) run lease both
+ * succeeded, the hook prints one compact line reporting the run's DB
+ * topology (isolation / fileParallelism / maxWorkers / db name), so a run's
+ * output always names the isolation mode actually in effect — never a
+ * second-hand guess from the environment. Only the database NAME is printed;
+ * the resolved URL embeds credentials and must not reach run output.
+ *
  * No worker-DB sweep here, by design: since the slot identity fix
  * (VITEST_POOL_ID binding) physical worker-DB cardinality is bounded by
  * maxWorkers and names are reused run over run; bounded idle residue (e.g.
@@ -74,12 +81,14 @@
  */
 import { createConnection } from "node:net";
 import { URL } from "node:url";
+import type { TestProject } from "vitest/node";
 import { resolveTestBranchUrl } from "@exam/db/databaseUrl";
 import { acquireTestInfraRunLease } from "@exam/db/testInfraLock";
 import {
   prepareTestDatabase,
   type TestDbBootstrapOutcome,
 } from "@exam/db/testDbBootstrap";
+import { isTestDbIsolationEnabled } from "@exam/db/testIsolation";
 import { SOURCE_FIXTURE_MARKER } from "@exam/source-fixture";
 import { isWorkerDatabaseMode } from "./src/routes/testDatabase.js";
 
@@ -160,9 +169,45 @@ export async function acquireApiRunLease(env: NodeJS.ProcessEnv) {
   return acquireTestInfraRunLease(baseUrl, env);
 }
 
-export default async function globalSetup(): Promise<
-  (() => Promise<void>) | undefined
-> {
+/**
+ * Render the run's one-line DB topology summary, e.g.
+ * `[api-test-topology] isolation=file-schema fileParallelism=false maxWorkers=1 db=exam_test`.
+ *
+ * The isolation label reuses the two authoritative selectors that decide the
+ * API adapter's actual database path (same authorities as
+ * `requiresRunLease`): `isWorkerDatabaseMode` first (explicit worker-DB
+ * opt-in), then `isTestDbIsolationEnabled` (the per-file-schema switch —
+ * "0"/"false" share the public schema). Every other value, including unset
+ * (the documented serial lane), is per-file schema; `resolveTestScope`'s
+ * unset→worker-database default describes slot-db naming, not this run's
+ * lane, and is deliberately not consulted here.
+ *
+ * INVARIANT: only the database NAME may appear in the line. The resolved
+ * test URL embeds credentials (username/password), and run output is not a
+ * safe place for connection strings.
+ */
+export function formatApiTestTopologyLine(
+  env: NodeJS.ProcessEnv,
+  parallelism: { fileParallelism: boolean; maxWorkers: number },
+): string {
+  const isolation = isWorkerDatabaseMode(env)
+    ? "worker-database"
+    : isTestDbIsolationEnabled(env)
+      ? "file-schema"
+      : "disabled";
+  const url = new URL(resolveTestBranchUrl(env));
+  const databaseName = url.pathname.replace(/^\//, "").split(/[/?]/)[0] ?? "";
+  return (
+    `[api-test-topology] isolation=${isolation}` +
+    ` fileParallelism=${parallelism.fileParallelism}` +
+    ` maxWorkers=${parallelism.maxWorkers}` +
+    ` db=${databaseName}`
+  );
+}
+
+export default async function globalSetup(
+  project: TestProject,
+): Promise<(() => Promise<void>) | undefined> {
   // Resolve the same URL the test code will use. If the URL itself is invalid
   // (missing, non-test name), resolveTestBranchUrl throws a precise error —
   // surface that directly rather than wrapping it.
@@ -198,8 +243,26 @@ export default async function globalSetup(): Promise<
   // rejects here, immediately, before any worker process or database state
   // exists. (Non-worker-database runs share nothing slot-derived and need no
   // lease.)
-  if (!requiresRunLease(process.env)) return undefined;
-  const lease = await acquireApiRunLease(process.env);
+  const lease = requiresRunLease(process.env)
+    ? await acquireApiRunLease(process.env)
+    : undefined;
+
+  // INVARIANT: the topology line is printed only after the DB pre-check and
+  // the mode-gated run lease both succeeded, so every fact it reports is in
+  // effect for this run. The parallelism facts come from vitest's RESOLVED
+  // config, not a re-read of the environment: CLI overrides and vitest's own
+  // serial rule (fileParallelism=false forces maxWorkers=1) make the resolved
+  // config the single truthful source. vitest 4's ResolvedConfig type drops
+  // the top-level fileParallelism member; the resolved root fact is carried
+  // at browser.fileParallelism.
+  process.stdout.write(
+    `${formatApiTestTopologyLine(process.env, {
+      fileParallelism: project.globalConfig.browser.fileParallelism,
+      maxWorkers: project.globalConfig.maxWorkers,
+    })}\n`,
+  );
+
+  if (lease === undefined) return undefined;
   return async () => {
     await lease.release();
   };

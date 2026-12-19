@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { acquireApiRunLease, requiresRunLease } from "./vitest.globalSetup.js";
+import {
+  acquireApiRunLease,
+  formatApiTestTopologyLine,
+  requiresRunLease,
+} from "./vitest.globalSetup.js";
 import { isWorkerDatabaseMode } from "./src/routes/testDatabase.js";
 
 /**
  * Round-4/5 run-lease wiring contract for `vitest.globalSetup.ts`.
  *
- * Three layers:
+ * Four layers:
  *   - Pure gate tests: `requiresRunLease` must agree with the API adapter's
  *     authoritative selector (`isWorkerDatabaseMode`): worker-database is an
  *     explicit opt-in, and every other value (including unset — the documented
@@ -28,6 +32,13 @@ import { isWorkerDatabaseMode } from "./src/routes/testDatabase.js";
  *     redirected both acquires onto a disposable TEST_ADMIN_DATABASE
  *     coordination DB; that redirection was exactly the scope hole round-5
  *     closed, so the regression now asserts against the REAL held lease.
+ *   - Topology summary (pure): `formatApiTestTopologyLine` renders the run's
+ *     one-line DB topology (isolation / fileParallelism / maxWorkers / db
+ *     name) — the exact line globalSetup prints once the DB pre-check and
+ *     the mode-gated run lease both succeeded. isolation comes from the
+ *     authoritative selectors (worker-DB opt-in, per-file-schema enabled),
+ *     and the db field is the database NAME only: the resolved URL embeds
+ *     credentials and must never reach run output.
  */
 
 describe("requiresRunLease — isolation-mode gate (pure)", () => {
@@ -66,6 +77,63 @@ describe("requiresRunLease — isolation-mode gate (pure)", () => {
         isWorkerDatabaseMode(env),
       );
     }
+  });
+});
+
+describe("formatApiTestTopologyLine — run topology summary (pure)", () => {
+  it("worker-database opt-in reports isolation=worker-database", () => {
+    expect(
+      formatApiTestTopologyLine(
+        { TEST_DB_ISOLATION: "worker-database" },
+        { fileParallelism: true, maxWorkers: 4 },
+      ),
+    ).toBe(
+      "[api-test-topology] isolation=worker-database fileParallelism=true maxWorkers=4 db=exam_test",
+    );
+  });
+
+  it("explicit file-schema reports isolation=file-schema", () => {
+    expect(
+      formatApiTestTopologyLine(
+        { TEST_DB_ISOLATION: "file-schema" },
+        { fileParallelism: false, maxWorkers: 1 },
+      ),
+    ).toBe(
+      "[api-test-topology] isolation=file-schema fileParallelism=false maxWorkers=1 db=exam_test",
+    );
+  });
+
+  it("unset TEST_DB_ISOLATION (the default serial lane) is file-schema", () => {
+    expect(
+      formatApiTestTopologyLine({}, { fileParallelism: false, maxWorkers: 1 }),
+    ).toBe(
+      "[api-test-topology] isolation=file-schema fileParallelism=false maxWorkers=1 db=exam_test",
+    );
+  });
+
+  it("TEST_DB_ISOLATION=0 reports isolation=disabled (shared public schema)", () => {
+    expect(
+      formatApiTestTopologyLine(
+        { TEST_DB_ISOLATION: "0" },
+        { fileParallelism: false, maxWorkers: 1 },
+      ),
+    ).toBe(
+      "[api-test-topology] isolation=disabled fileParallelism=false maxWorkers=1 db=exam_test",
+    );
+  });
+
+  it("db carries only the resolved database name, never credentials or the URL", () => {
+    const line = formatApiTestTopologyLine(
+      {
+        TEST_DATABASE_URL:
+          "postgresql://secret-user:secret-pass@localhost:5432/exam_test",
+      },
+      { fileParallelism: false, maxWorkers: 1 },
+    );
+    expect(line).toContain("db=exam_test");
+    expect(line).not.toContain("secret-user");
+    expect(line).not.toContain("secret-pass");
+    expect(line).not.toContain("postgresql://");
   });
 });
 

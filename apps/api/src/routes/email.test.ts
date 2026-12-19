@@ -1,15 +1,34 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { FastifyPluginAsync } from "fastify";
+import { createDatabase } from "@exam/db/database";
+import { migratePostgres } from "@exam/db/postgres";
+import { setupIsolatedTestDb } from "@exam/db/testIsolation";
+import { resolveTestDbUrl } from "@exam/db/testDb";
 import { buildTestApp } from "./testHelpers.js";
+import { isWorkerDatabaseMode } from "./testDatabase.js";
 import { resetRuntimeConfigForTest } from "../config/runtimeConfig.js";
 import { emailRoutes } from "./email.js";
 
+let iso: Awaited<ReturnType<typeof setupIsolatedTestDb>> | undefined;
+
 /**
  * Build a test app with the email plugin wired to a specific sender config,
- * and return the ctx + a cleanup thunk. Each test builds its OWN app — there
- * is no shared `ctx` across tests.
+ * and return the ctx + a cleanup thunk. Each test builds its OWN Fastify
+ * instance — there is no shared `ctx` across tests. In the default file-schema
+ * lane, only the isolated schema is shared: it is created and migrated once
+ * in `beforeAll`, then dropped in `afterAll`, so no `it()` 5000ms budget pays
+ * CREATE SCHEMA + full migrations for the suite. The worker-database lane
+ * keeps its native per-worker database path.
  *
- * Why per-test apps (not a single beforeAll): each test needs a different
+ * Why per-test apps (not a single beforeAll ctx): each test needs a different
  * sender config (disabled / fake-success / fake-failure), and the email
  * plugin resolves the sender once at registration time from the STUBBED env.
  * A shared app would freeze whichever config the first test happened to set.
@@ -38,13 +57,37 @@ async function buildEmailApp(opts: {
   // selection, reset the config cache so the stubs take effect, then rely on
   // the plugin to build the sender.
   resetRuntimeConfigForTest();
+  const sharedSchema = iso
+    ? { databaseUrl: iso.databaseUrl, schemaName: iso.schemaName }
+    : {};
   const ctx = await buildTestApp(emailRoutes as FastifyPluginAsync, {
     prefix: "/api",
+    ...sharedSchema,
   });
   return { ctx, cleanup: () => ctx.cleanup() };
 }
 
 describe("POST /api/email/test", () => {
+  beforeAll(async () => {
+    // Worker-database lane already has a migrated per-worker database via the
+    // adapter; only file-schema needs one prepared schema shared by the suite.
+    if (isWorkerDatabaseMode()) return;
+    iso = await setupIsolatedTestDb({
+      namespace: "api-email-routes",
+      databaseUrl: resolveTestDbUrl(),
+    });
+    const conn = await createDatabase(iso.databaseUrl, iso.schemaName);
+    try {
+      await migratePostgres(conn.db, { migrationsSchema: iso.schemaName });
+    } finally {
+      await conn.sql.end();
+    }
+  }, 30_000);
+
+  afterAll(async () => {
+    await iso?.cleanup();
+  }, 30_000);
+
   // Env stubs leak across tests; always restore so the next test starts clean.
   afterEach(() => {
     vi.unstubAllEnvs();
