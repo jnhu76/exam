@@ -213,9 +213,14 @@ function buildChildEnv(
   // OWNERSHIP passthrough: the parent signs auth tokens with the SAME
   // resolved secret; the child verifies them. The child does not own this
   // value — it must match the caller's signer, so it is forwarded, not
-  // re-derived.
+  // re-derived. Caller intent wins: an explicitly provided opts.env secret
+  // is never silently overridden by the parent's ambient value; the
+  // passthrough only fills the gap when the caller did not specify one.
   const parentJwtSecret = process.env.JWT_SECRET;
-  if (parentJwtSecret !== undefined && parentJwtSecret !== "") {
+  const callerJwtSecret = opts.env?.JWT_SECRET;
+  if (callerJwtSecret !== undefined && callerJwtSecret !== "") {
+    env.JWT_SECRET = callerJwtSecret;
+  } else if (parentJwtSecret !== undefined && parentJwtSecret !== "") {
     env.JWT_SECRET = parentJwtSecret;
   }
   return env;
