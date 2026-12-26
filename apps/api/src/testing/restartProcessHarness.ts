@@ -1,13 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { openSync, closeSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as plainSetTimeout } from "node:timers";
 
 /**
- * Process-boundary restart harness (#326).
+ * Process-boundary restart harness (#326, #724, #1119 T1).
  *
  * Spawns the REAL API server (`src/server.ts` through tsx) as an operating-
  * system child process against a caller-supplied PostgreSQL URL, so tests can
@@ -20,6 +20,27 @@ import { fileURLToPath } from "node:url";
  * foreign server on the port can never establish readiness for a child that
  * did not bind, and a child exit before readiness fails startup loudly.
  *
+ * PORT OWNERSHIP (#1119 T1): there is no probe-then-release port candidate.
+ *   - Ephemeral (default): the child itself asks the kernel for the bind
+ *     (`TEST_API_BIND_PORT=0` → `listen(0)`) and reports the actual address
+ *     in its own listen record. The kernel — the actual listener — allocates
+ *     and holds the port; the harness only READS the reported address, so no
+ *     release-before-bind window exists at any point.
+ *   - Explicit (`port` option): the child binds EXACTLY the requested port
+ *     (restart parity: instance B replaces instance A's listener); a lost
+ *     bind fails startup loudly instead of migrating ports (#724).
+ *
+ * STOP CAUSALITY (TA-06): `kill()` returning is not process exit. Both stop
+ * paths (`stopGracefully`, `killHard`) await the child's own exit event
+ * before reporting success; an exit that cannot be confirmed inside the
+ * stated budget THROWS — the caller then knows it must not release dependent
+ * resources (e.g. drop the child's test schema).
+ *
+ * OWNERSHIP SPLIT (#1119): this harness owns the child process — its env,
+ * bind, readiness and exit proof. The CALLER owns the isolated schema and
+ * may drop it only after a stop path has confirmed the exit (or must surface
+ * the stop failure). The harness never drops schema.
+ *
  * Everything here is plain Node; no vitest imports, so the file cannot be
  * flagged as test-only production surface.
  */
@@ -30,44 +51,40 @@ const API_DIR = path.resolve(
   "../..",
 );
 
+/**
+ * Cwd-independent absolute launch vectors: `--import tsx` and the server
+ * entry must resolve from @exam/api's module tree even when a scenario
+ * overrides the child's cwd (the #688 hostile-.env fixture runs the child
+ * in a throwaway temp dir on purpose — the cwd is scenario surface, not a
+ * module-resolution input).
+ */
+const TSX_IMPORT_SPECIFIER = import.meta.resolve("tsx");
+const SERVER_ENTRY_PATH = path.join(API_DIR, "src", "server.ts");
+
 export interface SpawnedApiServer {
   /** OS pid of the node process running the API server. */
   pid: number;
   /**
-   * Bound port — always exactly the requested (or freshly selected
-   * candidate) port: readiness is owned by the spawned child, and a lost
-   * bind fails startup loudly instead of migrating ports (#724).
+   * Bound port — the ACTUAL port the child reported in its own listen
+   * record: exactly the requested explicit port, or the kernel-assigned
+   * port for ephemeral boots. Ownership is proven by the child itself (#724,
+   * #1119).
    */
   port: number;
   baseUrl: string;
   /** Resolves with the exit code / signal info when the process dies. */
   exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  /** Path of the child's private launch log (its stdout+stderr only). */
+  logFile: string;
+  /**
+   * The child's accumulated stdout+stderr (its private launch log). Only
+   * THIS child ever writes there, so it doubles as the ownership channel and
+   * the diagnostics source for caller-side assertions.
+   */
+  outputText: () => string;
 }
 
 export class HarnessError extends Error {}
-
-/**
- * Asks the kernel for a currently-free TCP port and releases it immediately.
- * CANDIDATE PORT SELECTION ONLY (#724): the returned number is NOT a
- * reservation — any other process may claim it before our child binds.
- * Ownership is never inferred from this value; a lost bind fails loud at
- * child startup (see {@link spawnApiServer}).
- */
-export async function grabFreePort(): Promise<number> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const probe = createServer();
-    probe.unref();
-    probe.once("error", rejectPromise);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      if (address === null || typeof address === "string") {
-        probe.close(() => rejectPromise(new HarnessError("bad probe address")));
-        return;
-      }
-      probe.close(() => resolvePromise(address.port));
-    });
-  });
-}
 
 /**
  * True iff the OS reports a live process with this pid. Note pid reuse is
@@ -113,6 +130,17 @@ async function probeHealth(baseUrl: string): Promise<HealthState> {
 }
 
 /**
+ * Unref'd bounded delay for races/polls: a losing race timer must not keep
+ * the event loop alive (TA-03/AC-04: no residual harness-owned timers).
+ */
+function unrefDelay(ms: number): Promise<null> {
+  return new Promise((resolvePromise) => {
+    const timer = plainSetTimeout(() => resolvePromise(null), ms);
+    timer.unref();
+  });
+}
+
+/**
  * Polls `probe()` until it returns a truthy value or the timeout elapses.
  * Condition-polling everywhere — no arbitrary sleeps-until-green.
  */
@@ -138,11 +166,17 @@ export async function waitUntil<T>(
 export interface SpawnApiServerOptions {
   databaseUrl: string;
   /**
-   * Requested bind port (restart parity: instance B replaces instance A's
-   * listener). The child binds exactly this port; if the bind is lost the
-   * startup fails loud — the port is never silently swapped (#724).
+   * Requested explicit bind port (restart parity: instance B replaces
+   * instance A's listener). The child binds exactly this port; if the bind
+   * is lost the startup fails loud — the port is never silently swapped
+   * (#724). When UNSET the child requests an ephemeral kernel-assigned bind
+   * (`TEST_API_BIND_PORT=0`) and reports the actual address (#1119).
    */
   port?: number;
+  /** Extra child env keys (closed whitelist additions, e.g. EMAIL_* terms). */
+  env?: Record<string, string> | undefined;
+  /** Overrides the child's cwd (hostile-.env scenario keeps its temp cwd). */
+  cwd?: string | undefined;
   deadlineScanIntervalMs?: number;
   heartbeatScanIntervalMs?: number;
   heartbeatTimeoutMs?: number;
@@ -150,26 +184,40 @@ export interface SpawnApiServerOptions {
 
 function buildChildEnv(
   opts: SpawnApiServerOptions,
-  port: number,
+  port: number | null,
 ): NodeJS.ProcessEnv {
+  // CLOSED whitelist (#688/#741 shape): the harness owns the child's whole
+  // profile — nothing ambient is inherited, so no developer `.env`, hostile
+  // cwd file, or parent-run topology variable can co-own the boot. The DB
+  // target is always the explicit TEST_DATABASE_URL; Redis stays off.
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    NODE_ENV: "test",
     APP_MODE: "test",
+    NODE_ENV: "test",
     HOST: "127.0.0.1",
-    APP_PORT: String(port),
     TEST_DATABASE_URL: opts.databaseUrl,
     RATE_LIMIT_DISABLED: "1",
+    EMAIL_ENABLED: "false",
+    REDIS_MODE: "off",
     DEADLINE_SCAN_INTERVAL_MS: String(opts.deadlineScanIntervalMs ?? 1000),
     HEARTBEAT_SCAN_INTERVAL_MS: String(opts.heartbeatScanIntervalMs ?? 1000),
     HEARTBEAT_TIMEOUT_MS: String(opts.heartbeatTimeoutMs ?? 15000),
+    ...opts.env,
   };
-  // Hermeticity: the resolver must take the explicit TEST_DATABASE_URL above,
-  // and no ambient Redis/email dependency may leak into the spawned instance.
-  delete env.DATABASE_URL;
-  delete env.REDIS_URL;
-  env.REDIS_MODE = "off";
-  delete env.EMAIL_ENABLED;
+  if (port === null) {
+    // Ephemeral: the kernel — the actual listener — allocates and holds the
+    // port; the child reports the bound address in its listen record.
+    env.TEST_API_BIND_PORT = "0";
+  } else {
+    env.APP_PORT = String(port);
+  }
+  // OWNERSHIP passthrough: the parent signs auth tokens with the SAME
+  // resolved secret; the child verifies them. The child does not own this
+  // value — it must match the caller's signer, so it is forwarded, not
+  // re-derived.
+  const parentJwtSecret = process.env.JWT_SECRET;
+  if (parentJwtSecret !== undefined && parentJwtSecret !== "") {
+    env.JWT_SECRET = parentJwtSecret;
+  }
   return env;
 }
 
@@ -187,23 +235,31 @@ function openServerLogStream(role: string): { fd: number; file: string } {
 
 interface ChildLaunch {
   child: ChildProcess;
-  port: number;
+  /** Explicit requested port, or null for an ephemeral kernel-assigned bind. */
+  port: number | null;
   logFile: string;
   exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
-function launchChild(opts: SpawnApiServerOptions, port: number): ChildLaunch {
-  // `node --import tsx src/server.ts` is the documented programmatic tsx
-  // invocation (Node >= 20.6). cwd=apps/api so both the bare specifier `tsx`
-  // and `src/server.ts` resolve against @exam/api's node_modules. This runs
-  // the REAL production entry — every plugin, including the deadline scanner
+function launchChild(
+  opts: SpawnApiServerOptions,
+  port: number | null,
+): ChildLaunch {
+  // `node --import tsx <server.ts>` runs the script in the DIRECT child
+  // (Node >= 20.6). Both vectors are absolute, so a scenario cwd override
+  // (hostile-.env fixture) cannot break module resolution. This runs the
+  // REAL production entry — every plugin, including the deadline scanner
   // interval and the audit lifecycle, boots identically to `pnpm dev`.
-  const { fd, file } = openServerLogStream(`p${port}`);
-  const child = spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
-    cwd: API_DIR,
-    env: buildChildEnv(opts, port),
-    stdio: ["ignore", fd, fd],
-  });
+  const { fd, file } = openServerLogStream(port === null ? "eph" : `p${port}`);
+  const child = spawn(
+    process.execPath,
+    ["--import", TSX_IMPORT_SPECIFIER, SERVER_ENTRY_PATH],
+    {
+      cwd: opts.cwd ?? API_DIR,
+      env: buildChildEnv(opts, port),
+      stdio: ["ignore", fd, fd],
+    },
+  );
   closeSync(fd); // inherited by the child; parent copy may be released
   const exitPromise = new Promise<{
     code: number | null;
@@ -239,29 +295,28 @@ async function childExitIfAny(
 ): Promise<ChildExit | null> {
   const raced = await Promise.race([
     exitPromise.then((exit) => ({ dead: exit })),
-    delay(0).then(() => null),
+    unrefDelay(0).then(() => null),
   ]);
   return raced === null ? null : raced.dead;
 }
 
+/** The child's listen record names the address IT bound (its private log). */
+const LISTEN_RECORD_RE = /Server listening at http:\/\/127\.0\.0\.1:(\d+)/;
+
 /**
- * The spawned child's OWN listen record: Fastify logs
- * `Server listening at http://127.0.0.1:{port}` to its stdout once the
- * kernel bind resolves (fastify's default listenTextResolver; HOST is pinned
- * to 127.0.0.1 by buildChildEnv). Only this child writes to launch.logFile,
- * so the record naming our port there proves THIS ChildProcess owns the
- * port — no foreign server can inject it. This record is the chosen
- * child-identity protocol (#724); matching it is correctness, not log
- * convenience. Format drift fails loud (readiness timeout carrying the log
- * path), never as a false accept.
+ * Extracts the actual bound port from the spawned child's OWN listen record.
+ * Only this child writes to launch.logFile, so the record proves THIS
+ * ChildProcess owns the port — no foreign server can inject it. This record
+ * is the chosen child-identity protocol (#724); for ephemeral boots it is
+ * also the actual-address report (#1119). Format drift fails loud
+ * (readiness timeout carrying the log path), never as a false accept.
  */
-function childReportedListening(logFile: string, port: number): boolean {
+function childReportedPort(logFile: string): number | null {
   try {
-    return readFileSync(logFile, "utf8").includes(
-      `Server listening at http://127.0.0.1:${port}`,
-    );
+    const match = readFileSync(logFile, "utf8").match(LISTEN_RECORD_RE);
+    return match ? Number(match[1]) : null;
   } catch {
-    return false; // no output yet
+    return null; // no output yet
   }
 }
 
@@ -277,13 +332,19 @@ function bindFailureHint(logFile: string): string {
   return "";
 }
 
+function bindModeDescription(launch: ChildLaunch): string {
+  return launch.port === null
+    ? "ephemeral kernel allocation (TEST_API_BIND_PORT=0)"
+    : `explicit bind :${launch.port}`;
+}
+
 function childDiedDuringStartupError(
   launch: ChildLaunch,
   exit: ChildExit,
   phase: string,
 ): HarnessError {
   return new HarnessError(
-    `api server child (pid ${launch.child.pid}) on :${launch.port} exited ${phase}: ${JSON.stringify(exit)}${bindFailureHint(launch.logFile)}; log: ${launch.logFile}`,
+    `api server child (pid ${launch.child.pid}) requesting ${bindModeDescription(launch)} exited ${phase}: ${JSON.stringify(exit)}${bindFailureHint(launch.logFile)}; log: ${launch.logFile}`,
   );
 }
 
@@ -295,26 +356,38 @@ function childDiedDuringStartupError(
  * Child exit/error is checked BEFORE every readiness probe, so a child that
  * dies (e.g. bind loss) fails startup immediately with full attribution —
  * it can never be masked by another process's healthy answer on the port.
+ *
+ * Returns the ACTUAL bound port from the child's own record: the
+ * kernel-assigned port for ephemeral boots, or — for explicit requests —
+ * the requested port, after asserting the child really bound it (a masked
+ * projection defect fails loud here, not as a wrong-port test).
  */
 async function awaitChildReady(
   launch: ChildLaunch,
   timeoutMs: number,
-): Promise<void> {
-  const baseUrl = `http://127.0.0.1:${launch.port}`;
+): Promise<number> {
   const deadline = Date.now() + timeoutMs;
+  let reportedPort: number | null = null;
   for (;;) {
     const exit = await childExitIfAny(launch.exitPromise);
     if (exit !== null) {
       throw childDiedDuringStartupError(launch, exit, "before readiness");
     }
-    if (childReportedListening(launch.logFile, launch.port)) break;
+    reportedPort = childReportedPort(launch.logFile);
+    if (reportedPort !== null) break;
     if (Date.now() >= deadline) {
       throw new HarnessError(
-        `api server child (pid ${launch.child.pid}) never reported listening on :${launch.port} within ${timeoutMs}ms; log: ${launch.logFile}`,
+        `api server child (pid ${launch.child.pid}) never reported listening (${bindModeDescription(launch)}) within ${timeoutMs}ms; log: ${launch.logFile}`,
       );
     }
     await delay(100);
   }
+  if (launch.port !== null && reportedPort !== launch.port) {
+    throw new HarnessError(
+      `api server child (pid ${launch.child.pid}) reported listening on :${reportedPort} instead of the test-owned :${launch.port} — a non-APP_PORT authority owns the bind (profile/port projection defect); log: ${launch.logFile}`,
+    );
+  }
+  const baseUrl = `http://127.0.0.1:${reportedPort}`;
   for (;;) {
     const exit = await childExitIfAny(launch.exitPromise);
     if (exit !== null) {
@@ -324,10 +397,10 @@ async function awaitChildReady(
         "after listening but before answering /api/health",
       );
     }
-    if ((await probeHealth(baseUrl)) === "ok") return;
+    if ((await probeHealth(baseUrl)) === "ok") return reportedPort;
     if (Date.now() >= deadline) {
       throw new HarnessError(
-        `api server child (pid ${launch.child.pid}) owns :${launch.port} but /api/health never answered within ${timeoutMs}ms; log: ${launch.logFile}`,
+        `api server child (pid ${launch.child.pid}) owns :${reportedPort} but /api/health never answered within ${timeoutMs}ms; log: ${launch.logFile}`,
       );
     }
     await delay(150);
@@ -339,20 +412,39 @@ const STARTUP_BUDGET_MS = 45_000;
 
 /**
  * Spawns a real API server child process and waits for OWNED readiness
- * (#724): the spawned child itself must prove it bound the port (its
- * private stdout listen record) and answer `/api/health` — a healthy
- * foreign server on the port never satisfies startup. Port contract: the
- * child binds exactly the requested (or freshly selected candidate) port;
- * a lost bind (EADDRINUSE) fails startup loudly with the child's exit
- * attribution — there is no silent port migration.
+ * (#724, #1119): the spawned child itself must prove it bound the port (its
+ * private stdout listen record) and answer `/api/health` — a healthy foreign
+ * server on the port never satisfies startup.
+ *
+ * Port contract: with an explicit `port` the child binds exactly it; a lost
+ * bind (EADDRINUSE) fails startup loudly with the child's exit attribution —
+ * there is no silent port migration. Without `port`, the kernel assigns at
+ * the child's own `listen(0)` and the reported address is the contract.
+ *
+ * Failure recovery: a launch whose readiness fails is killed and its exit is
+ * AWAITED before the error rethrows, so a failed boot never leaks a live
+ * child process.
  */
 export async function spawnApiServer(
   opts: SpawnApiServerOptions,
 ): Promise<SpawnedApiServer> {
-  const port = opts.port ?? (await grabFreePort());
-  const launch = launchChild(opts, port);
+  const launch = launchChild(opts, opts.port ?? null);
   try {
-    await awaitChildReady(launch, STARTUP_BUDGET_MS);
+    const actualPort = await awaitChildReady(launch, STARTUP_BUDGET_MS);
+    return {
+      pid: launch.child.pid!,
+      port: actualPort,
+      baseUrl: `http://127.0.0.1:${actualPort}`,
+      exitPromise: launch.exitPromise,
+      logFile: launch.logFile,
+      outputText: () => {
+        try {
+          return readFileSync(launch.logFile, "utf8");
+        } catch {
+          return "";
+        }
+      },
+    };
   } catch (err) {
     // Never leak a launch whose readiness failed; surface the precise
     // startup error (child exit / bind attribution), not cleanup noise.
@@ -365,11 +457,87 @@ export async function spawnApiServer(
     }
     throw err;
   }
+}
+
+/** Result of a bounded graceful stop — the child's OWN exit facts. */
+export interface GracefulStopResult {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** Wall time from the SIGTERM dispatch to the OBSERVED exit event. */
+  exitAfterTermMs: number;
+  /** True iff the SIGKILL escalation was needed to obtain the exit. */
+  escalatedToKill: boolean;
+}
+
+export interface StopGracefullyOptions {
+  /**
+   * Scenario barrier: runs after readiness, BEFORE the SIGTERM is dispatched
+   * (e.g. establish the #1055 blocked-backend precondition), so exit
+   * measurement covers only the shutdown window.
+   */
+  beforeStop?: (() => Promise<void>) | undefined;
+  /** Budget for the natural (SIGTERM) exit. Default 10s. */
+  termBudgetMs?: number | undefined;
+  /** Budget for confirming the exit after the SIGKILL escalation. Default 10s. */
+  killBudgetMs?: number | undefined;
+}
+
+/**
+ * Graceful stop with exit CAUSALITY (TA-06, #1119):
+ *   1. optional scenario barrier (`beforeStop`),
+ *   2. SIGTERM, then AWAIT the child's exit event within `termBudgetMs`,
+ *   3. on term timeout (timeout ≠ exit) escalate to SIGKILL and AWAIT the
+ *      exit within `killBudgetMs`,
+ *   4. an exit that is still unconfirmed THROWS — the caller must surface
+ *      the failure and must NOT release dependent resources (schema DROP).
+ *
+ * `kill()` returning is never treated as exit proof; the exit event is. The
+ * harness never drops the caller-owned schema — the caller runs its cleanup
+ * only after this settles (success or failure).
+ */
+export async function stopGracefully(
+  server: SpawnedApiServer,
+  opts: StopGracefullyOptions = {},
+): Promise<GracefulStopResult> {
+  const termBudgetMs = opts.termBudgetMs ?? 10_000;
+  const killBudgetMs = opts.killBudgetMs ?? 10_000;
+  await opts.beforeStop?.();
+  const termAt = Date.now();
+  try {
+    process.kill(server.pid, "SIGTERM");
+  } catch {
+    // Already dead — the exit await below observes the recorded exit.
+  }
+  let exit: ChildExit | null = await Promise.race([
+    server.exitPromise.then((e) => e),
+    unrefDelay(termBudgetMs).then(() => null),
+  ]);
+  let escalated = false;
+  if (exit === null) {
+    // Term budget elapsed: timeout is NOT exit. Escalate and re-verify.
+    escalated = true;
+    try {
+      process.kill(server.pid, "SIGKILL");
+    } catch {
+      /* exited in the gap — the await below settles on the recorded exit */
+    }
+    exit = await Promise.race([
+      server.exitPromise.then((e) => e),
+      unrefDelay(killBudgetMs).then(() => null),
+    ]);
+  }
+  if (exit === null) {
+    // ExitUnconfirmed: keep the failure loud and attributable; the caller
+    // must NOT proceed to dependent-resource cleanup on this path.
+    throw new HarnessError(
+      `api server child (pid ${server.pid}) on :${server.port} did not confirm exit within ${termBudgetMs}ms SIGTERM + ${killBudgetMs}ms SIGKILL budgets — refusing to treat it as stopped; log: ${server.logFile}`,
+    );
+  }
   return {
-    pid: launch.child.pid!,
-    port: launch.port,
-    baseUrl: `http://127.0.0.1:${launch.port}`,
-    exitPromise: launch.exitPromise,
+    code: exit.code,
+    signal: exit.signal,
+    exitAfterTermMs: Date.now() - termAt,
+    escalatedToKill: escalated,
   };
 }
 
@@ -379,6 +547,9 @@ export async function spawnApiServer(
  *   1. the child's own exit event resolves,
  *   2. the OS reports the pid gone,
  *   3. the former health endpoint refuses connections.
+ * The health-refused wait is the RESTART contract (the next boot must be
+ * able to rebind the port); process exit alone does not imply the kernel has
+ * released the listening socket for a new bind race.
  */
 export async function killHard(server: SpawnedApiServer): Promise<void> {
   try {
@@ -386,8 +557,11 @@ export async function killHard(server: SpawnedApiServer): Promise<void> {
   } catch {
     // already gone — fall through to the proof phase
   }
-  await Promise.race([server.exitPromise, delay(5000)]);
-  if (isProcessAlive(server.pid)) {
+  const exited = await Promise.race([
+    server.exitPromise.then((e) => e),
+    unrefDelay(5000).then(() => null),
+  ]);
+  if (exited === null || isProcessAlive(server.pid)) {
     throw new HarnessError(
       `old api server pid ${server.pid} still alive after SIGKILL`,
     );

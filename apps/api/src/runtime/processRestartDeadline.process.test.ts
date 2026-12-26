@@ -12,7 +12,6 @@ import {
   setupApiTestDatabaseFromEnv,
 } from "../routes/testDatabase.js";
 import {
-  grabFreePort,
   healthState,
   isProcessAlive,
   killHard,
@@ -577,8 +576,11 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
 
   it("A: restart BEFORE deadline preserves attempt identity, answers, and exact deadline", async () => {
     try {
-      const firstPort = await grabFreePort();
-      const serverA = await boot({ port: firstPort, databaseUrl: workerUrl });
+      // #1119 T1: instance A owns a kernel-assigned port (the child itself
+      // binds via TEST_API_BIND_PORT=0 — no probe-release window); the
+      // restart-parity contract is preserved by instance B explicitly
+      // rebinding A's exact port after killHard proved the death.
+      const serverA = await boot({ databaseUrl: workerUrl });
       const candidate = await createCandidateFixture(
         db,
         orgId,
@@ -648,7 +650,10 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
       await killHard(serverA);
       expect(isProcessAlive(pidA)).toBe(false);
 
-      const serverB = await boot({ port: firstPort, databaseUrl: workerUrl });
+      const serverB = await boot({
+        port: serverA.port,
+        databaseUrl: workerUrl,
+      });
       expect(serverB.pid).not.toBe(pidA);
       const version = await call(
         serverB.baseUrl,
@@ -726,8 +731,8 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
 
   it("B: API down ACROSS deadline → converges once after restart; late saves rejected", async () => {
     try {
-      const portB = await grabFreePort();
-      const serverA = await boot({ port: portB, databaseUrl: workerUrl });
+      // #1119 T1: A owns a kernel-assigned port; B rebinds it exactly.
+      const serverA = await boot({ databaseUrl: workerUrl });
       const candidate = await createCandidateFixture(
         db,
         orgId,
@@ -788,7 +793,10 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
       // immunity: any non-listening classification passes).
       expect(await healthState(serverA.baseUrl)).not.toBe("ok");
 
-      const serverB = await boot({ port: portB, databaseUrl: workerUrl });
+      const serverB = await boot({
+        port: serverA.port,
+        databaseUrl: workerUrl,
+      });
       const readyAtMs = Date.now();
 
       // Duplicate-effects adversary: burst candidate traffic DURING convergence.
@@ -884,9 +892,8 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
         heartbeatTimeoutMs: 3000,
         heartbeatScanIntervalMs: SCAN_INTERVAL_MS,
       };
-      const portC = await grabFreePort();
+      // #1119 T1: A owns a kernel-assigned port; B rebinds it exactly.
       const serverA = await boot({
-        port: portC,
         databaseUrl: workerUrl,
         ...heavyHeartbeat,
       });
@@ -965,7 +972,10 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
 
       // Fresh process boots against ALREADY-OVERDUE disrupted state (startup
       // catch-up comes purely from the regular interval scanner).
-      const serverB = await boot({ port: portC, databaseUrl: workerUrl });
+      const serverB = await boot({
+        port: serverA.port,
+        databaseUrl: workerUrl,
+      });
       const readyAtMs = Date.now();
       const enrollmentRows = await db
         .select()

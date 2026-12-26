@@ -36,7 +36,6 @@ import {
   setupApiTestDatabaseFromEnv,
 } from "./testDatabase.js";
 import {
-  grabFreePort,
   killHard,
   spawnApiServer,
   isProcessAlive,
@@ -251,8 +250,8 @@ workerDbDescribe(TITLE, () => {
     c1 = await createCandidateFixture(db, orgId, `adp1-${Date.now()}`);
     c2 = await createCandidateFixture(db, orgId, `adp2-${Date.now()}`);
 
+    // #1119 T1: kernel-assigned ephemeral bind (no probe-release window).
     const bootstrap = await spawnApiServer({
-      port: await grabFreePort(),
       databaseUrl: workerUrl,
     });
     try {
@@ -286,8 +285,8 @@ workerDbDescribe(TITLE, () => {
   }, 30_000);
 
   async function boot(): Promise<SpawnedApiServer> {
+    // #1119 T1: kernel-assigned ephemeral bind (no probe-release window).
     const server = await spawnApiServer({
-      port: await grabFreePort(),
       databaseUrl: workerUrl,
     });
     live.push(server);
