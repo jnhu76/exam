@@ -205,13 +205,13 @@ export async function getIsolatedTestDb(namespace: string): Promise<{
         `dropping schema ${schemaName} failed (residue is traceable by name): ${String(outcome.dropError)}`,
       );
     }
-    return new Error(`cleanupStrict: ${parts.join("; ")}`);
+    return new Error(`cleanup failed: ${parts.join("; ")}`);
   };
   const dispose = async (strict: boolean): Promise<void> => {
     const outcome = await runDispose();
     const failure = cleanupFailure(outcome);
     if (failure === null) return;
-    if (strict) throw failure;
+    if (strict) throw new Error(`cleanupStrict: ${failure.message}`);
     process.stderr.write(`[testDb] WARN: ${failure.message}\n`);
   };
 

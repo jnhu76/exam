@@ -208,7 +208,7 @@ async function runServerLifecycle(
     // (F3/INV-05) — exit-confirmed or never-created. No proof means the
     // schema is KEPT. The schema drop is STRICT: a release failure must not
     // be swallowed (INV-06), and it must never mask the original boot error.
-    if (releaseProofFor(err) !== null) {
+    if (!options.iso && releaseProofFor(err) !== null) {
       try {
         await iso.cleanupStrict();
       } catch (cleanupErr) {

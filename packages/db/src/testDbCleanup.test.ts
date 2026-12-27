@@ -185,11 +185,13 @@ beforeAll(async () => {
       await admin
         .unsafe(`DROP DATABASE IF EXISTS ${quoteIdent(E2E_GUARD_DB)}`)
         .catch(() => {});
+      e2eDbCreatedByThisRun = false;
     }
     if (sweepDbCreatedByThisRun) {
       await admin
         .unsafe(`DROP DATABASE IF EXISTS ${quoteIdent(SWEEP_DB)}`)
         .catch(() => {});
+      sweepDbCreatedByThisRun = false;
     }
     throw err;
   } finally {

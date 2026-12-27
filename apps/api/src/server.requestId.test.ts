@@ -139,12 +139,11 @@ async function bootProductionServer(
       },
     });
   } catch (err) {
-    // Boot failed. Release gate (R4/INV-05): the harness types the child's
-    // fate on the error — `exitConfirmed === false` (exit unproven) KEEPS
-    // the schema; anything else (exit observed / process never created)
-    // authorizes the strict release. This catch owns the #1116 P2-01 leak
-    // regression (EADDRINUSE used to strand the schema); a release failure
-    // is chained, never masking the boot error.
+    // Boot failed. Release gate (F3/INV-05): release needs POSITIVE proof
+    // from the harness (exit-confirmed / never-created); missing proof is
+    // default deny and KEEPS the schema. This catch owns the #1116 P2-01
+    // leak regression (EADDRINUSE used to strand the schema); a release
+    // failure is chained, never masking the boot error.
     if (isReleaseAuthorized(err)) {
       try {
         await iso.cleanupStrict();

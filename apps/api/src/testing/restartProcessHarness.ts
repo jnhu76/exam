@@ -657,18 +657,15 @@ export async function awaitChildReady(
   // Phase 1: the child's OWN listen record names the bound port.
   let reportedPort: number | null = null;
   for (;;) {
-    const spawnFailure = await Promise.race([
-      launch.spawnFailurePromise.then((err) => ({
-        kind: "spawn" as const,
-        err,
-      })),
-      delay(0).then(() => null),
-    ]);
+    const spawnFailure = await raceUntilSettledOrTimeout(
+      launch.spawnFailurePromise,
+      0,
+    );
     if (spawnFailure !== null) {
       // The process was never created: no exit event will ever arrive and no
       // record can ever be written — fail fast, never spin out the budget.
       const err = new HarnessError(
-        `api server child requesting ${bindModeDescription(launch)} was never created (spawn failed: ${String(spawnFailure.err)})`,
+        `api server child requesting ${bindModeDescription(launch)} was never created (spawn failed: ${String(spawnFailure.settled)})`,
       );
       err.releaseProof = { kind: "never-created" };
       throw err;
@@ -1127,6 +1124,17 @@ async function performStopGracefully(
     };
   }
   await opts.beforeStop?.();
+  // F4 boundary: the child may have exited while beforeStop ran — re-read
+  // the exit fact before dispatching any signal to a possibly-recycled pid.
+  const exitedDuringBarrier = await settledExitOf(server);
+  if (exitedDuringBarrier !== null) {
+    return {
+      code: exitedDuringBarrier.code,
+      signal: exitedDuringBarrier.signal,
+      exitAfterTermMs: 0,
+      escalatedToKill: false,
+    };
+  }
   const outcome = await runStopSequence(
     {
       sendSignal: (signal) => {
