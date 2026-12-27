@@ -5,7 +5,6 @@ import examRoutes from "../exam.js";
 import attemptRoutes from "../attempts.js";
 import { schema } from "@exam/db/schema/pg";
 import { createAuditLogTestRepo } from "@exam/db/testHelpers/auditLogTestRepo";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import type { RequestContext, Role } from "@exam/domain";
 import {
   buildExamPayload,
@@ -46,7 +45,7 @@ describe("attempt routes", () => {
     // Shared-file orgs are cleaned here (their slugs use the shared prefix,
     // so the per-test stale sweep below never touches them).
     for (const org of [shared, foreign]) {
-      if (org) await cleanupOrganizationTestData(ctx.db, org.orgId);
+      if (org) await ctx.cleanupOrganizationData(org.orgId);
     }
     await ctx.cleanup();
   });
@@ -105,7 +104,7 @@ describe("attempt routes", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${TIMELINE_TEST_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 
@@ -116,7 +115,7 @@ describe("attempt routes", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${TIMELINE_TEST_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 

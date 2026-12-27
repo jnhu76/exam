@@ -259,9 +259,9 @@ async function waitFor(
   timeoutMs = 8000,
   intervalMs = 50,
 ): Promise<void> {
-  const start = Date.now();
+  const start = performance.now();
   while (!predicate()) {
-    if (Date.now() - start > timeoutMs) {
+    if (performance.now() - start > timeoutMs) {
       throw new Error("waitFor timed out");
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
@@ -448,7 +448,7 @@ describe("shared Redis rate limit (integration)", () => {
     });
 
     it("required: unreachable Redis fails startup deterministically (bounded, not a test timeout)", async () => {
-      const started = Date.now();
+      const started = performance.now();
       let thrown: unknown;
       try {
         await buildApp({
@@ -463,7 +463,7 @@ describe("shared Redis rate limit (integration)", () => {
       }
       expect(thrown).toBeInstanceOf(RuntimeConfigError);
       expect((thrown as Error).message).toMatch(/required/);
-      expect(Date.now() - started).toBeLessThan(3000);
+      expect(performance.now() - started).toBeLessThan(3000);
     });
   });
 

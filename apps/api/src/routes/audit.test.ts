@@ -7,7 +7,6 @@ import authRoutes from "./auth.js";
 import auditRoutes from "./audit.js";
 import { buildTestApp } from "./testHelpers.js";
 import { schema } from "@exam/db/schema/pg";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { executeInTransaction } from "@exam/db/types";
 import type { RequestContext } from "@exam/domain";
 import { CANDIDATE_DISPLAY_PLACEHOLDER } from "@exam/domain";
@@ -1047,7 +1046,7 @@ describe("audit log baseline (S06-lite)", () => {
         await ctx.db
           .delete(schema.auditLogs)
           .where(eq(schema.auditLogs.targetId, targetId));
-        await cleanupOrganizationTestData(ctx.db, otherOrgId);
+        await ctx.cleanupOrganizationData(otherOrgId);
       }
     });
 

@@ -144,19 +144,27 @@ export async function setupApiTestDatabaseFromEnv(options?: {
   );
 }
 
+/**
+ * Single-execution close with a shared outcome: concurrent/repeated callers
+ * observe the same promise, and a failed close stays failed (never converted
+ * into a later success).
+ */
+function createSharedClose(run: () => Promise<void>): () => Promise<void> {
+  let shared: Promise<void> | undefined;
+  return () => {
+    shared ??= run();
+    return shared;
+  };
+}
+
 /** Build the unified handle around a Phase 3A worker-DB handle. */
 function wrapWorkerHandle(worker: WorkerDatabaseHandle): ApiTestDatabaseHandle {
-  let closed = false;
   return {
     mode: "worker-database",
     databaseUrl: worker.databaseUrl,
     schemaName: undefined,
     resetPostgres: () => worker.resetPostgres(),
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      await worker.close();
-    },
+    close: createSharedClose(() => worker.close()),
   };
 }
 
@@ -175,12 +183,13 @@ interface FileSchemaIsoLike {
   schemaName: string | undefined;
   databaseUrl: string;
   cleanup: () => Promise<void>;
+  cleanupStrict?: () => Promise<void>;
 }
 function wrapFileSchemaIso(
   iso: FileSchemaIsoLike,
   fallbackBaseUrl: string,
 ): ApiTestDatabaseHandle {
-  let closed = false;
+  const runStrict = iso.cleanupStrict ?? iso.cleanup;
   return {
     mode: "file-schema",
     // File-schema callers connect to the base URL (the schema is selected
@@ -190,10 +199,6 @@ function wrapFileSchemaIso(
     resetPostgres: async () => {
       /* no-op in file-schema mode */
     },
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      await iso.cleanup();
-    },
+    close: createSharedClose(runStrict),
   };
 }

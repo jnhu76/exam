@@ -55,20 +55,6 @@ function makeLogger(): RuntimeLogger & { messages: string[] } {
   };
 }
 
-async function waitFor(
-  predicate: () => boolean,
-  timeoutMs = 2000,
-  intervalMs = 10,
-): Promise<void> {
-  const start = Date.now();
-  while (!predicate()) {
-    if (Date.now() - start > timeoutMs) {
-      throw new Error("waitFor timed out");
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-}
-
 function config(overrides: Partial<RedisConfig> = {}): RedisConfig {
   return {
     mode: "optional",
@@ -325,52 +311,69 @@ describe("RedisRuntime lifecycle", () => {
   });
 
   it("command failure degrades; a successful bounded probe restores ready", async () => {
-    const client = new FakeClient();
-    const logger = makeLogger();
-    const runtime = new RedisRuntime({
-      config: config({ startupTimeoutMs: 500 }),
-      logger,
-      clientFactory: () => client,
-      probeIntervalMs: 10,
-    });
-    await runtime.start();
-    client.emit("ready");
-    expect(runtime.state).toBe("ready");
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      const logger = makeLogger();
+      const runtime = new RedisRuntime({
+        config: config({ startupTimeoutMs: 500 }),
+        logger,
+        clientFactory: () => client,
+        probeIntervalMs: 10,
+      });
+      await runtime.start();
+      client.emit("ready");
+      expect(runtime.state).toBe("ready");
 
-    // Command failure while the transport stays "ready" → logical degraded.
-    client.status = "ready";
-    runtime.noteRedisCommandError();
-    expect(runtime.state).toBe("degraded");
-    expect(runtime.degradedReason).toBe("command_failure");
-    expect(logger.messages).toContain("redis.unavailable");
+      // Command failure while the transport stays "ready" → logical degraded.
+      client.status = "ready";
+      runtime.noteRedisCommandError();
+      expect(runtime.state).toBe("degraded");
+      expect(runtime.degradedReason).toBe("command_failure");
+      expect(logger.messages).toContain("redis.unavailable");
 
-    // The background PING probe succeeds → explicit recovery.
-    await waitFor(() => runtime.state === "ready");
-    expect(logger.messages).toContain("redis.recovered");
-    expect(runtime.shouldUseRedis()).toBe(true);
-    await runtime.close();
+      // The background PING probe succeeds → explicit recovery ON the timer.
+      expect(runtime.state).toBe("degraded");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(runtime.state).toBe("ready");
+      expect(logger.messages).toContain("redis.recovered");
+      expect(runtime.shouldUseRedis()).toBe(true);
+      await runtime.close();
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it("degraded runtime stays degraded while probes keep failing", async () => {
-    const client = new FakeClient();
-    client.pingError = new Error("ECONNREFUSED");
-    const logger = makeLogger();
-    const runtime = new RedisRuntime({
-      config: config({ startupTimeoutMs: 500 }),
-      logger,
-      clientFactory: () => client,
-      probeIntervalMs: 10,
-    });
-    await runtime.start();
-    client.emit("ready");
-    runtime.noteRedisCommandError();
-    expect(runtime.state).toBe("degraded");
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      client.pingError = new Error("ECONNREFUSED");
+      const logger = makeLogger();
+      const runtime = new RedisRuntime({
+        config: config({ startupTimeoutMs: 500 }),
+        logger,
+        clientFactory: () => client,
+        probeIntervalMs: 10,
+      });
+      await runtime.start();
+      client.emit("ready");
+      runtime.noteRedisCommandError();
+      expect(runtime.state).toBe("degraded");
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(runtime.state).toBe("degraded");
-    expect(runtime.degradedReason).toBe("command_failure");
-    expect(logger.messages).not.toContain("redis.recovered");
-    await runtime.close();
+      // Drive several failing probe ticks deterministically; each re-arms.
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(runtime.state).toBe("degraded");
+      expect(runtime.degradedReason).toBe("command_failure");
+      expect(logger.messages).not.toContain("redis.recovered");
+      await runtime.close();
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it("pingLatency doubles as an explicit probe: success while degraded restores ready", async () => {
@@ -460,21 +463,38 @@ describe("RedisRuntime lifecycle", () => {
   });
 
   it("close() does not hang when quit never resolves (bounded race)", async () => {
-    const client = new FakeClient();
-    client.quit = () => new Promise<never>(() => {});
-    const runtime = new RedisRuntime({
-      config: config({ startupTimeoutMs: 500 }),
-      logger: makeLogger(),
-      clientFactory: () => client,
-      closeTimeoutMs: 50,
-    });
-    await runtime.start();
-    client.emit("ready");
-    const started = Date.now();
-    await runtime.close();
-    expect(Date.now() - started).toBeLessThan(1000);
-    expect(runtime.state).toBe("closing");
-    expect(client.disconnectCalls).toBe(1);
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      client.quit = () => {
+        client.quitCalls += 1;
+        return new Promise<never>(() => {});
+      };
+      const runtime = new RedisRuntime({
+        config: config({ startupTimeoutMs: 500 }),
+        logger: makeLogger(),
+        clientFactory: () => client,
+        closeTimeoutMs: 50,
+      });
+      await runtime.start();
+      client.emit("ready");
+      let closed = false;
+      const closePromise = runtime.close().then(() => {
+        closed = true;
+      });
+      await vi.advanceTimersByTimeAsync(49);
+      expect(closed).toBe(false);
+      expect(runtime.state).toBe("closing");
+      await vi.advanceTimersByTimeAsync(1);
+      await closePromise;
+      expect(closed).toBe(true);
+      expect(client.quitCalls).toBe(1);
+      expect(runtime.state).toBe("closing");
+      expect(client.disconnectCalls).toBe(1);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it("close() is safe from every state (connecting, degraded, end)", async () => {

@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
-import Fastify, { type FastifyLoggerOptions } from "fastify";
+import Fastify, {
+  type FastifyLoggerOptions,
+  type FastifyPluginAsync,
+} from "fastify";
 import fastifyCookie from "@fastify/cookie";
 import fp from "fastify-plugin";
-import type { FastifyPluginAsync } from "fastify";
+import { drizzle } from "drizzle-orm/postgres-js";
 import authPlugin from "../plugins/auth.js";
 import authzScopedPlugin from "../plugins/authz.js";
 import rateLimitPlugin from "../plugins/rateLimit.js";
@@ -15,7 +18,7 @@ import { setupErrorHandler } from "../plugins/errors.js";
 import setupSecurity from "../plugins/security.js";
 import admissionClearancePortPlugin from "../plugins/admissionClearancePort.js";
 import { hashPassword } from "@exam/auth/password";
-import { createDatabase } from "@exam/db/database";
+import { createDatabase, type DatabaseConnection } from "@exam/db/database";
 import type { CreatePostgresDatabaseOptions } from "@exam/db/postgres";
 import { migratePostgres } from "@exam/db/postgres";
 import { schema, type AssignableRole } from "@exam/db/schema/pg";
@@ -35,13 +38,41 @@ import { createCandidateFieldRepo } from "@exam/db/repository/candidateFieldRepo
 import {
   setupIsolatedTestDb,
   isTestDbIsolationEnabled,
+  type IsolatedTestDb,
 } from "@exam/db/testIsolation";
+import { cleanupOrganizationTestData as cleanupOrganizationTree } from "@exam/db/testCleanup";
 import { truncateBusinessTables } from "@exam/db/testWorkerDatabase";
 import {
   setupApiTestDatabaseFromEnv,
   isWorkerDatabaseMode,
   type ApiTestDatabaseHandle,
 } from "./testDatabase.js";
+import {
+  FixtureLifecycle,
+  FixtureLifecycleError,
+  FixtureQuiescenceBlockedError,
+  FixtureReleaseBlockedError,
+  FixtureResourceRegistry,
+  summarizeResourceRelease,
+  type QuiescenceProof,
+  type ReleaseOutcome,
+  type ResourceReleaseRecord,
+} from "../testing/fixtureLifecycle.js";
+import { wrapSqlClientForLifecycle } from "../testing/fixtureSqlTracking.js";
+import {
+  createFixtureAppPlugin,
+  createFixtureAppTracker,
+  type FixtureAppTracker,
+} from "../testing/fixtureAppPlugin.js";
+import {
+  getAbandonedLoopWork,
+  subscribeLoopWorkChanges,
+} from "../lib/loopShutdown.js";
+import {
+  getFixturePreparationCounters,
+  recordFixturePreparationStep,
+  traceFixtureEvent,
+} from "../testing/fixtureInstrumentation.js";
 
 /**
  * The DB connection budget the test harness composes with — the SAME values
@@ -160,7 +191,7 @@ export interface TestContext {
   app: ReturnType<typeof Fastify>;
   db: Database;
   conn: Awaited<ReturnType<typeof createDatabase>>;
-  cleanup: () => Promise<void>;
+  cleanup: (options?: { timeoutMs?: number }) => Promise<void>;
   org: TestOrganization;
   admin: TestUser;
   candidate: TestUser;
@@ -169,20 +200,934 @@ export interface TestContext {
   setNow: (now: Date | null) => void;
   drainAuditWrites: () => Promise<AuditDrainResult>;
   drainAuditWritesStrict: () => Promise<void>;
+  /** Fixture topology selected for this context. */
+  topology: FixtureTopology;
+  /** Owned isolated schema name (undefined in worker/shared topology). */
+  schemaName: string | undefined;
+  /** Lifecycle authority owning admission, work tracking and quiescence. */
+  lifecycle: FixtureLifecycle;
+  /** Close admission and wait for a quiescence proof (bounded). */
+  quiesce: (options?: { timeoutMs?: number }) => Promise<QuiescenceProof>;
+  /**
+   * Run a destructive reset only after proving quiescence. The callback
+   * receives the fixture-owned raw database capability; the capability is not
+   * reachable outside a quiescence-gated reset.
+   */
+  withQuiescentReset: <T>(
+    label: string,
+    operation: (reset: {
+      db: Database;
+      proof: QuiescenceProof;
+    }) => Promise<T> | T,
+    options?: { timeoutMs?: number },
+  ) => Promise<T>;
+  /** Quiescence-gated organization tree cleanup (FK-safe, org-isolated). */
+  cleanupOrganizationData: (
+    orgId: string,
+    options?: { timeoutMs?: number },
+  ) => Promise<void>;
+}
+
+type SeedResult = Awaited<ReturnType<typeof seed>>;
+type FixtureTopology = "file-schema" | "worker-database" | "shared";
+
+const DEFAULT_FIXTURE_WAIT_TIMEOUT_MS = 10_000;
+
+export class FixtureInitializationError extends Error {
+  readonly code = "FIXTURE_INITIALIZATION";
+  readonly cleanupOutcome: ReleaseOutcome;
+  constructor(primary: unknown, cleanupOutcome: ReleaseOutcome) {
+    const cleanupText = cleanupOutcome.error
+      ? `; cleanup failures: ${cleanupOutcome.error.message}`
+      : "";
+    super(
+      `fixture initialization failed: ${describeError(primary)}${cleanupText}`,
+    );
+    this.name = "FixtureInitializationError";
+    this.cause = primary;
+    this.cleanupOutcome = cleanupOutcome;
+  }
+  get releaseRecords(): readonly ResourceReleaseRecord[] {
+    return this.cleanupOutcome.records;
+  }
+}
+
+function describeError(err: unknown): string {
+  if (err instanceof Error) return `${err.name}: ${err.message}`;
+  return String(err);
+}
+
+export interface FixtureSeededIdentity {
+  org: TestOrganization;
+  admin: TestUser;
+  candidate: TestUser;
+  adminToken: string;
+  candidateToken: string;
+}
+
+/**
+ * Injectable runtime boundary for fixture assembly. Production test helpers
+ * use {@link apiFixtureRuntime}; fault-injection tests wrap individual
+ * operations to exercise init/cleanup failure paths without duplicating the
+ * fixture implementation.
+ */
+export interface ApiFixtureRuntime {
+  setupIsolatedSchema(options: {
+    namespace: string;
+    databaseUrl: string;
+  }): Promise<IsolatedTestDb>;
+  setupWorkerAdapter(options: {
+    namespace: string;
+    databaseUrl?: string;
+  }): Promise<ApiTestDatabaseHandle>;
+  createDatabase(
+    databaseUrl?: string,
+    searchPath?: string,
+    options?: CreatePostgresDatabaseOptions,
+  ): Promise<DatabaseConnection>;
+  migratePostgres(
+    db: Database,
+    options?: { migrationsSchema?: string },
+  ): Promise<void>;
+  seed(
+    db: Database,
+    hashFn: (password: string) => Promise<string>,
+  ): Promise<SeedResult>;
+  ready(app: FastifyInstance): Promise<void>;
+  closeApp(app: FastifyInstance): Promise<void>;
+  prepareSeededIdentity(args: {
+    db: Database;
+    seedResult: SeedResult;
+    jwtSecret: string;
+  }): Promise<FixtureSeededIdentity>;
+}
+
+export const apiFixtureRuntime: ApiFixtureRuntime = {
+  setupIsolatedSchema(options) {
+    return setupIsolatedTestDb(options);
+  },
+  setupWorkerAdapter(options) {
+    return setupApiTestDatabaseFromEnv(options);
+  },
+  createDatabase(databaseUrl, searchPath, options) {
+    return createDatabase(databaseUrl, searchPath, options);
+  },
+  async migratePostgres(db, options) {
+    recordFixturePreparationStep("migrate");
+    await migratePostgres(db, options);
+  },
+  async seed(db, hashFn) {
+    recordFixturePreparationStep("seed");
+    return seed(db, hashFn);
+  },
+  ready(app) {
+    return app.ready();
+  },
+  closeApp(app) {
+    return app.close();
+  },
+  async prepareSeededIdentity({ db, seedResult, jwtSecret }) {
+    const orgRows = await db
+      .select()
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, seedResult.orgId));
+    const org = orgRows[0];
+    if (!org) {
+      throw new Error(`seed identity missing organization ${seedResult.orgId}`);
+    }
+    const adminRows = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, seedResult.users.adminId));
+    const admin = adminRows[0];
+    if (!admin) {
+      throw new Error(
+        `seed identity missing admin ${seedResult.users.adminId}`,
+      );
+    }
+    const candidateRows = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, seedResult.users.candidateId));
+    const candidate = candidateRows[0];
+    if (!candidate) {
+      throw new Error(
+        `seed identity missing candidate ${seedResult.users.candidateId}`,
+      );
+    }
+    const adminToken = signJWT(
+      {
+        actorId: admin.id,
+        role: admin.role as Role,
+        organizationId: admin.organizationId,
+        authEpoch: admin.authEpoch,
+      },
+      jwtSecret,
+    );
+    const candidateToken = signJWT(
+      {
+        actorId: candidate.id,
+        role: candidate.role as Role,
+        organizationId: candidate.organizationId,
+        authEpoch: candidate.authEpoch,
+      },
+      jwtSecret,
+    );
+    return { org, admin, candidate, adminToken, candidateToken };
+  },
+};
+
+export type PreparedSchemaTopology = FixtureTopology;
+
+/**
+ * Explicit preparation result for a schema/database prepared once per suite.
+ * Only a handle carrying the positive `prepared-test-schema` brand and the
+ * `preparation` facts lets buildTestApp skip migrate/seed; passing a plain
+ * schemaName never skips preparation.
+ */
+export interface PreparedTestSchema {
+  readonly kind: "prepared-test-schema";
+  readonly topology: PreparedSchemaTopology;
+  readonly databaseUrl: string;
+  readonly schemaName: string | undefined;
+  readonly seedResult: SeedResult;
+  readonly preparation: {
+    readonly migrated: true;
+    readonly seeded: true;
+    readonly createdAtMonotonicMs: number;
+  };
+  /** Strict, shared-outcome release of fixture-owned preparation resources. */
+  dispose(): Promise<void>;
+}
+
+function assertPreparedSchema(value: PreparedTestSchema): void {
+  if (
+    value.kind !== "prepared-test-schema" ||
+    value.preparation?.migrated !== true ||
+    value.preparation?.seeded !== true
+  ) {
+    throw new FixtureLifecycleError(
+      "buildTestApp requires an explicit PreparedTestSchema handle to skip migration/seeding",
+    );
+  }
+}
+
+async function abortPreparedInitialization(
+  primary: unknown,
+  resources: FixtureResourceRegistry,
+): Promise<never> {
+  const records = await resources.releaseAll();
+  const outcome = summarizeResourceRelease(records);
+  traceFixtureEvent({
+    event: "prepare-failed",
+    error: describeError(primary),
+    releases: records.map((r) => ({ name: r.name, status: r.status })),
+  });
+  throw new FixtureInitializationError(primary, outcome);
+}
+
+/**
+ * Prepare (create schema, migrate, seed) a shared database once for a suite.
+ * The returned handle owns the prepared facts and its strict disposal; every
+ * buildTestApp built from it performs no migrate/seed/reset work.
+ */
+export async function prepareSharedTestSchema(options: {
+  namespace: string;
+  databaseUrl?: string;
+}): Promise<PreparedTestSchema> {
+  const createdAt = performance.now();
+  const baseUrl = options.databaseUrl ?? TEST_DB_URL;
+  const resources = new FixtureResourceRegistry();
+
+  if (isWorkerDatabaseMode()) {
+    const adapter = await apiFixtureRuntime.setupWorkerAdapter({
+      namespace: options.namespace,
+      ...(options.databaseUrl ? { databaseUrl: options.databaseUrl } : {}),
+    });
+    resources.register("worker-adapter", { release: () => adapter.close() });
+    try {
+      recordFixturePreparationStep("resetPostgres");
+      await adapter.resetPostgres();
+    } catch (err) {
+      return abortPreparedInitialization(err, resources);
+    }
+    fileBusinessDataReset = true;
+    let setupConn: DatabaseConnection;
+    try {
+      setupConn = await apiFixtureRuntime.createDatabase(adapter.databaseUrl);
+    } catch (err) {
+      return abortPreparedInitialization(err, resources);
+    }
+    resources.register("setup-connection", {
+      release: () => setupConn.sql.end(),
+    });
+    let seedResult: SeedResult;
+    try {
+      seedResult = await apiFixtureRuntime.seed(
+        setupConn.db,
+        hashTestPasswordCached,
+      );
+    } catch (err) {
+      return abortPreparedInitialization(err, resources);
+    }
+    const release = await resources.releaseOne("setup-connection");
+    if (release.status !== "released") {
+      return abortPreparedInitialization(
+        new FixtureLifecycleError(
+          "prepared schema setup connection release failed",
+          release.error ?? release.reason,
+        ),
+        resources,
+      );
+    }
+    const adapterRelease = await resources.releaseOne("worker-adapter");
+    if (adapterRelease.status !== "released") {
+      return abortPreparedInitialization(
+        new FixtureLifecycleError(
+          "prepared schema worker adapter release failed",
+          adapterRelease.error ?? adapterRelease.reason,
+        ),
+        resources,
+      );
+    }
+    let disposed: Promise<void> | undefined;
+    const handle: PreparedTestSchema = {
+      kind: "prepared-test-schema",
+      topology: "worker-database",
+      databaseUrl: adapter.databaseUrl,
+      schemaName: undefined,
+      seedResult,
+      preparation: {
+        migrated: true,
+        seeded: true,
+        createdAtMonotonicMs: createdAt,
+      },
+      dispose() {
+        disposed ??= Promise.resolve();
+        return disposed;
+      },
+    };
+    traceFixtureEvent({
+      event: "prepare",
+      topology: handle.topology,
+      schema: null,
+      seedRows: 1,
+    });
+    return handle;
+  }
+
+  if (isTestDbIsolationEnabled()) {
+    const iso = await apiFixtureRuntime.setupIsolatedSchema({
+      namespace: options.namespace,
+      databaseUrl: baseUrl,
+    });
+    recordFixturePreparationStep("createSchema");
+    resources.register("prepared-schema", {
+      dependsOn: ["setup-connection"],
+      release: async () => {
+        recordFixturePreparationStep("dropSchema");
+        await iso.cleanupStrict();
+      },
+    });
+    let setupConn: DatabaseConnection;
+    try {
+      setupConn = await apiFixtureRuntime.createDatabase(
+        baseUrl,
+        iso.schemaName,
+      );
+    } catch (err) {
+      return abortPreparedInitialization(err, resources);
+    }
+    resources.register("setup-connection", {
+      release: () => setupConn.sql.end(),
+    });
+    let seedResult: SeedResult;
+    try {
+      await apiFixtureRuntime.migratePostgres(setupConn.db, {
+        migrationsSchema: iso.schemaName,
+      });
+      seedResult = await apiFixtureRuntime.seed(
+        setupConn.db,
+        hashTestPasswordCached,
+      );
+    } catch (err) {
+      return abortPreparedInitialization(err, resources);
+    }
+    const release = await resources.releaseOne("setup-connection");
+    if (release.status !== "released") {
+      return abortPreparedInitialization(
+        new FixtureLifecycleError(
+          "prepared schema setup connection release failed",
+          release.error ?? release.reason,
+        ),
+        resources,
+      );
+    }
+    resources.claim("prepared-schema");
+    let disposed: Promise<void> | undefined;
+    const handle: PreparedTestSchema = {
+      kind: "prepared-test-schema",
+      topology: "file-schema",
+      databaseUrl: baseUrl,
+      schemaName: iso.schemaName,
+      seedResult,
+      preparation: {
+        migrated: true,
+        seeded: true,
+        createdAtMonotonicMs: createdAt,
+      },
+      dispose() {
+        disposed ??= (async () => {
+          recordFixturePreparationStep("dropSchema");
+          await iso.cleanupStrict();
+        })();
+        return disposed;
+      },
+    };
+    traceFixtureEvent({
+      event: "prepare",
+      topology: handle.topology,
+      schema: iso.schemaName,
+    });
+    return handle;
+  }
+
+  // Legacy shared-public path (TEST_DB_ISOLATION=0): preparation is still run
+  // once; there is no owned schema to drop.
+  let setupConn: DatabaseConnection;
+  try {
+    setupConn = await apiFixtureRuntime.createDatabase(baseUrl);
+  } catch (err) {
+    return abortPreparedInitialization(err, resources);
+  }
+  resources.register("setup-connection", {
+    release: () => setupConn.sql.end(),
+  });
+  let seedResult: SeedResult;
+  try {
+    await apiFixtureRuntime.migratePostgres(setupConn.db);
+    seedResult = await apiFixtureRuntime.seed(
+      setupConn.db,
+      hashTestPasswordCached,
+    );
+  } catch (err) {
+    return abortPreparedInitialization(err, resources);
+  }
+  const release = await resources.releaseOne("setup-connection");
+  if (release.status !== "released") {
+    return abortPreparedInitialization(
+      new FixtureLifecycleError(
+        "prepared schema setup connection release failed",
+        release.error ?? release.reason,
+      ),
+      resources,
+    );
+  }
+  let disposed: Promise<void> | undefined;
+  const handle: PreparedTestSchema = {
+    kind: "prepared-test-schema",
+    topology: "shared",
+    databaseUrl: baseUrl,
+    schemaName: undefined,
+    seedResult,
+    preparation: {
+      migrated: true,
+      seeded: true,
+      createdAtMonotonicMs: createdAt,
+    },
+    dispose() {
+      disposed ??= Promise.resolve();
+      return disposed;
+    },
+  };
+  return handle;
 }
 
 const TEST_DB_URL = resolveTestDbUrl();
 
-/**
- * Builds a fully configured Fastify test application with a fresh Postgres
- * database, seeded data, auth/tenant/rateLimit plugins, and the provided
- * route plugin. Returns a TestContext with tokens and cleanup.
- *
- * When `opts.schemaName` is provided, the database connection runs against
- * the specified PostgreSQL schema (test isolation). Otherwise the default
- * shared schema (`public`) is used.
+interface FixtureAppEntry {
+  app: FastifyInstance;
+  resourceName: string;
+}
 
+interface FixtureInternalState {
+  lifecycle: FixtureLifecycle;
+  resources: FixtureResourceRegistry;
+  rawDb: Database;
+  trackedDb: Database;
+  runtime: ApiFixtureRuntime;
+  tracker: FixtureAppTracker;
+  apps: FixtureAppEntry[];
+  secondaryAppCounter: number;
+  schemaExtraDeps: Set<string>;
+  topology: FixtureTopology;
+  schemaName: string | undefined;
+  cleanupTimeoutMs: number;
+  unregisterLoopSource: () => void;
+}
+
+const fixtureInternals = new WeakMap<TestContext, FixtureInternalState>();
+
+function abandonedLoopWorkCount(state: FixtureInternalState): number {
+  let count = 0;
+  for (const entry of state.apps) {
+    count += getAbandonedLoopWork(entry.app).length;
+  }
+  return count;
+}
+
+async function waitForAbandonedLoopWork(
+  state: FixtureInternalState,
+  timeoutMs: number,
+): Promise<void> {
+  const lifecycle = state.lifecycle;
+  const deadline = lifecycle.now() + timeoutMs;
+  while (abandonedLoopWorkCount(state) > 0) {
+    const remaining = deadline - lifecycle.now();
+    if (remaining <= 0) {
+      const pending = abandonedLoopWorkCount(state);
+      throw new FixtureQuiescenceBlockedError({
+        generation: lifecycle.generation,
+        timeoutMs,
+        pendingWork: lifecycle.pendingWorkDescriptors(),
+        pendingSources: [{ label: "abandoned-loop-work", pending }],
+      });
+    }
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let unsubscribe: (() => void) | undefined;
+      const wake = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        unsubscribe?.();
+        resolve();
+      };
+      unsubscribe = subscribeLoopWorkChanges(wake);
+      timer = setTimeout(wake, Math.max(1, Math.ceil(remaining)));
+      timer.unref?.();
+    });
+  }
+}
+
+async function closeRuntimeApp(
+  app: FastifyInstance,
+  runtime: ApiFixtureRuntime,
+  tracker: FixtureAppTracker,
+): Promise<void> {
+  if (tracker.isClosed(app)) return;
+  await runtime.closeApp(app);
+  tracker.markClosed(app);
+}
+
+async function abortFixtureInitialization(
+  primary: unknown,
+  lifecycle: FixtureLifecycle,
+  resources: FixtureResourceRegistry,
+): Promise<never> {
+  const records = await resources.releaseAll();
+  const outcome = summarizeResourceRelease(records);
+  const error =
+    primary instanceof FixtureInitializationError
+      ? primary
+      : new FixtureInitializationError(primary, outcome);
+  try {
+    lifecycle.markInitializationFailed(error);
+  } catch {
+    // The lifecycle may already be failed; keep the primary error.
+  }
+  traceFixtureEvent({
+    event: "init-failed",
+    error: describeError(primary),
+    releases: records.map((r) => ({
+      name: r.name,
+      status: r.status,
+      error: r.error === undefined ? undefined : describeError(r.error),
+    })),
+  });
+  throw error;
+}
+
+/**
+ * Builds a fully configured Fastify test application with fixture-owned
+ * PostgreSQL resources, exception-safe acquisition/release, admission-gated
+ * request tracking and quiescence proof. Production test suites call
+ * {@link buildTestApp}; fault-injection tests call this with a wrapped runtime.
  */
+export async function buildTestAppWithRuntime(
+  routePlugin: FastifyPluginAsync,
+  opts:
+    | {
+        prefix?: string;
+        rateLimit?: boolean;
+        databaseUrl?: string;
+        schemaName?: string;
+        logger?: FastifyLoggerOptions;
+        preparedSchema?: PreparedTestSchema;
+      }
+    | undefined,
+  runtime: ApiFixtureRuntime,
+): Promise<TestContext> {
+  const lifecycle = new FixtureLifecycle();
+  const resources = new FixtureResourceRegistry({
+    clock: () => lifecycle.now(),
+  });
+  const { tracker } = createFixtureAppTracker();
+  const initStartedAt = lifecycle.now();
+  const stateRef: FixtureInternalState = {
+    lifecycle,
+    resources,
+    rawDb: undefined as unknown as Database,
+    trackedDb: undefined as unknown as Database,
+    runtime,
+    tracker,
+    apps: [],
+    secondaryAppCounter: 0,
+    schemaExtraDeps: new Set<string>(),
+    topology: "shared",
+    schemaName: undefined,
+    cleanupTimeoutMs: DEFAULT_FIXTURE_WAIT_TIMEOUT_MS,
+    unregisterLoopSource: () => {},
+  };
+  stateRef.unregisterLoopSource = lifecycle.addPendingSource({
+    label: "abandoned-loop-work",
+    pending: () => abandonedLoopWorkCount(stateRef),
+    subscribe: (listener) => subscribeLoopWorkChanges(listener),
+  });
+
+  const prepared = opts?.preparedSchema;
+  if (prepared) {
+    assertPreparedSchema(prepared);
+    if (
+      opts?.schemaName !== undefined &&
+      opts.schemaName !== prepared.schemaName
+    ) {
+      throw new FixtureLifecycleError(
+        `explicit schemaName ${opts.schemaName} conflicts with prepared schema ${String(prepared.schemaName)}`,
+      );
+    }
+    if (
+      opts?.databaseUrl !== undefined &&
+      opts.databaseUrl !== prepared.databaseUrl
+    ) {
+      throw new FixtureLifecycleError(
+        `explicit databaseUrl conflicts with prepared schema databaseUrl`,
+      );
+    }
+  }
+
+  let seedResult: SeedResult | undefined;
+  let poolUrl: string;
+  let poolSearchPath: string | undefined;
+  let setupUrl: string | undefined;
+  let setupSearchPath: string | undefined;
+  let needSetupConnection = true;
+  let runMigrations = true;
+  let runSeed = true;
+  let ownedSchema: IsolatedTestDb | undefined;
+
+  if (prepared) {
+    seedResult = prepared.seedResult;
+    poolUrl = prepared.databaseUrl;
+    poolSearchPath = prepared.schemaName;
+    needSetupConnection = false;
+    runMigrations = false;
+    runSeed = false;
+    stateRef.topology = prepared.topology;
+    stateRef.schemaName = prepared.schemaName;
+  } else if (opts?.schemaName !== undefined) {
+    // Explicit caller-owned schema: preparation runs on every build (schemaName
+    // alone is NOT proof of preparation), and the schema is never dropped here.
+    const baseUrl = opts.databaseUrl ?? TEST_DB_URL;
+    poolUrl = baseUrl;
+    poolSearchPath = opts.schemaName;
+    setupUrl = baseUrl;
+    setupSearchPath = opts.schemaName;
+    runMigrations = true;
+    runSeed = true;
+    stateRef.topology = "file-schema";
+    stateRef.schemaName = opts.schemaName;
+  } else if (isWorkerDatabaseMode()) {
+    let adapter: ApiTestDatabaseHandle;
+    try {
+      adapter = await runtime.setupWorkerAdapter({
+        namespace: "api",
+        ...(opts?.databaseUrl ? { databaseUrl: opts.databaseUrl } : {}),
+      });
+    } catch (err) {
+      throw new FixtureInitializationError(err, summarizeResourceRelease([]));
+    }
+    resources.register("worker-adapter", { release: () => adapter.close() });
+    if (!fileBusinessDataReset) {
+      try {
+        recordFixturePreparationStep("resetPostgres");
+        await adapter.resetPostgres();
+      } catch (err) {
+        return await abortFixtureInitialization(err, lifecycle, resources);
+      }
+      fileBusinessDataReset = true;
+    }
+    poolUrl = adapter.databaseUrl;
+    poolSearchPath = undefined;
+    setupUrl = adapter.databaseUrl;
+    setupSearchPath = undefined;
+    runMigrations = false;
+    runSeed = true;
+    stateRef.topology = "worker-database";
+    stateRef.schemaName = undefined;
+  } else if (isTestDbIsolationEnabled()) {
+    const baseUrl = opts?.databaseUrl ?? TEST_DB_URL;
+    let iso: IsolatedTestDb;
+    try {
+      iso = await runtime.setupIsolatedSchema({
+        namespace: "api",
+        databaseUrl: baseUrl,
+      });
+    } catch (err) {
+      throw new FixtureInitializationError(err, summarizeResourceRelease([]));
+    }
+    recordFixturePreparationStep("createSchema");
+    ownedSchema = iso;
+    const schemaName = iso.schemaName;
+    resources.register("schema", {
+      dependsOn: () => [
+        ...stateRef.apps.map((entry) => entry.resourceName),
+        ...[...stateRef.schemaExtraDeps].filter((name) => resources.has(name)),
+      ],
+      release: async () => {
+        recordFixturePreparationStep("dropSchema");
+        await iso.cleanupStrict();
+      },
+    });
+    poolUrl = baseUrl;
+    poolSearchPath = schemaName;
+    setupUrl = baseUrl;
+    setupSearchPath = schemaName;
+    runMigrations = true;
+    runSeed = true;
+    stateRef.topology = "file-schema";
+    stateRef.schemaName = schemaName;
+  } else {
+    // Legacy shared-public path (isolation explicitly disabled).
+    const baseUrl = opts?.databaseUrl ?? TEST_DB_URL;
+    poolUrl = baseUrl;
+    poolSearchPath = undefined;
+    setupUrl = baseUrl;
+    setupSearchPath = undefined;
+    runMigrations = true;
+    runSeed = true;
+    stateRef.topology = "shared";
+    stateRef.schemaName = undefined;
+  }
+
+  if (needSetupConnection) {
+    let setupConn: DatabaseConnection;
+    try {
+      setupConn = await runtime.createDatabase(setupUrl!, setupSearchPath);
+    } catch (err) {
+      return await abortFixtureInitialization(err, lifecycle, resources);
+    }
+    resources.register("setup-connection", {
+      release: () => setupConn.sql.end(),
+    });
+    stateRef.schemaExtraDeps.add("setup-connection");
+    let setupError: unknown;
+    try {
+      if (runMigrations) {
+        await runtime.migratePostgres(
+          setupConn.db,
+          setupSearchPath ? { migrationsSchema: setupSearchPath } : undefined,
+        );
+      }
+      if (runSeed) {
+        seedResult = await runtime.seed(setupConn.db, hashTestPasswordCached);
+      }
+    } catch (err) {
+      setupError = err;
+    }
+    const release = await resources.releaseOne("setup-connection");
+    if (setupError !== undefined) {
+      return await abortFixtureInitialization(setupError, lifecycle, resources);
+    }
+    if (release.status !== "released") {
+      return await abortFixtureInitialization(
+        new FixtureLifecycleError(
+          "setup connection release failed during fixture initialization",
+          release.error ?? release.reason,
+        ),
+        lifecycle,
+        resources,
+      );
+    }
+  }
+  if (!seedResult) {
+    return await abortFixtureInitialization(
+      new FixtureLifecycleError("fixture seed result was not produced"),
+      lifecycle,
+      resources,
+    );
+  }
+  const resolvedSeedResult: SeedResult = seedResult;
+
+  let rawConn: DatabaseConnection;
+  try {
+    rawConn = await runtime.createDatabase(
+      poolUrl,
+      poolSearchPath,
+      dbBudgetOptions(),
+    );
+  } catch (err) {
+    return await abortFixtureInitialization(err, lifecycle, resources);
+  }
+  stateRef.rawDb = rawConn.db;
+  const rawSqlClose = rawConn.sql;
+  resources.register("runtime-pool", {
+    dependsOn: () => stateRef.apps.map((entry) => entry.resourceName),
+    release: async () => {
+      await waitForAbandonedLoopWork(stateRef, stateRef.cleanupTimeoutMs);
+      await rawSqlClose.end();
+    },
+  });
+  stateRef.schemaExtraDeps.add("runtime-pool");
+
+  const trackedSql = wrapSqlClientForLifecycle(rawConn.sql, lifecycle);
+  const trackedDb = drizzle(trackedSql, { schema }) as unknown as Database;
+  stateRef.trackedDb = trackedDb;
+
+  let app: FastifyInstance | undefined;
+  let identity: FixtureSeededIdentity | undefined;
+  try {
+    if (opts?.rateLimit) {
+      delete process.env.RATE_LIMIT_DISABLED;
+    } else {
+      process.env.RATE_LIMIT_DISABLED = "true";
+    }
+    resetRuntimeConfigForTest();
+
+    app =
+      opts?.logger !== undefined ? Fastify({ logger: opts.logger }) : Fastify();
+    const appResourceName = "app:primary";
+    resources.register(appResourceName, {
+      release: () => closeRuntimeApp(app!, runtime, tracker),
+    });
+    stateRef.apps.push({ app, resourceName: appResourceName });
+    stateRef.schemaExtraDeps.add(appResourceName);
+
+    setupSecurity(app);
+    setupErrorHandler(app);
+    await app.register(zodProviderPlugin);
+    await app.register(fastifyCookie);
+    await app.register(createDbPlugin(trackedDb));
+    await app.register(auditLifecyclePlugin);
+    await app.register(createFixtureAppPlugin(lifecycle, tracker));
+    await app.register(nowPlugin);
+    await app.register(authPlugin);
+    await app.register(authzScopedPlugin);
+    await app.register(emailPlugin);
+    if (opts?.rateLimit) {
+      await app.register(rateLimitPlugin);
+    }
+    await app.register(admissionClearancePortPlugin);
+    await app.register(routePlugin, { prefix: opts?.prefix ?? "/api" });
+    await runtime.ready(app);
+
+    const { jwtSecret } = getRuntimeConfig().authSecret;
+    identity = await runtime.prepareSeededIdentity({
+      db: trackedDb,
+      seedResult: resolvedSeedResult,
+      jwtSecret,
+    });
+  } catch (err) {
+    return await abortFixtureInitialization(err, lifecycle, resources);
+  }
+  if (!app || !identity) {
+    throw new Error("unreachable: fixture app/identity not initialized");
+  }
+  const builtApp = app;
+  const builtIdentity = identity;
+
+  lifecycle.activate();
+  const internalState = stateRef;
+  const initMs = lifecycle.now() - initStartedAt;
+  traceFixtureEvent({
+    event: "build",
+    topology: internalState.topology,
+    schema: internalState.schemaName ?? null,
+    initMs,
+    generation: lifecycle.generation,
+    counters: getFixturePreparationCounters(),
+  });
+
+  const cleanup = (cleanupOptions?: { timeoutMs?: number }): Promise<void> => {
+    const timeoutMs =
+      cleanupOptions?.timeoutMs ?? DEFAULT_FIXTURE_WAIT_TIMEOUT_MS;
+    internalState.cleanupTimeoutMs = timeoutMs;
+    return lifecycle.dispose(
+      async () => {
+        const records = await resources.releaseAll();
+        const outcome = summarizeResourceRelease(records);
+        if (outcome.blockedError && outcome.failures.length === 0) {
+          throw new FixtureReleaseBlockedError(
+            "fixture cleanup blocked: pending work has not settled",
+            outcome.blockedError,
+          );
+        }
+        if (outcome.error) throw outcome.error;
+      },
+      { timeoutMs, label: "cleanup" },
+    );
+  };
+
+  const withQuiescentReset = <T>(
+    label: string,
+    operation: (reset: {
+      db: Database;
+      proof: QuiescenceProof;
+    }) => Promise<T> | T,
+    resetOptions?: { timeoutMs?: number },
+  ): Promise<T> =>
+    lifecycle.reset(
+      async (proof) => await operation({ db: internalState.rawDb, proof }),
+      {
+        ...(resetOptions?.timeoutMs !== undefined
+          ? { timeoutMs: resetOptions.timeoutMs }
+          : {}),
+        label,
+      },
+    );
+
+  const ctx: TestContext = {
+    app: builtApp,
+    db: trackedDb,
+    conn: { sql: trackedSql, db: trackedDb },
+    cleanup,
+    org: builtIdentity.org,
+    admin: builtIdentity.admin,
+    candidate: builtIdentity.candidate,
+    adminToken: builtIdentity.adminToken,
+    candidateToken: builtIdentity.candidateToken,
+    setNow: (now: Date | null) => {
+      builtApp.setNowOverride(now ? () => now : null);
+    },
+    drainAuditWrites: () => builtApp.drainAuditWrites(),
+    drainAuditWritesStrict: () => builtApp.drainAuditWritesStrict(),
+    topology: internalState.topology,
+    schemaName: internalState.schemaName,
+    lifecycle,
+    quiesce: (quiesceOptions) => lifecycle.quiesce(quiesceOptions),
+    withQuiescentReset,
+    cleanupOrganizationData: (orgId, resetOptions) =>
+      withQuiescentReset(
+        "cleanupOrganizationTestData",
+        ({ db }) => cleanupOrganizationTree(db, orgId),
+        resetOptions,
+      ),
+  };
+  fixtureInternals.set(ctx, internalState);
+  return ctx;
+}
+
 export async function buildTestApp(
   routePlugin: FastifyPluginAsync,
   opts?: {
@@ -190,258 +1135,11 @@ export async function buildTestApp(
     rateLimit?: boolean;
     databaseUrl?: string;
     schemaName?: string;
-    /**
-     * Fastify logger config. Default: logging stays DISABLED (historical
-     * behavior). Tests that assert structured log lines pass a capturing
-     * stream here (#861).
-     */
     logger?: FastifyLoggerOptions;
+    preparedSchema?: PreparedTestSchema;
   },
 ): Promise<TestContext> {
-  const dbUrl = opts?.databaseUrl ?? TEST_DB_URL;
-
-  let resolvedSchemaName = opts?.schemaName;
-  let isolatedCleanup: (() => Promise<void>) | undefined;
-
-  // When the caller did not pass an explicit schemaName AND the environment
-  // selected worker-database mode, use the per-worker database adapter instead
-  // of per-file schema isolation. The worker DB is already migrated by
-  // the adapter (Drizzle tracks applied migrations in
-  // `drizzle.__drizzle_migrations`, so re-running is a no-op).
-  //
-  // RESET BOUNDARY: we do NOT call adapter.resetPostgres() on every buildTestApp
-  // call. Several API test files (e.g. auth.test.ts, user.test.ts) build the
-  // app MORE THAN ONCE per file — a shared `ctx` in beforeAll plus additional
-  // buildTestApp() calls inside individual `it` blocks — and reuse `ctx.org`
-  // across those builds. If we truncated on every build, a later in-file
-  // build would wipe the org that the shared ctx still references, causing FK
-  // violations (organizations row gone).
-  //
-  // However, worker databases persist across test RUNS. The seed() function
-  // upserts on org slug ("default"), so the same organization is reused
-  // across runs. Without a reset, business data accumulates indefinitely
-  // (e.g. grading queue entries), eventually causing tests that rely on
-  // pagination to fail when accumulated rows exceed the default page size.
-  //
-  // Reset contract: the FIRST buildTestApp of every test file truncates
-  // business tables — clearing the previous file's rows on this shared slot
-  // database plus rows from previous runs. Later buildTestApp calls inside
-  // the same file skip truncation (preserving the multi-build pattern above).
-  if (!resolvedSchemaName && isWorkerDatabaseMode()) {
-    const adapter: ApiTestDatabaseHandle = await setupApiTestDatabaseFromEnv({
-      namespace: "api",
-      ...(opts?.databaseUrl ? { databaseUrl: opts.databaseUrl } : {}),
-    });
-    // Per-file reset boundary (see the flag doclet): first build of THIS
-    // file resets; subsequent builds in the same file must not truncate.
-    if (!fileBusinessDataReset) {
-      await adapter.resetPostgres();
-      fileBusinessDataReset = true;
-    }
-    // In worker mode there is no per-file schemaName; business tables live in
-    // the worker DB's default `public` schema.
-    resolvedSchemaName = undefined;
-    const workerUrl = adapter.databaseUrl;
-    isolatedCleanup = async () => {
-      await adapter.close();
-    };
-    // No migratePostgres() here: the adapter already migrated the worker DB
-    // (see setupWorkerTestDatabase). Migration state persists in the DB, so
-    // conn.db sees it and a re-run would just be a redundant no-op per build.
-    const conn = await createDatabase(workerUrl, undefined, dbBudgetOptions());
-    return finishBuildTestApp({
-      routePlugin,
-      conn,
-      databaseUrl: workerUrl,
-      // The worker adapter owns that database's migrations (see the
-      // no-migratePostgres note above) — this tail must not re-run them.
-      runMigrations: false,
-      ...(opts ? { opts } : {}),
-      customCleanup: isolatedCleanup,
-    });
-  }
-
-  if (!resolvedSchemaName && isTestDbIsolationEnabled()) {
-    const baseUrl = opts?.databaseUrl ?? TEST_DB_URL;
-    const iso = await setupIsolatedTestDb({
-      namespace: "api",
-      databaseUrl: baseUrl,
-    });
-    resolvedSchemaName = iso.schemaName;
-    isolatedCleanup = iso.cleanup;
-  }
-
-  const conn = await createDatabase(
-    dbUrl,
-    resolvedSchemaName,
-    dbBudgetOptions(),
-  );
-  return finishBuildTestApp({
-    routePlugin,
-    conn,
-    databaseUrl: dbUrl,
-    searchPath: resolvedSchemaName,
-    // File-schema and legacy shared-public paths: migrations belong to this
-    // tail (the legacy path has no schema name yet still needs it before
-    // seed — nothing else migrates a fresh self-provisioned DB).
-    runMigrations: true,
-    ...(opts ? { opts } : {}),
-    ...(isolatedCleanup ? { customCleanup: isolatedCleanup } : {}),
-  });
-}
-
-/**
- * Shared tail of {@link buildTestApp}: seeds the DB, builds the Fastify app,
- * registers plugins, mints auth tokens, and returns the TestContext. Split
- * out so the worker-DB and file-schema code paths share identical app assembly.
- */
-async function finishBuildTestApp(args: {
-  routePlugin: FastifyPluginAsync;
-  conn: Awaited<ReturnType<typeof createDatabase>>;
-  /** The URL the caller's `conn` was built from — reused for the raw setup connection. */
-  databaseUrl: string;
-  /** Schema isolation searchPath, when the caller's conn pins one. */
-  searchPath?: string | undefined;
-  /**
-   * Whether THIS setup block owns migrations. True for the file-schema and
-   * legacy shared-public paths — the legacy no-isolation path has no schema
-   * name but still needs the migrate step before seed (nothing else would
-   * migrate a fresh self-provisioned DB). False for the worker-DB path,
-   * whose database the worker adapter already migrated (OWNERSHIP: the
-   * adapter, not this harness tail).
-   */
-  runMigrations: boolean;
-  opts?: {
-    prefix?: string;
-    rateLimit?: boolean;
-    databaseUrl?: string;
-    schemaName?: string;
-    logger?: FastifyLoggerOptions;
-  };
-  customCleanup?: () => Promise<void>;
-}): Promise<TestContext> {
-  const { conn, opts, customCleanup } = args;
-  const { routePlugin } = args;
-  const db = conn.db;
-
-  // #1109: setup (migrate + seed) is HARNESS infrastructure and runs on a
-  // raw connection, closed immediately after. The runtime budget
-  // (dbBudgetOptions) belongs to the app's queries — production mirrors the
-  // split (seed/migrate scripts own unbudgeted connections; the API pool
-  // only serves runtime queries), and an artificially-tight test budget
-  // (e.g. a deadline probe) must not fail schema setup or seeding.
-  const setupConn = await createDatabase(args.databaseUrl, args.searchPath);
-  let seedResult: Awaited<ReturnType<typeof seed>>;
-  try {
-    if (args.runMigrations) {
-      await migratePostgres(
-        setupConn.db,
-        args.searchPath ? { migrationsSchema: args.searchPath } : undefined,
-      );
-    }
-    seedResult = await seed(setupConn.db, hashTestPasswordCached);
-  } finally {
-    await setupConn.sql.end();
-  }
-
-  // Rate limiting is part of the /api surface (apiSurface registers the
-  // limiter internally). Whole-app
-  // builds therefore opt OUT of the limiter unless the caller explicitly
-  // opts in with `rateLimit: true` (which registers the limiter at root for
-  // route-level probes and must observe it active).
-  if (opts?.rateLimit) {
-    delete process.env.RATE_LIMIT_DISABLED;
-  } else {
-    process.env.RATE_LIMIT_DISABLED = "true";
-  }
-  resetRuntimeConfigForTest();
-
-  const app =
-    opts?.logger !== undefined ? Fastify({ logger: opts.logger }) : Fastify();
-  setupSecurity(app);
-  setupErrorHandler(app);
-  await app.register(zodProviderPlugin);
-  await app.register(fastifyCookie);
-  await app.register(createDbPlugin(db));
-  await app.register(auditLifecyclePlugin);
-  await app.register(nowPlugin);
-  await app.register(authPlugin);
-  await app.register(authzScopedPlugin);
-  // Email sender is built from runtime config. Tests that need to drive
-  // transport selection stub env + resetRuntimeConfigForTest before building.
-  await app.register(emailPlugin);
-  if (opts?.rateLimit) {
-    await app.register(rateLimitPlugin);
-  }
-  // The ADR-031 D2.5/R7 clearance port: production wires it in apiSurface
-  // BEFORE any route module; the test assembly mirrors that order so test
-  // apps never hand-register composition-layer ports themselves.
-  await app.register(admissionClearancePortPlugin);
-  await app.register(routePlugin, { prefix: opts?.prefix ?? "/api" });
-  await app.ready();
-
-  const orgRows = await db
-    .select()
-    .from(schema.organizations)
-    .where(eq(schema.organizations.id, seedResult.orgId));
-  const org = orgRows[0]!;
-
-  const adminRows = await db
-    .select()
-    .from(schema.users)
-    .where(eq(schema.users.id, seedResult.users.adminId));
-  const admin = adminRows[0]!;
-
-  const candidateRows = await db
-    .select()
-    .from(schema.users)
-    .where(eq(schema.users.id, seedResult.users.candidateId));
-  const candidate = candidateRows[0]!;
-
-  const { jwtSecret } = getRuntimeConfig().authSecret;
-  const adminToken = signJWT(
-    {
-      actorId: admin.id,
-      role: admin.role as Role,
-      organizationId: admin.organizationId,
-      // Mint against the CURRENT durable epoch (the shared seeded admin row
-      // may already have been advanced by earlier revocation tests).
-      authEpoch: admin.authEpoch,
-    },
-    jwtSecret,
-  );
-  const candidateToken = signJWT(
-    {
-      actorId: candidate.id,
-      role: candidate.role as Role,
-      organizationId: candidate.organizationId,
-      authEpoch: candidate.authEpoch,
-    },
-    jwtSecret,
-  );
-
-  return {
-    app,
-    db,
-    conn,
-    cleanup: async () => {
-      await app.close();
-      await conn.sql.end();
-      if (customCleanup) {
-        await customCleanup();
-      }
-    },
-    org,
-    admin,
-    candidate,
-    adminToken,
-    candidateToken,
-    setNow: (now: Date | null) => {
-      app.setNowOverride(now ? () => now : null);
-    },
-    drainAuditWrites: () => app.drainAuditWrites(),
-    drainAuditWritesStrict: () => app.drainAuditWritesStrict(),
-  };
+  return buildTestAppWithRuntime(routePlugin, opts, apiFixtureRuntime);
 }
 
 /**
@@ -948,26 +1646,51 @@ export async function exportResultsCsvAsAdmin(
  * original instance is intentionally left untouched; tests use the rebuilt
  * instance to prove durable epoch revocation is not in-memory state.
  *
- * Does NOT re-seed and does NOT close on ctx.cleanup() — the test must
- * `await app.close()` it when done.
+ * OWNERSHIP: the secondary app is registered on the fixture lifecycle and on
+ * the shared resource plan. Its requests are admitted/tracked like the primary
+ * app's; ctx.cleanup() quiesces across BOTH apps and closes any secondary app
+ * the test did not close itself. If the secondary app holds pending work, the
+ * primary cleanup is blocked instead of releasing the shared pool/schema.
  */
 export async function rebuildAppOnSameDb(
   ctx: TestContext,
   routePlugin: FastifyPluginAsync,
   opts?: { prefix?: string },
 ): Promise<FastifyInstance> {
-  const app = Fastify();
-  setupSecurity(app);
-  setupErrorHandler(app);
-  await app.register(zodProviderPlugin);
-  await app.register(fastifyCookie);
-  await app.register(createDbPlugin(ctx.conn.db));
-  await app.register(auditLifecyclePlugin);
-  await app.register(nowPlugin);
-  await app.register(authPlugin);
-  await app.register(authzScopedPlugin);
-  await app.register(emailPlugin);
-  await app.register(routePlugin, { prefix: opts?.prefix ?? "/api" });
-  await app.ready();
-  return app;
+  const state = fixtureInternals.get(ctx);
+  if (!state) {
+    throw new FixtureLifecycleError(
+      "rebuildAppOnSameDb requires a TestContext built by buildTestApp",
+    );
+  }
+  return state.lifecycle.run("rebuild-app", async () => {
+    const app = Fastify();
+    try {
+      setupSecurity(app);
+      setupErrorHandler(app);
+      await app.register(zodProviderPlugin);
+      await app.register(fastifyCookie);
+      await app.register(createDbPlugin(state.trackedDb));
+      await app.register(auditLifecyclePlugin);
+      await app.register(
+        createFixtureAppPlugin(state.lifecycle, state.tracker),
+      );
+      await app.register(nowPlugin);
+      await app.register(authPlugin);
+      await app.register(authzScopedPlugin);
+      await app.register(emailPlugin);
+      await app.register(routePlugin, { prefix: opts?.prefix ?? "/api" });
+      await state.runtime.ready(app);
+    } catch (err) {
+      await state.runtime.closeApp(app).catch(() => {});
+      state.tracker.markClosed(app);
+      throw err;
+    }
+    const resourceName = `app:secondary:${++state.secondaryAppCounter}`;
+    state.resources.register(resourceName, {
+      release: () => closeRuntimeApp(app, state.runtime, state.tracker),
+    });
+    state.apps.push({ app, resourceName });
+    return app;
+  });
 }

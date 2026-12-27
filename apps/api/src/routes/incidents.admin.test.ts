@@ -13,7 +13,6 @@ import { disruptAttempt } from "./attempts/__tests__/attempts.testHelpers.js";
 import { registerAdminIncidentRoutes } from "./incidents.admin.js";
 import { eq } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 
 const plugin: FastifyPluginAsync = async (fastify, opts) => {
   await fastify.register(candidateRoutes, { prefix: "" });
@@ -93,7 +92,7 @@ describe("admin incident routes — integration", () => {
 
   afterAll(async () => {
     if (cleanupOrgId) {
-      await cleanupOrganizationTestData(ctx.db, cleanupOrgId);
+      await ctx.cleanupOrganizationData(cleanupOrgId);
     }
     await ctx.cleanup();
   });
@@ -516,7 +515,7 @@ describe("admin incident routes — creation authority + error contract", () => 
   });
 
   afterAll(async () => {
-    await cleanupOrganizationTestData(ctx.db, orgId);
+    await ctx.cleanupOrganizationData(orgId);
     await ctx.cleanup();
   });
 

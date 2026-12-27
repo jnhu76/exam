@@ -30,7 +30,6 @@ import {
   lockEnrollmentAndAttempt,
 } from "@exam/exam-engine";
 import type { SubmitInterruptionResolution } from "@exam/exam-engine";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import {
   createExamEngineRepos,
   createGradingWorksetRepoAdapter,
@@ -74,7 +73,7 @@ describe("lazy deadline reconciliation — interruption terminalization time", (
       .from(schema.organizations)
       .where(like(schema.organizations.slug, `${PREFIX}%`));
     for (const org of stale) {
-      await cleanupOrganizationTestData(ctx.db, org.id);
+      await ctx.cleanupOrganizationData(org.id);
     }
   }
 

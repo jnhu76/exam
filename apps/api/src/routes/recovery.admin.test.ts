@@ -23,7 +23,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, inArray } from "drizzle-orm";
 import { schema } from "@exam/db/schema/pg";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import {
   buildTestApp,
   createAssignedUserForTest,
@@ -388,7 +387,7 @@ describe("Admin Recovery Center queue — GET /admin/recovery/incidents", () => 
 
   afterAll(async () => {
     if (cleanupOrgId) {
-      await cleanupOrganizationTestData(ctx.db, cleanupOrgId);
+      await ctx.cleanupOrganizationData(cleanupOrgId);
     }
     await ctx.cleanup();
   });
@@ -1224,7 +1223,7 @@ describe("Admin Recovery aggregate detail — GET /admin/recovery/incidents/:inc
 
   afterAll(async () => {
     if (cleanupOrgId2) {
-      await cleanupOrganizationTestData(ctx2.db, cleanupOrgId2);
+      await ctx2.cleanupOrganizationData(cleanupOrgId2);
     }
     await ctx2.cleanup();
   });
@@ -1999,7 +1998,7 @@ describe("Admin Recovery attempt operations — GET /admin/recovery/attempts/:at
 
   afterAll(async () => {
     if (cleanupOrgId3) {
-      await cleanupOrganizationTestData(ctx3.db, cleanupOrgId3);
+      await ctx3.cleanupOrganizationData(cleanupOrgId3);
     }
     await ctx3.cleanup();
   });
@@ -2514,7 +2513,7 @@ describe("Admin Recovery exam context — GET /admin/recovery/exams/:examId", ()
 
   afterAll(async () => {
     if (cleanupOrgId4) {
-      await cleanupOrganizationTestData(ctx4.db, cleanupOrgId4);
+      await ctx4.cleanupOrganizationData(cleanupOrgId4);
     }
     await ctx4.cleanup();
   });

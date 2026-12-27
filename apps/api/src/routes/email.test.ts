@@ -8,16 +8,15 @@ import {
   vi,
 } from "vitest";
 import type { FastifyPluginAsync } from "fastify";
-import { createDatabase } from "@exam/db/database";
-import { migratePostgres } from "@exam/db/postgres";
-import { setupIsolatedTestDb } from "@exam/db/testIsolation";
-import { resolveTestDbUrl } from "@exam/db/testDb";
-import { buildTestApp } from "./testHelpers.js";
-import { isWorkerDatabaseMode } from "./testDatabase.js";
+import {
+  buildTestApp,
+  prepareSharedTestSchema,
+  type PreparedTestSchema,
+} from "./testHelpers.js";
 import { resetRuntimeConfigForTest } from "../config/runtimeConfig.js";
 import { emailRoutes } from "./email.js";
 
-let iso: Awaited<ReturnType<typeof setupIsolatedTestDb>> | undefined;
+let prepared: PreparedTestSchema | undefined;
 
 /**
  * Build a test app with the email plugin wired to a specific sender config,
@@ -57,35 +56,27 @@ async function buildEmailApp(opts: {
   // selection, reset the config cache so the stubs take effect, then rely on
   // the plugin to build the sender.
   resetRuntimeConfigForTest();
-  const sharedSchema = iso
-    ? { databaseUrl: iso.databaseUrl, schemaName: iso.schemaName }
-    : {};
+  const schema = prepared;
+  if (!schema) throw new Error("prepared schema not initialized");
   const ctx = await buildTestApp(emailRoutes as FastifyPluginAsync, {
     prefix: "/api",
-    ...sharedSchema,
+    preparedSchema: schema,
   });
   return { ctx, cleanup: () => ctx.cleanup() };
 }
 
 describe("POST /api/email/test", () => {
   beforeAll(async () => {
-    // Worker-database lane already has a migrated per-worker database via the
-    // adapter; only file-schema needs one prepared schema shared by the suite.
-    if (isWorkerDatabaseMode()) return;
-    iso = await setupIsolatedTestDb({
+    // One explicit preparation (create schema if needed, migrate, seed) for
+    // the whole suite; per-test apps reuse the prepared facts without
+    // repeating migrate/seed in either isolation topology.
+    prepared = await prepareSharedTestSchema({
       namespace: "api-email-routes",
-      databaseUrl: resolveTestDbUrl(),
     });
-    const conn = await createDatabase(iso.databaseUrl, iso.schemaName);
-    try {
-      await migratePostgres(conn.db, { migrationsSchema: iso.schemaName });
-    } finally {
-      await conn.sql.end();
-    }
   }, 30_000);
 
   afterAll(async () => {
-    await iso?.cleanup();
+    await prepared?.dispose();
   }, 30_000);
 
   // Env stubs leak across tests; always restore so the next test starts clean.

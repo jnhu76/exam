@@ -1,5 +1,11 @@
 import { StrictMode } from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/contexts/AuthContext";
@@ -1163,7 +1169,15 @@ describe("AttemptDetailPage", () => {
     // a settled tree must NOT keep issuing more (a fetch-in-render or
     // dependency loop would grow this without bound).
     await waitFor(() => expect(telemetryCalls()).toBe(2));
-    await new Promise((r) => setTimeout(r, 50));
+    // Synchronize on the observable telemetry rows (the render that follows
+    // the settled fetch), then flush React post-commit work; a dependency
+    // loop would schedule another fetch from that commit rather than merely
+    // needing more wall-clock time.
+    await screen.findAllByText("answer_autosave_failed");
+    await screen.findAllByText("force_submit");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(telemetryCalls()).toBe(2);
     // Each event renders exactly once — no duplicated rows from re-entry.
     expect(screen.getAllByText("answer_autosave_failed").length).toBe(1);

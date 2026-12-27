@@ -6,7 +6,6 @@ import attemptRoutes from "../attempts.js";
 import { schema } from "@exam/db/schema/pg";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { scanDatabaseForDisruptedAttempts } from "../../plugins/heartbeat.js";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import {
   buildExamPayload,
   enrollCandidateForExam,
@@ -172,7 +171,7 @@ describe("attempt routes", () => {
           like(schema.organizations.slug, `${HEARTBEAT_SCANNER_TEST_PREFIX}%`),
         );
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 
@@ -185,7 +184,7 @@ describe("attempt routes", () => {
           like(schema.organizations.slug, `${HEARTBEAT_SCANNER_TEST_PREFIX}%`),
         );
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 

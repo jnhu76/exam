@@ -484,11 +484,11 @@ async function waitForBlockedBackend(
   lock: OrganizationsTableLock,
   timeoutMs: number,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   for (;;) {
     const observed = await lock.blockedCount();
     if (observed >= 1) return;
-    if (Date.now() > deadline) {
+    if (performance.now() > deadline) {
       const details = (await lock.blockedDetails()).join("; ");
       throw new Error(
         `no child backend blocked on the organizations lock within ${timeoutMs}ms — hung-owner precondition not established, scenario invalid. Blocked: ${details || "(none)"}`,

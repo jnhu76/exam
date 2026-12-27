@@ -7,7 +7,6 @@ import { schema } from "@exam/db/schema/pg";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { scanDatabaseForExpiredAttempts } from "../../plugins/deadlineScanner.js";
 import { autoSubmitAndGrade } from "../../plugins/deadlineScanner.js";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import {
   buildExamPayload,
   candidateRequestContext,
@@ -123,7 +122,7 @@ describe("attempt routes", () => {
           like(schema.organizations.slug, `${DEADLINE_SCANNER_TEST_PREFIX}%`),
         );
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 
@@ -136,7 +135,7 @@ describe("attempt routes", () => {
           like(schema.organizations.slug, `${DEADLINE_SCANNER_TEST_PREFIX}%`),
         );
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 

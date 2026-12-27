@@ -11,7 +11,11 @@ import {
 import { EmailOutboxService } from "../email/outboxService.js";
 import { sanitizeEmailError } from "../email/sanitizeError.js";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
-import { remainingLoopShutdownBudgetMs } from "../lib/loopShutdown.js";
+import {
+  markLoopWorkAbandoned,
+  markLoopWorkSettled,
+  remainingLoopShutdownBudgetMs,
+} from "../lib/loopShutdown.js";
 import {
   interruptibleSleep,
   waitForSingleOrganization,
@@ -219,6 +223,14 @@ const emailOutboxLoopPlugin: FastifyPluginAsync = async (fastify) => {
       ]);
     } finally {
       clearTimeout(timeout);
+    }
+    const abandonedKey = "emailOutboxLoop";
+    if (!drained || timedOut) {
+      markLoopWorkAbandoned(fastify, abandonedKey);
+      void supervised.then(
+        () => markLoopWorkSettled(fastify, abandonedKey),
+        () => markLoopWorkSettled(fastify, abandonedKey),
+      );
     }
     if (drained && !timedOut) {
       log("info", "email outbox loop stopped cleanly");

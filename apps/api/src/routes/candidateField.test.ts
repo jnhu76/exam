@@ -5,7 +5,6 @@ import { eq } from "drizzle-orm";
 import candidateFieldRoutes from "./candidateField.js";
 import { buildTestApp, uniquePrefix } from "./testHelpers.js";
 import { schema } from "@exam/db/schema/pg";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
 
 describe("candidate field routes", () => {
@@ -102,7 +101,7 @@ describe("candidate field routes", () => {
     // causes an `audit_logs_organization_id_organizations_id_fk` FK violation.
     // Drain the accepted audit work BEFORE deleting the org tree.
     await ctx.drainAuditWrites();
-    await cleanupOrganizationTestData(ctx.db, organizationId);
+    await ctx.cleanupOrganizationData(organizationId);
     await ctx.cleanup();
   });
 
@@ -425,7 +424,7 @@ describe("candidate field routes", () => {
       });
     } finally {
       await ctx.drainAuditWrites();
-      await cleanupOrganizationTestData(ctx.db, localOrgId);
+      await ctx.cleanupOrganizationData(localOrgId);
     }
   });
 

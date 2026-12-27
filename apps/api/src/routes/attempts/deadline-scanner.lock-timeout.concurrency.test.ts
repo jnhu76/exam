@@ -304,18 +304,18 @@ describe("R-T4-1 / #1071 — deadline scanner vs held enrollment row lock", () =
     // ── Launch one real scanner tick while the lock is held ──
     let heldSettled = false;
     let heldResult: ScanResult | null = null;
-    let heldSettledAtMs = Number.NaN;
-    const tickLaunchAt = Date.now();
+    let heldSettledAtMonotonicMs = Number.NaN;
+    const tickLaunchMonotonicMs = performance.now();
     const tick = scanDatabaseForExpiredAttempts(ctx.app, () => new Date());
     tick.then(
       (r) => {
         heldSettled = true;
         heldResult = r;
-        heldSettledAtMs = Date.now();
+        heldSettledAtMonotonicMs = performance.now();
       },
       () => {
         heldSettled = true;
-        heldSettledAtMs = Date.now();
+        heldSettledAtMonotonicMs = performance.now();
       },
     );
 
@@ -323,14 +323,14 @@ describe("R-T4-1 / #1071 — deadline scanner vs held enrollment row lock", () =
     // window expires. On the fixed code the tick aborts at lock_timeout
     // (< budget) while the holder still parks; on the pre-fix code the tick
     // parks on the row lock for the whole window.
-    const windowDeadline = Date.now() + LOCK_RACE_BUDGET_MS;
-    while (!heldSettled && Date.now() < windowDeadline) {
+    const windowDeadline = performance.now() + LOCK_RACE_BUDGET_MS;
+    while (!heldSettled && performance.now() < windowDeadline) {
       await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
     }
     // Capture the held-phase evidence BEFORE releasing the lock.
     const settledWhileHeld = heldSettled;
     const heldSnapshot: ScanResult | null = heldResult;
-    const settledElapsedMs = heldSettledAtMs - tickLaunchAt;
+    const settledElapsedMs = heldSettledAtMonotonicMs - tickLaunchMonotonicMs;
 
     // ── Release + drain (no holder or tick leak in either world) ──
     release.resolve();

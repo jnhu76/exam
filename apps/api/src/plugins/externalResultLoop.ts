@@ -23,7 +23,11 @@ import { ExternalResultSignatureError } from "@exam/auth/externalResultSignature
 import { recordAtomicSystemAudit } from "../audit/auditWriter.js";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
 import { getResolvedProductConfiguration } from "../product/compositionRoot.js";
-import { remainingLoopShutdownBudgetMs } from "../lib/loopShutdown.js";
+import {
+  markLoopWorkAbandoned,
+  markLoopWorkSettled,
+  remainingLoopShutdownBudgetMs,
+} from "../lib/loopShutdown.js";
 import { runExternalResultConvergenceScan } from "../lib/externalResult/convergenceScan.js";
 import { deliverExternalResultWebhook } from "../lib/externalResult/externalResultWebhookClient.js";
 import type { ExternalResultWebhookOutcome } from "../lib/externalResult/externalResultWebhookClient.js";
@@ -631,6 +635,14 @@ const externalResultLoopPlugin: FastifyPluginAsync = async (fastify) => {
       ]);
     } finally {
       clearTimeout(timeout);
+    }
+    const abandonedKey = "externalResultLoop";
+    if (!drained || timedOut) {
+      markLoopWorkAbandoned(fastify, abandonedKey);
+      void supervised.then(
+        () => markLoopWorkSettled(fastify, abandonedKey),
+        () => markLoopWorkSettled(fastify, abandonedKey),
+      );
     }
     if (drained && !timedOut) {
       log("info", "external result delivery loop stopped cleanly");

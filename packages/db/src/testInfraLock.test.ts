@@ -9,7 +9,11 @@ import {
   acquireDbPackageRunLease,
   acquireTestInfraRunLease,
   getTestInfraLifecycleLockKey,
+  getTestInfraLockStats,
+  resetTestInfraLockStats,
   resolveTestInfraCoordinationUrl,
+  subscribeTestInfraLockEvents,
+  type TestInfraLockEvent,
   TEST_INFRA_DB_PACKAGE_RUN_LEASE_LOCK_KEY,
   TEST_INFRA_RUN_LEASE_LOCK_KEY,
   withTestInfraLifecycleLock,
@@ -198,9 +202,9 @@ async function pollAdvisoryLocks(
   const { classid, objid } = splitLockKey(key);
   const sql = postgres(coordUrl, { max: 1 });
   try {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     let rows: AdvisoryLockRow[] = [];
-    while (Date.now() < deadline) {
+    while (performance.now() < deadline) {
       rows = (await sql`
         SELECT classid, objid, database, locktype, mode, granted
         FROM pg_locks
@@ -427,6 +431,144 @@ PG_DESCRIBE(
           holderPromise,
           ...(contenderPromise ? [contenderPromise] : []),
         ]);
+      }
+    });
+
+    it("records lock request/acquire/release with monotonic wait, hold, provisioning and separate test-body durations (RED-11)", async () => {
+      resetTestInfraLockStats();
+      const snapshots: TestInfraLockEvent[] = [];
+      const unsubscribe = subscribeTestInfraLockEvents((event) =>
+        snapshots.push(event),
+      );
+      const key = getTestInfraLifecycleLockKey();
+      const holderEntered = createDeferred<void>("holder entered");
+      const releaseHolder = createDeferred<void>("release holder");
+      const contenderEntered = createDeferred<void>("contender entered");
+      let inside = 0;
+      let maxConcurrent = 0;
+      let holderGateStart = 0;
+      let holderGateEnd = 0;
+      let contenderGateStart = 0;
+      let contenderGateEnd = 0;
+
+      const holderPromise = withTestInfraLifecycleLock(
+        ADMIN_URL,
+        async () => {
+          inside += 1;
+          maxConcurrent = Math.max(maxConcurrent, inside);
+          holderEntered.resolve();
+          holderGateStart = performance.now();
+          await releaseHolder.promise;
+          holderGateEnd = performance.now();
+          inside -= 1;
+        },
+        { label: "red11-holder" },
+      );
+      let contenderPromise: Promise<void> | undefined;
+      try {
+        await holderEntered.promise;
+        // Test-body observation window starts before the contender requests
+        // the lock; this duration is deliberately kept SEPARATE from the
+        // lock's own wait/hold/provisioning facts.
+        const bodyObservationStart = performance.now();
+        contenderPromise = withTestInfraLifecycleLock(
+          ADMIN_URL,
+          async () => {
+            inside += 1;
+            maxConcurrent = Math.max(maxConcurrent, inside);
+            contenderEntered.resolve();
+            contenderGateStart = performance.now();
+            contenderGateEnd = performance.now();
+            inside -= 1;
+          },
+          { label: "red11-contender" },
+        );
+        // Real lock-state proof: holder granted + contender waiting on the
+        // same key. No fixed sleep is used to guess acquisition.
+        await pollAdvisoryLocks(
+          COORD_URL,
+          key,
+          (rows) =>
+            rows.filter((r) => r.granted).length === 1 &&
+            rows.filter((r) => !r.granted).length >= 1,
+        );
+        const bodyObservationEnd = performance.now();
+        const bodyObservedContentionMs =
+          bodyObservationEnd - bodyObservationStart;
+        expect(bodyObservedContentionMs).toBeGreaterThanOrEqual(0);
+
+        // Before release: holder acquired/requested visible; contender has
+        // only requested, never acquired.
+        const holderStatesBeforeRelease = snapshots
+          .filter((e) => e.label === "red11-holder")
+          .map((e) => e.state);
+        expect(holderStatesBeforeRelease).toEqual(["requested", "acquired"]);
+        const contenderStatesBeforeRelease = snapshots
+          .filter((e) => e.label === "red11-contender")
+          .map((e) => e.state);
+        expect(contenderStatesBeforeRelease).toEqual(["requested"]);
+        expect(contenderEntered.isSettled()).toBe(false);
+
+        const releaseAt = performance.now();
+        releaseHolder.resolve();
+        await Promise.all([holderPromise, contenderPromise]);
+        expect(contenderEntered.isSettled()).toBe(true);
+        expect(maxConcurrent).toBe(1);
+
+        const stats = getTestInfraLockStats();
+        const holder = stats.find((e) => e.label === "red11-holder");
+        const contender = stats.find((e) => e.label === "red11-contender");
+        expect(holder).toBeDefined();
+        expect(contender).toBeDefined();
+        expect(holder!.state).toBe("released");
+        expect(contender!.state).toBe("released");
+        for (const event of [holder!, contender!]) {
+          expect(event.requestedAt).toBeLessThanOrEqual(event.acquiredAt!);
+          expect(event.acquiredAt!).toBeLessThanOrEqual(event.releasedAt!);
+          expect(event.waitMs).toBe(event.acquiredAt! - event.requestedAt);
+          expect(event.holdMs).toBe(event.releasedAt! - event.acquiredAt!);
+          expect(event.provisioningMs).toBeGreaterThanOrEqual(0);
+          expect(event.provisioningMs!).toBeLessThanOrEqual(event.holdMs!);
+        }
+        // Provisioning time measures the fn body (holder waits on its gate):
+        expect(holder!.provisioningMs!).toBeGreaterThanOrEqual(
+          holderGateEnd - holderGateStart,
+        );
+        expect(contender!.provisioningMs!).toBeGreaterThanOrEqual(
+          contenderGateEnd - contenderGateStart,
+        );
+        // Contender's wait spans the real contention window between its
+        // request and the observed release moment.
+        expect(contender!.waitMs!).toBeGreaterThanOrEqual(
+          releaseAt - contender!.requestedAt,
+        );
+        // Event snapshots preserve transition history: requested has no
+        // acquisition time; released carries hold/provisioning.
+        const holderSnapshots = snapshots.filter(
+          (e) => e.label === "red11-holder",
+        );
+        expect(holderSnapshots.map((e) => e.state)).toEqual([
+          "requested",
+          "acquired",
+          "released",
+        ]);
+        expect(holderSnapshots[0]!.acquiredAt).toBeUndefined();
+        expect(holderSnapshots[1]!.waitMs).toBeDefined();
+        expect(holderSnapshots[2]!.holdMs).toBeDefined();
+        expect(holderSnapshots[2]!.provisioningMs).toBeDefined();
+
+        resetTestInfraLockStats();
+        expect(
+          getTestInfraLockStats().filter((e) => e.label?.startsWith("red11-")),
+        ).toEqual([]);
+      } finally {
+        disposeAll(holderEntered, contenderEntered, releaseHolder);
+        await Promise.allSettled([
+          holderPromise,
+          ...(contenderPromise ? [contenderPromise] : []),
+        ]);
+        unsubscribe();
+        resetTestInfraLockStats();
       }
     });
 

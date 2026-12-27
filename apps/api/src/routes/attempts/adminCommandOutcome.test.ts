@@ -33,7 +33,6 @@ import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { createExamRepo } from "@exam/db/repository/examRepo";
 import { createEnrollmentRepo } from "@exam/db/repository/enrollmentRepo";
 import { createAttemptCommandReceiptRepo } from "@exam/db/repository/attemptCommandReceiptRepo";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { buildTestApp } from "../testHelpers.js";
 import examRoutes from "../exam.js";
 import attemptRoutes from "../attempts.js";
@@ -370,7 +369,7 @@ describe("admin force-submit / time-grant command outcome telemetry (#1008)", ()
       .from(schema.organizations)
       .where(like(schema.organizations.slug, `${SLUG_PREFIX}%`));
     for (const org of stale) {
-      await cleanupOrganizationTestData(ctx.db, org.id);
+      await ctx.cleanupOrganizationData(org.id);
     }
     await ctx.cleanup();
   });
