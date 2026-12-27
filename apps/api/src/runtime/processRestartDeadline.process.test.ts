@@ -12,7 +12,6 @@ import {
   setupApiTestDatabaseFromEnv,
 } from "../routes/testDatabase.js";
 import {
-  grabFreePort,
   healthState,
   isProcessAlive,
   killHard,
@@ -476,16 +475,54 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
     return server;
   }
 
-  /** SIGKILLs every server this test booted so its scanner cannot observe later tests. */
+  /**
+   * SIGKILLs every server this test booted so its scanner cannot observe
+   * later tests — through killHard, the single exit-proof authority (R8): a
+   * stop whose exit cannot be confirmed is a real failure with a bounded
+   * budget, never a silent pass.
+   */
   async function stopBootedServers(): Promise<void> {
+    const failures: unknown[] = [];
     while (liveServers.length > 0) {
       const server = liveServers.pop()!;
       if (!isProcessAlive(server.pid)) continue;
-      process.kill(server.pid, "SIGKILL");
-      await Promise.race([
-        server.exitPromise,
-        new Promise((r) => setTimeout(r, 5000)),
-      ]);
+      try {
+        await killHard(server);
+      } catch (err) {
+        failures.push(err);
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(
+        `stopBootedServers could not confirm the exit of ${failures.length} booted server(s): ${failures.map(String).join("; ")}`,
+      );
+    }
+  }
+
+  /**
+   * Cleanup wrapper (R8): the test body runs under a bounded, exit-proof
+   * stop sweep. A primary body failure always wins the verdict; a cleanup
+   * failure WITHOUT a primary error fails the test loudly; a cleanup
+   * failure WITH a primary error is logged but never masks the primary.
+   */
+  async function withBootedServersCleanup<T>(
+    body: () => Promise<T>,
+  ): Promise<T> {
+    let primary: unknown;
+    try {
+      return await body();
+    } catch (err) {
+      primary = err;
+      throw err;
+    } finally {
+      try {
+        await stopBootedServers();
+      } catch (stopErr) {
+        if (primary === undefined) throw stopErr;
+        process.stderr.write(
+          `[stopBootedServers] cleanup could not confirm exit (primary error preserved): ${String(stopErr)}\n`,
+        );
+      }
     }
   }
 
@@ -575,418 +612,437 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
     expect(JSON.stringify(later.submittedAnswers)).toBe(stableBefore.snapshot);
   }
 
-  it("A: restart BEFORE deadline preserves attempt identity, answers, and exact deadline", async () => {
-    try {
-      const firstPort = await grabFreePort();
-      const serverA = await boot({ port: firstPort, databaseUrl: workerUrl });
-      const candidate = await createCandidateFixture(
-        db,
-        orgId,
-        `rc-a-${Date.now().toString(36)}`,
-      );
-
-      const bundle = await createPublishedExam(
-        serverA.baseUrl,
-        adminToken,
-        "restart-pre-deadline",
-        {
-          durationMinutes: 30,
-          closeInMs: 90 * 60_000,
-        },
-      );
-      await enrollCandidate(
-        serverA.baseUrl,
-        adminToken,
-        bundle.examId,
-        candidate.profileId,
-      );
-
-      const startRes = await call(
-        serverA.baseUrl,
-        "POST",
-        `/api/attempts/${bundle.examId}/start`,
-        {
-          token: candidate.token,
-        },
-      );
-      expect(startRes.status).toBe(201);
-      const attemptId = asRecord(startRes.json).id as string;
-
-      const saved1 = await saveAnswer(
-        serverA.baseUrl,
-        candidate.token,
-        attemptId,
-        bundle.questionId,
-        true,
-        nextSeq(),
-        0,
-      );
-      expect(saved1.accepted).toBe(true);
-      expect(saved1.serverVersion).toBe(1);
-
-      const snapA = await takeSnapshot(
-        serverA.baseUrl,
-        candidate.token,
-        attemptId,
-      );
-      const rowA = await attemptRow(db, attemptId);
-      // API surface agrees with the durable authority byte-for-byte.
-      expect(snapA.effectiveDeadline).toBe(rowA.deadlineAt!.toISOString());
-      const enrollmentRows = await db
-        .select()
-        .from(schema.examEnrollments)
-        .where(
-          and(
-            eq(schema.examEnrollments.examId, bundle.examId),
-            eq(schema.examEnrollments.candidateId, candidate.profileId),
-          ),
+  it(
+    "A: restart BEFORE deadline preserves attempt identity, answers, and exact deadline",
+    () =>
+      withBootedServersCleanup(async () => {
+        // #1119 T1: instance A owns a kernel-assigned port (the child itself
+        // binds via TEST_API_BIND_PORT=0 — no probe-release window); the
+        // restart-parity contract is preserved by instance B explicitly
+        // rebinding A's exact port after killHard proved the death.
+        const serverA = await boot({ databaseUrl: workerUrl });
+        const candidate = await createCandidateFixture(
+          db,
+          orgId,
+          `rc-a-${Date.now().toString(36)}`,
         );
-      expect(enrollmentRows[0]!.attemptCount).toBe(1);
 
-      // ── REAL process restart ──────────────────────────────────────
-      const pidA = serverA.pid;
-      await killHard(serverA);
-      expect(isProcessAlive(pidA)).toBe(false);
+        const bundle = await createPublishedExam(
+          serverA.baseUrl,
+          adminToken,
+          "restart-pre-deadline",
+          {
+            durationMinutes: 30,
+            closeInMs: 90 * 60_000,
+          },
+        );
+        await enrollCandidate(
+          serverA.baseUrl,
+          adminToken,
+          bundle.examId,
+          candidate.profileId,
+        );
 
-      const serverB = await boot({ port: firstPort, databaseUrl: workerUrl });
-      expect(serverB.pid).not.toBe(pidA);
-      const version = await call(
-        serverB.baseUrl,
-        "GET",
-        "/api/system/info",
-        {},
-      );
-      expect(version.status).toBe(200);
-      // Freshly booted replacement process, not a lingering runtime. The
-      // ceiling mirrors the harness's 45s boot tolerance — uptime includes the
-      // whole tsx cold transform, so a tight bound here would flake on slow CI.
-      expect(Number(asRecord(version.json).uptime)).toBeLessThan(45);
+        const startRes = await call(
+          serverA.baseUrl,
+          "POST",
+          `/api/attempts/${bundle.examId}/start`,
+          {
+            token: candidate.token,
+          },
+        );
+        expect(startRes.status).toBe(201);
+        const attemptId = asRecord(startRes.json).id as string;
 
-      // Durable auth authority survives (JWT secret + credential epoch are in PG).
-      const snapB = await takeSnapshot(
-        serverB.baseUrl,
-        candidate.token,
-        attemptId,
-      );
-      expect(snapB.attemptStatus).toBe("in_progress");
-      expect(snapB.effectiveDeadline).toBe(snapA.effectiveDeadline); // zero drift
-      expect(takeAnswerValue(snapB.questions, bundle.questionId)).toBe(true);
+        const saved1 = await saveAnswer(
+          serverA.baseUrl,
+          candidate.token,
+          attemptId,
+          bundle.questionId,
+          true,
+          nextSeq(),
+          0,
+        );
+        expect(saved1.accepted).toBe(true);
+        expect(saved1.serverVersion).toBe(1);
 
-      // POST start again restores THE SAME attempt — never fabricates a second one.
-      const restarted = await call(
-        serverB.baseUrl,
-        "POST",
-        `/api/attempts/${bundle.examId}/start`,
-        {
-          token: candidate.token,
-        },
-      );
-      expect(restarted.status).toBe(200);
-      expect(asRecord(restarted.json).id).toBe(attemptId);
+        const snapA = await takeSnapshot(
+          serverA.baseUrl,
+          candidate.token,
+          attemptId,
+        );
+        const rowA = await attemptRow(db, attemptId);
+        // API surface agrees with the durable authority byte-for-byte.
+        expect(snapA.effectiveDeadline).toBe(rowA.deadlineAt!.toISOString());
+        const enrollmentRows = await db
+          .select()
+          .from(schema.examEnrollments)
+          .where(
+            and(
+              eq(schema.examEnrollments.examId, bundle.examId),
+              eq(schema.examEnrollments.candidateId, candidate.profileId),
+            ),
+          );
+        expect(enrollmentRows[0]!.attemptCount).toBe(1);
 
-      const rowAfterReStart = await attemptRow(db, attemptId);
-      expect(rowAfterReStart.startedAt!.getTime()).toBe(
-        rowA.startedAt!.getTime(),
-      );
-      // M1-SENSITIVE INVARIANT: a regression that recomputes/extends deadlineAt
-      // on restore fails here — the stored deadline must be byte-stable.
-      expect(rowAfterReStart.deadlineAt!.getTime()).toBe(
-        rowA.deadlineAt!.getTime(),
-      );
-      expect(await countAttempts(db, enrollmentRows[0]!.id)).toBe(1);
-      const enrollmentAfter = await db
-        .select()
-        .from(schema.examEnrollments)
-        .where(eq(schema.examEnrollments.id, enrollmentRows[0]!.id));
-      expect(enrollmentAfter[0]!.attemptCount).toBe(1);
+        // ── REAL process restart ──────────────────────────────────────
+        const pidA = serverA.pid;
+        await killHard(serverA);
+        expect(isProcessAlive(pidA)).toBe(false);
 
-      // Version continuity ACROSS processes: v1 was minted by instance A; B must
-      // honor it as base — the Answer Save Protocol version chain is durable.
-      const saved2 = await saveAnswer(
-        serverB.baseUrl,
-        candidate.token,
-        attemptId,
-        bundle.questionId,
-        false,
-        nextSeq(),
-        saved1.serverVersion!,
-      );
-      expect(saved2.accepted).toBe(true);
-      expect(saved2.serverVersion).toBe(2);
-      const rowFinal = await attemptRow(db, attemptId);
-      const draftRecord = rowFinal.answers.find(
-        (a) => a.questionId === bundle.questionId,
-      );
-      expect(draftRecord?.answer).toBe(false);
-      expect(draftRecord?.version).toBe(2);
-    } finally {
-      await stopBootedServers();
-    }
-  }, 150_000);
+        const serverB = await boot({
+          port: serverA.port,
+          databaseUrl: workerUrl,
+        });
+        expect(serverB.pid).not.toBe(pidA);
+        const version = await call(
+          serverB.baseUrl,
+          "GET",
+          "/api/system/info",
+          {},
+        );
+        expect(version.status).toBe(200);
+        // Freshly booted replacement process, not a lingering runtime. The
+        // ceiling mirrors the harness's 45s boot tolerance — uptime includes the
+        // whole tsx cold transform, so a tight bound here would flake on slow CI.
+        expect(Number(asRecord(version.json).uptime)).toBeLessThan(45);
 
-  it("B: API down ACROSS deadline → converges once after restart; late saves rejected", async () => {
-    try {
-      const portB = await grabFreePort();
-      const serverA = await boot({ port: portB, databaseUrl: workerUrl });
-      const candidate = await createCandidateFixture(
-        db,
-        orgId,
-        `rc-b-${Date.now().toString(36)}`,
-      );
-      const bundle = await createPublishedExam(
-        serverA.baseUrl,
-        adminToken,
-        "restart-cross-deadline",
-        {
-          durationMinutes: 30,
-          closeInMs: 12_000, // closeAt is the effective deadline (12s out)
-        },
-      );
-      await enrollCandidate(
-        serverA.baseUrl,
-        adminToken,
-        bundle.examId,
-        candidate.profileId,
-      );
-      const startRes = await call(
-        serverA.baseUrl,
-        "POST",
-        `/api/attempts/${bundle.examId}/start`,
-        {
-          token: candidate.token,
-        },
-      );
-      expect(startRes.status).toBe(201);
-      const attemptId = asRecord(startRes.json).id as string;
-      const preRow = await attemptRow(db, attemptId);
-      // durationMinutes=30 puts the per-attempt deadline beyond closeAt ⇒ min() picks closeAt.
-      expect(bundle.closeAtMs).toBeLessThan(preRow.deadlineAt!.getTime());
+        // Durable auth authority survives (JWT secret + credential epoch are in PG).
+        const snapB = await takeSnapshot(
+          serverB.baseUrl,
+          candidate.token,
+          attemptId,
+        );
+        expect(snapB.attemptStatus).toBe("in_progress");
+        expect(snapB.effectiveDeadline).toBe(snapA.effectiveDeadline); // zero drift
+        expect(takeAnswerValue(snapB.questions, bundle.questionId)).toBe(true);
 
-      const savedPre = await saveAnswer(
-        serverA.baseUrl,
-        candidate.token,
-        attemptId,
-        bundle.questionId,
-        true,
-        nextSeq(),
-        0,
-      );
-      expect(savedPre.accepted).toBe(true);
+        // POST start again restores THE SAME attempt — never fabricates a second one.
+        const restarted = await call(
+          serverB.baseUrl,
+          "POST",
+          `/api/attempts/${bundle.examId}/start`,
+          {
+            token: candidate.token,
+          },
+        );
+        expect(restarted.status).toBe(200);
+        expect(asRecord(restarted.json).id).toBe(attemptId);
 
-      await killHard(serverA);
-      // Cross the effective deadline while genuinely DOWN (nothing listening).
-      await waitUntil(
-        async () => Date.now() >= bundle.closeAtMs + 300 || null,
-        {
-          timeoutMs: 20_000,
-          intervalMs: 120,
-          label: "cross effective deadline while down",
-        },
-      );
-      // Down-state was machine-proven by killHard; a soft check here only guards
-      // against an unexpected rebinder on the freed port (spurious-"refused"
-      // immunity: any non-listening classification passes).
-      expect(await healthState(serverA.baseUrl)).not.toBe("ok");
+        const rowAfterReStart = await attemptRow(db, attemptId);
+        expect(rowAfterReStart.startedAt!.getTime()).toBe(
+          rowA.startedAt!.getTime(),
+        );
+        // M1-SENSITIVE INVARIANT: a regression that recomputes/extends deadlineAt
+        // on restore fails here — the stored deadline must be byte-stable.
+        expect(rowAfterReStart.deadlineAt!.getTime()).toBe(
+          rowA.deadlineAt!.getTime(),
+        );
+        expect(await countAttempts(db, enrollmentRows[0]!.id)).toBe(1);
+        const enrollmentAfter = await db
+          .select()
+          .from(schema.examEnrollments)
+          .where(eq(schema.examEnrollments.id, enrollmentRows[0]!.id));
+        expect(enrollmentAfter[0]!.attemptCount).toBe(1);
 
-      const serverB = await boot({ port: portB, databaseUrl: workerUrl });
-      const readyAtMs = Date.now();
-
-      // Duplicate-effects adversary: burst candidate traffic DURING convergence.
-      // The forged marker uses the REAL current base version so the save-path
-      // deadline guard is the ONLY thing standing between it and durable
-      // persistence — a guard bypass becomes greppably visible in the JSON.
-      await Promise.allSettled([
-        takeSnapshot(serverB.baseUrl, candidate.token, attemptId),
-        takeSnapshot(serverB.baseUrl, candidate.token, attemptId),
-        saveAnswer(
+        // Version continuity ACROSS processes: v1 was minted by instance A; B must
+        // honor it as base — the Answer Save Protocol version chain is durable.
+        const saved2 = await saveAnswer(
           serverB.baseUrl,
           candidate.token,
           attemptId,
           bundle.questionId,
-          "post-deadline-burst-marker",
+          false,
           nextSeq(),
-          savedPre.serverVersion!,
-        ),
-        call(serverB.baseUrl, "POST", `/api/attempts/${bundle.examId}/start`, {
-          token: candidate.token,
-        }),
-      ]);
+          saved1.serverVersion!,
+        );
+        expect(saved2.accepted).toBe(true);
+        expect(saved2.serverVersion).toBe(2);
+        const rowFinal = await attemptRow(db, attemptId);
+        const draftRecord = rowFinal.answers.find(
+          (a) => a.questionId === bundle.questionId,
+        );
+        expect(draftRecord?.answer).toBe(false);
+        expect(draftRecord?.version).toBe(2);
+      }),
+    150_000,
+  );
 
-      const enrollmentRows = await db
-        .select()
-        .from(schema.examEnrollments)
-        .where(eq(schema.examEnrollments.id, preRow.enrollmentId));
-      await assertConvergedOnceAndStable({
-        attemptId,
-        enrollmentId: enrollmentRows[0]!.id,
-        questionId: bundle.questionId,
-        closeAtMs: bundle.closeAtMs,
-        readyAtMs,
-      });
+  it(
+    "B: API down ACROSS deadline → converges once after restart; late saves rejected",
+    () =>
+      withBootedServersCleanup(async () => {
+        // #1119 T1: A owns a kernel-assigned port; B rebinds it exactly.
+        const serverA = await boot({ databaseUrl: workerUrl });
+        const candidate = await createCandidateFixture(
+          db,
+          orgId,
+          `rc-b-${Date.now().toString(36)}`,
+        );
+        const bundle = await createPublishedExam(
+          serverA.baseUrl,
+          adminToken,
+          "restart-cross-deadline",
+          {
+            durationMinutes: 30,
+            closeInMs: 12_000, // closeAt is the effective deadline (12s out)
+          },
+        );
+        await enrollCandidate(
+          serverA.baseUrl,
+          adminToken,
+          bundle.examId,
+          candidate.profileId,
+        );
+        const startRes = await call(
+          serverA.baseUrl,
+          "POST",
+          `/api/attempts/${bundle.examId}/start`,
+          {
+            token: candidate.token,
+          },
+        );
+        expect(startRes.status).toBe(201);
+        const attemptId = asRecord(startRes.json).id as string;
+        const preRow = await attemptRow(db, attemptId);
+        // durationMinutes=30 puts the per-attempt deadline beyond closeAt ⇒ min() picks closeAt.
+        expect(bundle.closeAtMs).toBeLessThan(preRow.deadlineAt!.getTime());
 
-      // The burst's forged answer must not exist anywhere durable.
-      const finalRow = await attemptRow(db, attemptId);
-      expect(JSON.stringify(finalRow.answers)).not.toContain(
-        "post-deadline-burst-marker",
-      );
+        const savedPre = await saveAnswer(
+          serverA.baseUrl,
+          candidate.token,
+          attemptId,
+          bundle.questionId,
+          true,
+          nextSeq(),
+          0,
+        );
+        expect(savedPre.accepted).toBe(true);
 
-      // An explicit post-convergence save is durably rejected.
-      const lateSave = await saveAnswer(
-        serverB.baseUrl,
-        candidate.token,
-        attemptId,
-        bundle.questionId,
-        true,
-        nextSeq(),
-        0,
-      );
-      expect(lateSave.accepted).toBe(false);
-      expect(["ATTEMPT_ALREADY_SUBMITTED", "DEADLINE_EXCEEDED"]).toContain(
-        lateSave.reason,
-      );
+        await killHard(serverA);
+        // Cross the effective deadline while genuinely DOWN (nothing listening).
+        await waitUntil(
+          async () => Date.now() >= bundle.closeAtMs + 300 || null,
+          {
+            timeoutMs: 20_000,
+            intervalMs: 120,
+            label: "cross effective deadline while down",
+          },
+        );
+        // Down-state was machine-proven by killHard; a soft check here only guards
+        // against an unexpected rebinder on the freed port (spurious-"refused"
+        // immunity: any non-listening classification passes).
+        expect(await healthState(serverA.baseUrl)).not.toBe("ok");
 
-      // Representative verification: the candidate sees the graded result.
-      // NOTE the derivation order in candidateExamSummary: afterWindow(closeAt)
-      // precedes the graded branch, so a scored attempt inside a closed exam
-      // window surfaces as "expired" + view_result — both are result-visible.
-      const summary = await call(
-        serverB.baseUrl,
-        "GET",
-        "/api/candidate/exams",
-        {
-          token: candidate.token,
-        },
-      );
-      expect(summary.status).toBe(200);
-      const entries = summary.json as Array<{
-        examId: string;
-        availabilityStatus: string;
-        primaryAction: string;
-        bestScore?: number;
-      }>;
-      const entry = entries.find((e) => e.examId === bundle.examId);
-      expect(entry).toBeDefined();
-      const resultVisible =
-        entry!.availabilityStatus === "graded" ||
-        (entry!.availabilityStatus === "expired" &&
-          entry!.primaryAction === "view_result");
-      expect(resultVisible).toBe(true);
-      expect(entry!.bestScore).toBe(100);
-    } finally {
-      await stopBootedServers();
-    }
-  }, 180_000);
+        const serverB = await boot({
+          port: serverA.port,
+          databaseUrl: workerUrl,
+        });
+        const readyAtMs = Date.now();
 
-  it("C: overdue DISRUPTED state at startup converges with exactly one terminalization", async () => {
-    try {
-      // Faster heartbeat detector so the disruption lands well before the deadline.
-      const heavyHeartbeat = {
-        heartbeatTimeoutMs: 3000,
-        heartbeatScanIntervalMs: SCAN_INTERVAL_MS,
-      };
-      const portC = await grabFreePort();
-      const serverA = await boot({
-        port: portC,
-        databaseUrl: workerUrl,
-        ...heavyHeartbeat,
-      });
-      const candidate = await createCandidateFixture(
-        db,
-        orgId,
-        `rc-c-${Date.now().toString(36)}`,
-      );
-      const bundle = await createPublishedExam(
-        serverA.baseUrl,
-        adminToken,
-        "restart-overdue-disrupted",
-        {
-          durationMinutes: 30,
-          closeInMs: 14_000,
-        },
-      );
-      await enrollCandidate(
-        serverA.baseUrl,
-        adminToken,
-        bundle.examId,
-        candidate.profileId,
-      );
-      const startRes = await call(
-        serverA.baseUrl,
-        "POST",
-        `/api/attempts/${bundle.examId}/start`,
-        {
-          token: candidate.token,
-        },
-      );
-      expect(startRes.status).toBe(201);
-      const attemptId = asRecord(startRes.json).id as string;
-      const saved = await saveAnswer(
-        serverA.baseUrl,
-        candidate.token,
-        attemptId,
-        bundle.questionId,
-        true,
-        nextSeq(),
-        0,
-      );
-      expect(saved.accepted).toBe(true);
-
-      // Go silent: the heartbeat detector must persist 'disrupted' BEFORE the
-      // deadline. Premise-aware: if the clock crosses closeAt first, the
-      // scanner would grade with resolution:none and the terminalization
-      // contract below would red for the wrong reason — fail fast instead.
-      await waitUntil(
-        async () => {
-          if (Date.now() >= bundle.closeAtMs - 500) {
-            throw new Error(
-              "SCENARIO PREMISE VIOLATED: deadline crossed before heartbeat disruption persisted",
-            );
-          }
-          return (await attemptRow(db, attemptId)).status === "disrupted"
-            ? true
-            : null;
-        },
-        {
-          timeoutMs: 12_000,
-          intervalMs: 250,
-          label: "heartbeat timeout flips attempt to disrupted",
-        },
-      );
-
-      await killHard(serverA);
-      await waitUntil(
-        async () => Date.now() >= bundle.closeAtMs + 300 || null,
-        {
-          timeoutMs: 25_000,
-          intervalMs: 120,
-          label: "overdue persisted state while down",
-        },
-      );
-
-      // Fresh process boots against ALREADY-OVERDUE disrupted state (startup
-      // catch-up comes purely from the regular interval scanner).
-      const serverB = await boot({ port: portC, databaseUrl: workerUrl });
-      const readyAtMs = Date.now();
-      const enrollmentRows = await db
-        .select()
-        .from(schema.examEnrollments)
-        .where(
-          and(
-            eq(schema.examEnrollments.candidateId, candidate.profileId),
-            eq(schema.examEnrollments.examId, bundle.examId),
+        // Duplicate-effects adversary: burst candidate traffic DURING convergence.
+        // The forged marker uses the REAL current base version so the save-path
+        // deadline guard is the ONLY thing standing between it and durable
+        // persistence — a guard bypass becomes greppably visible in the JSON.
+        await Promise.allSettled([
+          takeSnapshot(serverB.baseUrl, candidate.token, attemptId),
+          takeSnapshot(serverB.baseUrl, candidate.token, attemptId),
+          saveAnswer(
+            serverB.baseUrl,
+            candidate.token,
+            attemptId,
+            bundle.questionId,
+            "post-deadline-burst-marker",
+            nextSeq(),
+            savedPre.serverVersion!,
           ),
+          call(
+            serverB.baseUrl,
+            "POST",
+            `/api/attempts/${bundle.examId}/start`,
+            {
+              token: candidate.token,
+            },
+          ),
+        ]);
+
+        const enrollmentRows = await db
+          .select()
+          .from(schema.examEnrollments)
+          .where(eq(schema.examEnrollments.id, preRow.enrollmentId));
+        await assertConvergedOnceAndStable({
+          attemptId,
+          enrollmentId: enrollmentRows[0]!.id,
+          questionId: bundle.questionId,
+          closeAtMs: bundle.closeAtMs,
+          readyAtMs,
+        });
+
+        // The burst's forged answer must not exist anywhere durable.
+        const finalRow = await attemptRow(db, attemptId);
+        expect(JSON.stringify(finalRow.answers)).not.toContain(
+          "post-deadline-burst-marker",
         );
 
-      await assertConvergedOnceAndStable({
-        attemptId,
-        enrollmentId: enrollmentRows[0]!.id,
-        questionId: bundle.questionId,
-        closeAtMs: bundle.closeAtMs,
-        readyAtMs,
-        expectTerminalizedEvent: true,
-      });
-    } finally {
-      await stopBootedServers();
-    }
-  }, 180_000);
+        // An explicit post-convergence save is durably rejected.
+        const lateSave = await saveAnswer(
+          serverB.baseUrl,
+          candidate.token,
+          attemptId,
+          bundle.questionId,
+          true,
+          nextSeq(),
+          0,
+        );
+        expect(lateSave.accepted).toBe(false);
+        expect(["ATTEMPT_ALREADY_SUBMITTED", "DEADLINE_EXCEEDED"]).toContain(
+          lateSave.reason,
+        );
+
+        // Representative verification: the candidate sees the graded result.
+        // NOTE the derivation order in candidateExamSummary: afterWindow(closeAt)
+        // precedes the graded branch, so a scored attempt inside a closed exam
+        // window surfaces as "expired" + view_result — both are result-visible.
+        const summary = await call(
+          serverB.baseUrl,
+          "GET",
+          "/api/candidate/exams",
+          {
+            token: candidate.token,
+          },
+        );
+        expect(summary.status).toBe(200);
+        const entries = summary.json as Array<{
+          examId: string;
+          availabilityStatus: string;
+          primaryAction: string;
+          bestScore?: number;
+        }>;
+        const entry = entries.find((e) => e.examId === bundle.examId);
+        expect(entry).toBeDefined();
+        const resultVisible =
+          entry!.availabilityStatus === "graded" ||
+          (entry!.availabilityStatus === "expired" &&
+            entry!.primaryAction === "view_result");
+        expect(resultVisible).toBe(true);
+        expect(entry!.bestScore).toBe(100);
+      }),
+    180_000,
+  );
+
+  it(
+    "C: overdue DISRUPTED state at startup converges with exactly one terminalization",
+    () =>
+      withBootedServersCleanup(async () => {
+        // Faster heartbeat detector so the disruption lands well before the deadline.
+        const heavyHeartbeat = {
+          heartbeatTimeoutMs: 3000,
+          heartbeatScanIntervalMs: SCAN_INTERVAL_MS,
+        };
+        // #1119 T1: A owns a kernel-assigned port; B rebinds it exactly.
+        const serverA = await boot({
+          databaseUrl: workerUrl,
+          ...heavyHeartbeat,
+        });
+        const candidate = await createCandidateFixture(
+          db,
+          orgId,
+          `rc-c-${Date.now().toString(36)}`,
+        );
+        const bundle = await createPublishedExam(
+          serverA.baseUrl,
+          adminToken,
+          "restart-overdue-disrupted",
+          {
+            durationMinutes: 30,
+            closeInMs: 14_000,
+          },
+        );
+        await enrollCandidate(
+          serverA.baseUrl,
+          adminToken,
+          bundle.examId,
+          candidate.profileId,
+        );
+        const startRes = await call(
+          serverA.baseUrl,
+          "POST",
+          `/api/attempts/${bundle.examId}/start`,
+          {
+            token: candidate.token,
+          },
+        );
+        expect(startRes.status).toBe(201);
+        const attemptId = asRecord(startRes.json).id as string;
+        const saved = await saveAnswer(
+          serverA.baseUrl,
+          candidate.token,
+          attemptId,
+          bundle.questionId,
+          true,
+          nextSeq(),
+          0,
+        );
+        expect(saved.accepted).toBe(true);
+
+        // Go silent: the heartbeat detector must persist 'disrupted' BEFORE the
+        // deadline. Premise-aware: if the clock crosses closeAt first, the
+        // scanner would grade with resolution:none and the terminalization
+        // contract below would red for the wrong reason — fail fast instead.
+        await waitUntil(
+          async () => {
+            if (Date.now() >= bundle.closeAtMs - 500) {
+              throw new Error(
+                "SCENARIO PREMISE VIOLATED: deadline crossed before heartbeat disruption persisted",
+              );
+            }
+            return (await attemptRow(db, attemptId)).status === "disrupted"
+              ? true
+              : null;
+          },
+          {
+            timeoutMs: 12_000,
+            intervalMs: 250,
+            label: "heartbeat timeout flips attempt to disrupted",
+          },
+        );
+
+        await killHard(serverA);
+        await waitUntil(
+          async () => Date.now() >= bundle.closeAtMs + 300 || null,
+          {
+            timeoutMs: 25_000,
+            intervalMs: 120,
+            label: "overdue persisted state while down",
+          },
+        );
+
+        // Fresh process boots against ALREADY-OVERDUE disrupted state (startup
+        // catch-up comes purely from the regular interval scanner).
+        const serverB = await boot({
+          port: serverA.port,
+          databaseUrl: workerUrl,
+        });
+        const readyAtMs = Date.now();
+        const enrollmentRows = await db
+          .select()
+          .from(schema.examEnrollments)
+          .where(
+            and(
+              eq(schema.examEnrollments.candidateId, candidate.profileId),
+              eq(schema.examEnrollments.examId, bundle.examId),
+            ),
+          );
+
+        await assertConvergedOnceAndStable({
+          attemptId,
+          enrollmentId: enrollmentRows[0]!.id,
+          questionId: bundle.questionId,
+          closeAtMs: bundle.closeAtMs,
+          readyAtMs,
+          expectTerminalizedEvent: true,
+        });
+      }),
+    180_000,
+  );
 });

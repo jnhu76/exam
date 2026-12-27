@@ -783,24 +783,102 @@ TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=4 pnpm --filter @exam/api
 - **DB required**: Yes (`exam_test` on `DB_HOST_PORT`, default 5432).
 - **Env**: `TEST_DATABASE_URL` must point to `exam_test`.
 
-**Lane contract — process-isolated suites.** The real-child-process suites —
-`src/runtime/processRestartDeadline.process.test.ts`,
-`src/routes/admissions.durability.process.test.ts`, and
-`src/testing/restartProcessHarness.ownership.process.test.ts` (the spawn
-harness's own ownership regression) — spawn the production server
-entry as OS child processes that open fresh physical PostgreSQL connections
-from `TEST_DATABASE_URL`. Such connections cannot inherit the parent process's
-per-file schema binding (`search_path` is connection-local), so these suites
-require worker-database isolation, where the physical per-worker database is
-the isolation authority (§2.8):
+**Lane contract — process-isolated suites.** The real-child-process suites
+spawn the production server entry as OS child processes through the ONE
+harness (`src/testing/restartProcessHarness.ts`, #1119 T1) and come in two
+database-binding shapes:
 
-- **Local serial lane (file-schema)**: the suites **skip before any setup**
-  (`isWorkerDatabaseMode() ? describe : describe.skip` — collection-time
-  skip); all other API integration tests run normally.
-- **Worker-database lane**: the suites **run and must pass**. This lane owns
-  their evidence and is exercised by `pnpm verify` and CI `api-tests`
-  (§1.4). It is the only supported way to execute them locally, e.g.
-  `TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=1 pnpm --filter @exam/api exec vitest run <files>`.
+- **Worker-database suites** — `src/runtime/processRestartDeadline.process.test.ts`,
+  `src/routes/admissions.durability.process.test.ts`, and
+  `src/testing/restartProcessHarness.ownership.process.test.ts` (the spawn
+  harness's own ownership regression). Their children resolve the database
+  from a bare `TEST_DATABASE_URL` that cannot inherit the parent process's
+  per-file schema binding (`search_path` is connection-local), so they require
+  worker-database isolation, where the physical per-worker database is the
+  isolation authority (§2.8):
+  - **Local serial lane (file-schema)**: the suites **skip before any setup**
+    (`isWorkerDatabaseMode() ? describe : describe.skip` — collection-time
+    skip); all other API integration tests run normally.
+  - **Worker-database lane**: the suites **run and must pass**. This lane owns
+    their evidence and is exercised by `pnpm verify` and CI `api-tests`
+    (§1.4). It is the only supported way to execute them locally, e.g.
+    `TEST_DB_ISOLATION=worker-database API_TEST_MAX_WORKERS=1 pnpm --filter @exam/api exec vitest run <files>`.
+
+- **Schema-URL suites** — `src/server.shutdown.test.ts` and
+  `src/server.requestId.test.ts`. Their children receive the isolated schema
+  binding inside the connection URL (`addSearchPathToUrl`), so the binding
+  travels with the child's own connections and the suites run in BOTH lanes
+  (the serial file-schema lane included). `src/server.requestId.test.ts` also
+  owns the boot-failure schema-leak regression (#1116 P2-01): every boot
+  failure path releases the caller-owned schema, and the schema is dropped
+  only after the harness confirmed the child's exit.
+
+**Harness lifecycle contract (#1119 T1).** The harness is the single owner
+of the child process lifecycle; the caller owns the isolated schema:
+
+- **Port ownership**: no probe-then-release port candidates exist. An
+  ephemeral boot sends `TEST_API_BIND_PORT=0` — the child itself asks the
+  kernel for the bind (`listen(0)`) and reports the actual address in its own
+  listen record; an explicit boot binds exactly the requested port (restart
+  parity) and fails loudly on `EADDRINUSE` (#724). The `TEST_API_BIND_PORT=0`
+  sentinel is legal only on its managed-test leaf — `APP_PORT`/`DEV_API_PORT`
+  still reject `0` (#566).
+- **Process facts (TA-06, INV-02)**: a spawn failure (no OS process; no
+  exit will ever arrive), a runtime operation error on a live process
+  (diagnostic only — never an exit fact), and the child's own `exit` event
+  (the ONLY exit proof) are distinct facts. A process that was never created
+  fails startup fast; a live-child error never settles the exit promise.
+- **Owned readiness with a commit gate (TA-05, INV-01)**: startup is proven
+  by the spawned child itself (its private stdout listen record naming the
+  bound port, then `/api/health` answering on THAT port). Every readiness
+  result passes a commit gate before it may become Ready: the exit fact is
+  re-read (an observed exit permanently invalidates the startup attempt — a
+  healthy answer that arrives after the child died is refused) and the
+  monotonic startup budget is re-checked (an answer after the budget elapsed
+  is stale). An in-flight health probe races the exit event AND the startup
+  deadline: whichever wins aborts the probe (a never-settling probe is
+  actively cancelled at the budget; it cannot block startup forever). The
+  per-request 2s probe timeout still applies on top of any caller signal. A
+  healthy foreign server never satisfies readiness; a child exit before
+  readiness fails startup loudly with the child's own exit attribution.
+- **Stop causality (TA-06/INV-03)**: `stopGracefully` (SIGTERM → await the
+  child's exit event → bounded SIGKILL escalation → confirmed exit; the
+  state machine is `runStopSequence`, exported for deterministic contract
+  tests) and `killHard` (SIGKILL → exit event → pid gone → port refuses
+  connections) never treat `kill()` returning as exit proof. Timeout,
+  cancellation and termination are distinct verdicts. Stop is idempotent
+  and ownership-aware: concurrent calls share one stop attempt; a call on
+  an already-exited server (or after a confirmed stop) returns the existing
+  outcome without sending any signal; an unconfirmed stop shares its
+  rejection without further signals.
+- **Positive release proof (INV-05, F3)**: dependent-resource release is
+  authorized ONLY by a `ReleaseProof` about THIS child — `exit-confirmed`
+  or `never-created`. Missing proof, an unknown Error, or a plain
+  `HarnessError` is DEFAULT DENY: the caller keeps the test schema and
+  surfaces the failure. Consumers branch on `releaseProofFor(err)` /
+  `isReleaseAuthorized(err)` (positive check), never on PID probes or the
+  absence of a failure flag.
+- **Strict release (INV-06, F6)**: lifecycle owners call
+  `getIsolatedTestDb(...).cleanupStrict()` — a failed DROP throws (never a
+  silent pass). Dispose is shared and idempotent: concurrent, repeated,
+  strict or lenient callers observe the SAME single execution outcome
+  (including a failure; both close-end and DROP are attempted and their
+  errors combined). `getIsolatedTestDb.cleanup()` keeps the historical
+  lenient warn contract for generic fixtures.
+- **Guarded `test_*` sweep (TA-07, INV-04)**: `scripts/db/drop-test-schemas.sh`
+  is a thin projection of `packages/db/src/testDbCleanup.ts`. The single
+  cleanup authority composes, in the runner's lock order: canonical target
+  resolution + name-safety, connected-identity guard (`exam_test` /
+  `exam_test_w*`), the RUN LEASE (`acquireTestInfraRunLease` — the same key
+  the API vitest globalSetup holds, so a live run refuses the sweep even with
+  no target connection and a sweep holding the lease excludes new runs
+  fast), one lifecycle-lock critical section covering the active-backend
+  guard and every DROP (no check→drop window, no interleaving with runners'
+  schema DDL), and bounded statement timeouts (`statement_timeout`). Exit
+  codes: 0 success, 2 refusal (nothing changed), 1 failure (fail closed).
+  Sweep tests create UNIQUE database identities per run (never a fixed name)
+  and never take over or drop an existing non-owned database; cleanup only
+  touches databases the run itself created.
 
 ### 5.3 Web Tests
 

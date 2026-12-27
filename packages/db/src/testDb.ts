@@ -111,11 +111,22 @@ export async function getTestDb(): Promise<{
 export async function getIsolatedTestDb(namespace: string): Promise<{
   db: Database;
   cleanup: () => Promise<void>;
+  /**
+   * Strict release: identical to {@link IsolatedCleanup.cleanup} except a
+   * DROP failure THROWS instead of being swallowed. Lifecycle owners that
+   * must observe real release (e.g. the child-process suites, #1119 R6)
+   * call this; generic fixture callers keep the lenient `cleanup`.
+   */
+  cleanupStrict: () => Promise<void>;
   databaseUrl?: string;
   schemaName?: string;
 }> {
   if (!isTestDbIsolationEnabled()) {
-    return getTestDb();
+    const shared = await getTestDb();
+    // Isolation disabled: there is no owned schema to drop — the strict
+    // variant degenerates to the shared teardown (same release, nothing
+    // swallowed that wasn't already).
+    return { ...shared, cleanupStrict: shared.cleanup };
   }
 
   const baseUrl = resolveTestDbUrl();
@@ -137,21 +148,82 @@ export async function getIsolatedTestDb(namespace: string): Promise<{
     });
   } catch (err) {
     await conn.sql.end().catch(() => {});
-    await dropTestSchema(baseUrl, schemaName).catch(() => {});
+    try {
+      await dropTestSchema(baseUrl, schemaName);
+    } catch (dropErr) {
+      // The setup error stays primary; the drop failure is diagnostics —
+      // the schema name is logged so residue stays traceable (#1119 R6).
+      process.stderr.write(
+        `[testDb] WARN: setup failed AND its schema ${schemaName} could not be dropped: ${String(dropErr)}\n`,
+      );
+    }
     throw err;
   }
+
+  // Shared dispose attempt (F6/R6 idempotency with outcome sharing): the
+  // cleanup effect runs AT MOST ONCE, and every caller — concurrent,
+  // repeated, strict or lenient — observes the SAME outcome (including a
+  // failure). The strict variant surfaces the aggregated failure to the
+  // caller (INV-06); the lenient variant keeps the historical
+  // swallow-and-warn contract for generic fixtures. Both end() and DROP are
+  // attempted so a close failure never skips the schema drop, and a
+  // combination of both failures is preserved in the surfaced error.
+  interface DisposeOutcome {
+    closeError?: unknown;
+    dropError?: unknown;
+  }
+  let disposeRun: Promise<DisposeOutcome> | undefined;
+  const runDispose = (): Promise<DisposeOutcome> => {
+    disposeRun ??= (async (): Promise<DisposeOutcome> => {
+      const outcome: DisposeOutcome = {};
+      try {
+        await conn.sql.end();
+      } catch (closeErr) {
+        outcome.closeError = closeErr;
+      }
+      try {
+        await dropTestSchema(baseUrl, schemaName);
+      } catch (dropErr) {
+        outcome.dropError = dropErr;
+      }
+      return outcome;
+    })();
+    return disposeRun;
+  };
+  const cleanupFailure = (outcome: DisposeOutcome): Error | null => {
+    if (outcome.closeError === undefined && outcome.dropError === undefined) {
+      return null;
+    }
+    const parts: string[] = [];
+    if (outcome.closeError !== undefined) {
+      parts.push(
+        `closing the fixture connection failed: ${String(outcome.closeError)}`,
+      );
+    }
+    if (outcome.dropError !== undefined) {
+      parts.push(
+        `dropping schema ${schemaName} failed (residue is traceable by name): ${String(outcome.dropError)}`,
+      );
+    }
+    return new Error(`cleanup failed: ${parts.join("; ")}`);
+  };
+  const dispose = async (strict: boolean): Promise<void> => {
+    const outcome = await runDispose();
+    const failure = cleanupFailure(outcome);
+    if (failure === null) return;
+    if (strict) throw new Error(`cleanupStrict: ${failure.message}`);
+    process.stderr.write(`[testDb] WARN: ${failure.message}\n`);
+  };
 
   return {
     db: conn.db,
     databaseUrl: baseUrl,
     schemaName,
     cleanup: async () => {
-      try {
-        await conn.sql.end();
-      } finally {
-        // Ensure schema is dropped even if sql.end() throws
-        await dropTestSchema(baseUrl, schemaName).catch(() => {});
-      }
+      await dispose(false);
+    },
+    cleanupStrict: async () => {
+      await dispose(true);
     },
   };
 }

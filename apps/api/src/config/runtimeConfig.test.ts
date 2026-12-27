@@ -28,6 +28,7 @@ const ENV_KEYS = [
   "API_DOCS_ENABLED",
   "APP_PORT",
   "DEV_API_PORT",
+  "TEST_API_BIND_PORT",
   "VITE_PORT",
   "DB_HOST_PORT",
   "HOST",
@@ -797,6 +798,101 @@ describe("runtimeConfig", () => {
           DEV_API_PORT: "3101",
         }),
       ).toThrow(/APP_PORT must be a TCP port/);
+    });
+
+    // ── TEST_API_BIND_PORT — the managed-test single write entry (#1119 T1)
+    const TEST_MODE_DB = {
+      TEST_DATABASE_URL: "postgresql://exam:exam@localhost:15432/exam_test",
+    };
+
+    it("test mode: TEST_API_BIND_PORT wins over APP_PORT and DEV_API_PORT (single write entry)", () => {
+      const config = loadRuntimeConfig({
+        APP_MODE: "test",
+        ...TEST_MODE_DB,
+        TEST_API_BIND_PORT: "4567",
+        APP_PORT: "1234",
+        DEV_API_PORT: "2345",
+      });
+      expect(config.port).toBe(4567);
+    });
+
+    it("test mode: TEST_API_BIND_PORT=0 resolves to port 0 — the kernel-allocation sentinel reaches the real listener", () => {
+      // The child asks the kernel to choose at bind time; no probe-release
+      // window exists. APP_PORT=0 would still fail fast (#566).
+      const config = loadRuntimeConfig({
+        APP_MODE: "test",
+        ...TEST_MODE_DB,
+        TEST_API_BIND_PORT: "0",
+      });
+      expect(config.port).toBe(0);
+    });
+
+    it("test mode: unset TEST_API_BIND_PORT keeps APP_PORT ?? DEV_API_PORT ?? 3000 (runner compatibility)", () => {
+      const config = loadRuntimeConfig({
+        APP_MODE: "test",
+        ...TEST_MODE_DB,
+        APP_PORT: "1234",
+        DEV_API_PORT: "2345",
+      });
+      expect(config.port).toBe(1234);
+      const fallback = loadRuntimeConfig({
+        APP_MODE: "test",
+        ...TEST_MODE_DB,
+      });
+      expect(fallback.port).toBe(3000);
+    });
+
+    it("e2e mode: TEST_API_BIND_PORT is honored above the shard APP_PORT", () => {
+      // The E2E runner sets APP_PORT per shard today and stays on that
+      // contract; the precedence must still be explicit if a shard ever
+      // opts into the managed-test entry.
+      const config = loadRuntimeConfig({
+        APP_MODE: "e2e",
+        TEST_DATABASE_URL: "postgresql://exam:exam@localhost:5432/exam_e2e",
+        TEST_API_BIND_PORT: "4567",
+        APP_PORT: "3000",
+      });
+      expect(config.port).toBe(4567);
+    });
+
+    it("development ignores TEST_API_BIND_PORT — the dev bind stays DEV_API_PORT", () => {
+      const config = loadRuntimeConfig({
+        APP_MODE: "development",
+        ...DEV_DB,
+        TEST_API_BIND_PORT: "4567",
+        DEV_API_PORT: "3100",
+      });
+      expect(config.port).toBe(3100);
+    });
+
+    it("fails fast on TEST_API_BIND_PORT=0 in production (test-only sentinel)", () => {
+      expect(() =>
+        loadRuntimeConfig({
+          APP_MODE: "production",
+          ...PROD,
+          TEST_API_BIND_PORT: "0",
+        }),
+      ).toThrow(/TEST_API_BIND_PORT=0 is a managed-test/);
+    });
+
+    it("fails fast on TEST_API_BIND_PORT=abc (#566 shape)", () => {
+      expect(() =>
+        loadRuntimeConfig({
+          APP_MODE: "test",
+          ...TEST_MODE_DB,
+          TEST_API_BIND_PORT: "abc",
+        }),
+      ).toThrow(/TEST_API_BIND_PORT must be a TCP port/);
+    });
+
+    it("fails fast on TEST_API_BIND_PORT=65536 (#566 shape)", () => {
+      expect(() =>
+        loadRuntimeConfig({
+          APP_MODE: "test",
+          ...TEST_MODE_DB,
+          TEST_API_BIND_PORT: "65536",
+        }),
+      ).toThrow(/TEST_API_BIND_PORT must be a TCP port/);
     });
 
     it("counterfactual: invalid APP_PORT=0 must not fall back to 3000 (#566)", () => {

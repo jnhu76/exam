@@ -460,27 +460,51 @@ for (const f of vitestConfigs) {
 // running container's identity (db-backup.sh), and the managed e2e runner is
 // the TEST_DATABASE_URL input owner for its children (e2e/run.sh).
 {
-  const CANONICAL_PROJECTION = "testDatabaseUrlCli";
+  // Each audited shell consumer must obtain TEST_DATABASE_TARGET through a
+  // canonical executable projection — never resolve it locally. Since #1119
+  // R3 `drop-test-schemas.sh` is a thinner projection: it execs
+  // `testDbCleanupCli.ts` (guarded sweep); the resolution itself happens in
+  // packages/db/src/testDbCleanup.ts through resolveTestBranchUrl — that
+  // import is verified below so the delegation cannot silently fork its own
+  // target grammar.
   const auditedShellTestTargetConsumers = [
-    "scripts/db/drop-test-schemas.sh",
-    "scripts/db/list-test-schemas.sh",
-    "scripts/test/db-isolation-stress.sh",
+    {
+      file: "scripts/db/drop-test-schemas.sh",
+      projection: "testDbCleanupCli",
+      resolverFile: "packages/db/src/testDbCleanup.ts",
+    },
+    {
+      file: "scripts/db/list-test-schemas.sh",
+      projection: "testDatabaseUrlCli",
+    },
+    {
+      file: "scripts/test/db-isolation-stress.sh",
+      projection: "testDatabaseUrlCli",
+    },
   ];
-  for (const f of auditedShellTestTargetConsumers) {
-    const text = await readFile(f, "utf8");
-    if (!text.includes(CANONICAL_PROJECTION)) {
+  for (const entry of auditedShellTestTargetConsumers) {
+    const text = await readFile(entry.file, "utf8");
+    if (!text.includes(entry.projection)) {
       violations.push(
-        `${f}: does not obtain TEST_DATABASE_TARGET through the canonical projection (testDatabaseUrlCli.ts) — shell must not resolve the test target itself (#733 R6)`,
+        `${entry.file}: does not obtain TEST_DATABASE_TARGET through the canonical projection (${entry.projection}.ts) — shell must not resolve the test target itself (#733 R6)`,
       );
+    }
+    if (entry.resolverFile !== undefined) {
+      const resolver = await readFile(entry.resolverFile, "utf8");
+      if (!resolver.includes("resolveTestBranchUrl")) {
+        violations.push(
+          `${entry.file}: delegated resolver ${entry.resolverFile} no longer obtains the target through resolveTestBranchUrl — the canonical authority must stay the single resolver (#733 R6)`,
+        );
+      }
     }
     if (/\$\{DATABASE_URL:-/.test(text)) {
       violations.push(
-        `${f}: falls back to DATABASE_URL for the test target — DATABASE_URL is masked for TEST_DATABASE_TARGET; resolve through ${CANONICAL_PROJECTION}.ts`,
+        `${entry.file}: falls back to DATABASE_URL for the test target — DATABASE_URL is masked for TEST_DATABASE_TARGET; resolve through ${entry.projection}.ts`,
       );
     }
     if (/postgresql:\/\/exam:exam@localhost:/.test(text)) {
       violations.push(
-        `${f}: constructs a canonical test DB URL locally — construction belongs to resolveTestBranchUrl; resolve through ${CANONICAL_PROJECTION}.ts`,
+        `${entry.file}: constructs a canonical test DB URL locally — construction belongs to resolveTestBranchUrl; resolve through ${entry.projection}.ts`,
       );
     }
   }

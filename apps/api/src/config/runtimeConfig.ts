@@ -551,9 +551,13 @@ function defaultDevWebOrigin(s: ResolvedSettings): string {
  *     DEV_API_PORT even when a leftover APP_PORT=3000 exists).
  *   - production  → APP_PORT. Container identity (every Compose file fixes
  *     it at 3000; host publishing is EXAM_PORT).
- *   - test/e2e/ci → APP_PORT ?? DEV_API_PORT. The host E2E runner
- *     (scripts/e2e/run.sh) sets both per shard; no image-based E2E exists
- *     (#636).
+ *   - test/e2e/ci → TEST_API_BIND_PORT ?? APP_PORT ?? DEV_API_PORT.
+ *     TEST_API_BIND_PORT is the managed-test single write entry (#1119 T1):
+ *     an explicit value binds EXACTLY that port (occupied = loud EADDRINUSE,
+ *     never a silent migration), and `0` asks the kernel to allocate at the
+ *     real listener — the only port ownership without a probe-release-bind
+ *     window. Runners that keep their own explicit ports (E2E shards) simply
+ *     leave it unset and keep APP_PORT semantics.
  */
 function resolveApiBindPort(s: ResolvedSettings, mode: AppMode): number {
   if (mode === "production") {
@@ -562,7 +566,9 @@ function resolveApiBindPort(s: ResolvedSettings, mode: AppMode): number {
   if (mode === "development") {
     return s.app.DEV_API_PORT ?? 3000;
   }
-  return s.app.APP_PORT ?? s.app.DEV_API_PORT ?? 3000;
+  return (
+    s.app.TEST_API_BIND_PORT ?? s.app.APP_PORT ?? s.app.DEV_API_PORT ?? 3000
+  );
 }
 
 /**

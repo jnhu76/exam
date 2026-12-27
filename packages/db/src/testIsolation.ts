@@ -163,6 +163,47 @@ export async function createTestSchemaUnlocked(
 }
 
 /**
+ * Drop an isolated schema WITHOUT taking the test-infra lifecycle lock —
+ * the single DROP core, shared by {@link dropTestSchema} (lock per call)
+ * and by callers that already hold the lock and want ONE critical section
+ * for a whole batch (e.g. the guarded `test_*` sweep, testDbCleanup.ts).
+ * The `test_`-prefix name guard lives HERE so every path refuses
+ * non-sweep-owned names identically.
+ */
+export async function dropTestSchemaUnlocked(
+  databaseUrl: string,
+  schemaName: string,
+  opts: {
+    /**
+     * Bound for the DROP statement on the admin connection (TA-02/TA-06,
+     * #1119 R3): a DROP blocked by a foreign lock or prepared transaction
+     * fails loud within the budget instead of hanging the caller's critical
+     * section. Unset keeps the historical unbounded behavior for callers
+     * without a sweep budget.
+     */
+    statementTimeoutMs?: number | undefined;
+  } = {},
+): Promise<void> {
+  if (!schemaName.startsWith("test_")) {
+    throw new Error(
+      `Refusing to drop schema "${schemaName}" — does not start with "test_"`,
+    );
+  }
+  await withAdminConnection(databaseUrl, async (sql) => {
+    if (opts.statementTimeoutMs !== undefined) {
+      const ms = opts.statementTimeoutMs;
+      if (!Number.isInteger(ms) || ms <= 0) {
+        throw new Error(
+          `dropTestSchemaUnlocked: statementTimeoutMs must be a positive integer (got: ${String(ms)})`,
+        );
+      }
+      await sql.unsafe(`SET statement_timeout = ${ms}`);
+    }
+    await sql.unsafe(`DROP SCHEMA IF EXISTS ${quoteIdent(schemaName)} CASCADE`);
+  });
+}
+
+/**
  * Drop an isolated schema and all its contents.
  * Idempotent — safe to call multiple times.
  *
@@ -173,18 +214,9 @@ export async function dropTestSchema(
   databaseUrl: string,
   schemaName: string,
 ): Promise<void> {
-  if (!schemaName.startsWith("test_")) {
-    throw new Error(
-      `Refusing to drop schema "${schemaName}" — does not start with "test_"`,
-    );
-  }
   const adminUrl = stripOptionsFromUrl(databaseUrl);
   await withTestInfraLifecycleLock(adminUrl, async () => {
-    await withAdminConnection(databaseUrl, async (sql) => {
-      await sql.unsafe(
-        `DROP SCHEMA IF EXISTS ${quoteIdent(schemaName)} CASCADE`,
-      );
-    });
+    await dropTestSchemaUnlocked(databaseUrl, schemaName);
   });
 }
 

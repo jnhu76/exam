@@ -284,6 +284,58 @@ function tcpPortLeaf(
   };
 }
 
+/**
+ * Managed-test bind port (#1119 T1). Like a TCP port leaf, PLUS the single
+ * legal `0` sentinel — valid ONLY on this leaf and only in non-production
+ * modes. `0` is the kernel-allocation request (`listen(0)`): the process
+ * itself becomes the port owner at bind time, eliminating every
+ * probe-then-release-then-bind window. It is the single write entry a test
+ * harness uses to request an ephemeral bind; the child reports the actual
+ * address from its own listen record.
+ *
+ * INVARIANT (kept from #566, different from this leaf): APP_PORT and
+ * DEV_API_PORT still REJECT `0` — a deployment port is an operator identity
+ * and must never masquerade as "absent" or "any". Only the managed-test
+ * profile may ask the kernel to choose.
+ */
+function testBindPortLeaf(): SettingLeaf<number | undefined> {
+  return {
+    kind: "test-bind-port",
+    resolve: (raw, ctx) => {
+      if (isEmpty(raw)) {
+        return undefined;
+      }
+      const trimmed = (raw as string).trim();
+      if (!/^\d+$/.test(trimmed)) {
+        throw new SettingsError(
+          `${ctx.envName} must be a TCP port (1–65535) or 0 (test-only kernel allocation); got: ${raw}`,
+        );
+      }
+      const n = Number(trimmed);
+      if (n === 0) {
+        if (ctx.isProduction) {
+          throw new SettingsError(
+            `${ctx.envName}=0 is a managed-test kernel-allocation sentinel and is invalid in production`,
+          );
+        }
+        return 0;
+      }
+      if (!Number.isFinite(n) || n < 1 || n > 65535) {
+        throw new SettingsError(
+          `${ctx.envName} must be a TCP port (1–65535) or 0 (test-only kernel allocation); got: ${raw}`,
+        );
+      }
+      return n;
+    },
+    defaultRaw: null,
+    requiredInProduction: false,
+    secret: false,
+    // Non-production supply only; a deployment never sets it
+    // (config-contract enforces Compose absence).
+    binding: "dev-only",
+  };
+}
+
 /** Strict positive integer (≥1): non-numeric/non-positive values throw. */
 function posIntLeaf(
   defaultValue: number,
@@ -734,6 +786,9 @@ export const SETTINGS = {
     // DEV_API_PORT by mode, fallback 3000) is runtime policy.
     APP_PORT: tcpPortLeaf(3000, { binding: "fixed" }),
     DEV_API_PORT: tcpPortLeaf(3000, { binding: "dev-only" }),
+    // Managed-test bind port (#1119 T1): test-like modes resolve it FIRST —
+    // explicit exact bind, or 0 = kernel allocation at the real listener.
+    TEST_API_BIND_PORT: testBindPortLeaf(),
     // VITE_PORT owns the dev web port; string-valued (used to build origins).
     VITE_PORT: stringLeaf("5173", { trim: true, binding: "dev-only" }),
     API_DOCS_ENABLED: truthyLeaf({ binding: "dev-only" }),
