@@ -540,6 +540,11 @@ HUNG_OWNER_DESCRIBE(
       }
       if (!run) throw new Error("unreachable: runner must return or throw");
 
+      // Success path: the child's exit is proven (stopGracefully returned a
+      // confirmed verdict), so the caller-owned schema is released strictly
+      // before the assertions run (a failed DROP fails the test loudly).
+      await iso.cleanupStrict();
+
       // Diagnostics carry the child's own logs: under the unbounded onClose
       // await they end after the email-outbox drain line with NO exit, no
       // assist warn, and the stop-budget escalation (signal SIGKILL) past
