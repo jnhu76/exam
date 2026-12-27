@@ -615,7 +615,7 @@ workerDbDescribe(
         "-e",
         [
           'process.on("SIGTERM", () => { /* disposition: ignore */ });',
-          'console.log("TERM-HANDLER-INSTALLED");',
+          'process.stdout.write("TERM-HANDLER-INSTALLED\\n");',
           "setInterval(() => {}, 1000);",
         ].join("\n"),
       ]);

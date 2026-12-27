@@ -519,8 +519,8 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
         await stopBootedServers();
       } catch (stopErr) {
         if (primary === undefined) throw stopErr;
-        console.error(
-          `[stopBootedServers] cleanup could not confirm exit (primary error preserved): ${String(stopErr)}`,
+        process.stderr.write(
+          `[stopBootedServers] cleanup could not confirm exit (primary error preserved): ${String(stopErr)}\n`,
         );
       }
     }
