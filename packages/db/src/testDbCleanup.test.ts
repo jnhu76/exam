@@ -3,6 +3,7 @@ import postgres from "postgres";
 import { resolveTestDbUrl } from "./testDb.js";
 import { quoteIdent } from "./sqlIdent.js";
 import { withDatabaseName } from "./testWorkerDatabase.js";
+import { dropTestSchemaUnlocked } from "./testIsolation.js";
 import {
   acquireTestInfraRunLease,
   resolveTestInfraCoordinationUrl,
@@ -273,30 +274,29 @@ PG_DESCRIBE("guarded test_* sweep (INV-04, #1119 R3)", () => {
     await lease.release();
   }, 30_000);
 
-  it("D2a (mechanism): statement_timeout cancels a lock-blocked DROP against real PostgreSQL", async () => {
+  it("D2a (mechanism): the shared DROP core honours statementTimeoutMs against a lock-blocked schema", async () => {
     const schema = `test_t1_cleanup_d2a_${process.pid}`;
     await sql.unsafe(`CREATE SCHEMA ${schema}`);
     await sql.unsafe(`CREATE TABLE ${schema}.t(id int)`);
     const table = `${schema}.t`;
-    // A second backend holds AccessExclusive on the table; a DROP from a
-    // session with a 500ms statement budget must fail within ~1s — the
-    // bounded-wait mechanism the sweep relies on, proven for real.
+    // A second backend holds AccessExclusive on the table; the SAME DROP
+    // core the sweep calls, given a 500ms statement budget, must fail within
+    // ~1s — the real bounded-wait mechanism, not a copy of it.
     const holder = postgres(SWEEP_URL, { max: 1 });
-    const dropper = postgres(SWEEP_URL, { max: 1 });
     try {
       await holder`BEGIN`;
       await holder.unsafe(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
-      await dropper.unsafe("SET statement_timeout = 500");
       const startedAt = performance.now();
       await expect(
-        dropper.unsafe(`DROP SCHEMA ${quoteIdent(schema)} CASCADE`),
+        dropTestSchemaUnlocked(SWEEP_URL, schema, {
+          statementTimeoutMs: 500,
+        }),
       ).rejects.toThrow(/statement timeout/);
       expect(performance.now() - startedAt).toBeLessThan(5_000);
       // The schema survives the cancelled DROP.
       expect(await schemaExists(schema)).toBe(true);
     } finally {
       await holder.end({ timeout: 5 });
-      await dropper.end({ timeout: 5 });
       await sql.unsafe(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     }
   });

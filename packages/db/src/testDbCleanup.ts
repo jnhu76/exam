@@ -209,7 +209,9 @@ export async function dropTestSchemasWithGuard(
         const dropSchema =
           deps.dropSchema ??
           ((databaseUrl: string, schemaName: string) =>
-            dropTestSchemaUnlocked(databaseUrl, schemaName));
+            dropTestSchemaUnlocked(databaseUrl, schemaName, {
+              statementTimeoutMs: DROP_STATEMENT_TIMEOUT_MS,
+            }));
         for (const schemaName of schemaNames) {
           // The DROP core owns the `test_`-prefix refusal and the quoting;
           // every statement on this connection is bounded by the budget set

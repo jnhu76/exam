@@ -173,6 +173,16 @@ export async function createTestSchemaUnlocked(
 export async function dropTestSchemaUnlocked(
   databaseUrl: string,
   schemaName: string,
+  opts: {
+    /**
+     * Bound for the DROP statement on the admin connection (TA-02/TA-06,
+     * #1119 R3): a DROP blocked by a foreign lock or prepared transaction
+     * fails loud within the budget instead of hanging the caller's critical
+     * section. Unset keeps the historical unbounded behavior for callers
+     * without a sweep budget.
+     */
+    statementTimeoutMs?: number | undefined;
+  } = {},
 ): Promise<void> {
   if (!schemaName.startsWith("test_")) {
     throw new Error(
@@ -180,6 +190,15 @@ export async function dropTestSchemaUnlocked(
     );
   }
   await withAdminConnection(databaseUrl, async (sql) => {
+    if (opts.statementTimeoutMs !== undefined) {
+      const ms = opts.statementTimeoutMs;
+      if (!Number.isInteger(ms) || ms <= 0) {
+        throw new Error(
+          `dropTestSchemaUnlocked: statementTimeoutMs must be a positive integer (got: ${String(ms)})`,
+        );
+      }
+      await sql.unsafe(`SET statement_timeout = ${ms}`);
+    }
     await sql.unsafe(`DROP SCHEMA IF EXISTS ${quoteIdent(schemaName)} CASCADE`);
   });
 }
