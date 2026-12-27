@@ -491,13 +491,15 @@ The following rules are mandatory:
   unawaited work created by those callbacks has settled.
 - `cleanupBusinessData` deletes business rows while retaining an organization;
   callers must quiesce producers and drain their work first.
-- `cleanupOrganizationTestData` destructively removes an organization and its
-  dependent rows; callers must quiesce producers and drain their work first.
-  Neither helper discovers or waits for application-owned work.
+- `cleanupOrganizationTestData` is the low-level destructive organization
+  delete. API tests must go through `TestContext.cleanupOrganizationData(orgId)`
+  (or `withQuiescentReset`), which proves fixture quiescence for the current
+  generation before the delete enters; see §3.6. The low-level helper does not
+  discover or wait for application-owned work by itself.
 - Applications built with `buildTestApp` expose `drainAuditWrites()` for
-  best-effort tests. Call it before destructive cleanup whenever the test has
-  scheduled best-effort work. `cleanup()` calls `app.close()`, whose audit
-  close hook drains accepted work before the test DB connection is closed.
+  best-effort tests. It drains audit writes only; fixture quiescence (`§3.6`)
+  remains the destructive-cleanup barrier. `cleanup()` closes the app (whose
+  audit close hook drains accepted work) only after fixture quiescence.
 - A test-owned Fastify builder that exercises `recordBestEffortAudit` must also
   register the production audit lifecycle plugin. It must not substitute an
   immediately awaited test-only sink that hides production lifecycle races.
@@ -526,15 +528,89 @@ are awaited and transactional. Automatic submit/disruption and answer saves
 are domain-history exclusions and therefore do not use this drain as a hidden
 durability boundary.
 
-| Suite | Before-test destructive cleanup | Final destructive cleanup |
+All API organization-level destructive cleanup now goes through
+`TestContext.cleanupOrganizationData(orgId)`, which is a
+`withQuiescentReset` that proves fixture quiescence before entering
+`cleanupOrganizationTestData`. Best-effort audit work is tracked by the
+fixture lifecycle and must settle (or be drained explicitly) before the proof
+is issued; a real sleep or an untracked `afterAll` drain is not the barrier.
+Representative migrated suites include `audit.test.ts`, `candidate.test.ts`,
+`candidateField.test.ts`, `admin-misconduct.test.ts`,
+`listPagination.contract.test.ts`, and the attempt/incident/recovery suites.
+Outside the fixture helper itself and the intentional old-unguarded-path
+witness in `fixtureLifecycle.integration.test.ts`, direct
+`cleanupOrganizationTestData` imports remain only in DB-level tests that own
+their connection outside the API fixture.
+
+| Suite family | Before-test destructive cleanup | Final destructive cleanup |
 |---|---|---|
-| `admin-status.test.ts` | drain, then `cleanupOrganizationTestData` | nested `afterAll`: drain, then organization cleanup |
-| `heartbeat.test.ts` | drain, then `cleanupOrganizationTestData` | nested `afterAll`: drain, then organization cleanup |
-| `admin-force-submit.test.ts` | drain, then `cleanupOrganizationTestData` | nested `afterAll`: drain, then organization cleanup |
-| `admin-misconduct.test.ts` | drain, then `cleanupOrganizationTestData` | nested `afterAll`: drain, then organization cleanup |
-| `admin-extend-time.test.ts` | drain, then `cleanupOrganizationTestData` | nested `afterAll`: drain, then organization cleanup |
-| `timeline.test.ts` | drain, then `cleanupOrganizationTestData` | nested `afterAll`: drain, then organization cleanup |
-| `deadline-scanner.test.ts` | drain, then `cleanupOrganizationTestData` | nested `afterAll`: drain, then organization cleanup |
+| `attempts/*` (retained suites) | `ctx.cleanupOrganizationData(orgId)` (quiescence proof) | nested `afterAll`: `ctx.cleanupOrganizationData(orgId)`; outer `ctx.cleanup()` |
+| audit/candidate/incident/recovery routes | `ctx.cleanupOrganizationData(orgId)` (quiescence proof) | `ctx.cleanupOrganizationData(orgId)` then `ctx.cleanup()` |
+| `listPagination.contract.test.ts` | `withQuiescentReset` around its own org data cleanup | `withQuiescentReset` then `ctx.cleanup()` |
+
+### 3.6 Fixture lifecycle, resource ownership, and prepared-schema contract
+
+`apps/api/src/testing/fixtureLifecycle.ts` is the single lifecycle authority
+for `buildTestApp` fixtures (`TestContext`). The state machine is:
+
+```text
+Initializing -> Active --(external/derived work drains)--> Quiescing
+Quiescing --(pending == 0)--> Quiescent --(reset ok)--> Resetting -> Active (generation++)
+Quiescing --(timeout/pending)--> Blocked --(work drains, retry)--> Quiescent
+Quiescent/Blocked --(dispose ok)--> Disposing -> Disposed
+Resetting --(operation fails)--> Failed (sticky reset failure)
+Initializing --(error)--> release acquired resources -> Failed -> throw FixtureInitializationError
+```
+
+Mandatory invariants (TA-01..TA-08, INV-01..INV-12):
+
+- **Admission and generation**: root work opens only in `Active`/`Initializing`;
+  work derived inside admitted context may continue during `Quiescing`/`Blocked`
+  for its own (current) generation. A stale-generation continuation is rejected
+  with `FixtureAdmissionClosedError` before touching the DB.
+- **Registered async work**: fixture HTTP requests open an `http` token in
+  `onRequest` and release it in `onResponse`/`onRequestAbort`; the handler runs
+  in the token's AsyncLocalStorage context. Tracked SQL wraps tagged templates,
+  `unsafe`, and `transaction` (one token spans callback + COMMIT/ROLLBACK);
+  `fastify.auditWrites.schedule` registers an `audit-write` derived token;
+  production loops register abandoned ticks via `markLoopWorkAbandoned` until
+  `markLoopWorkSettled`. These are the current evidence sources; arbitrary
+  unawaited promises, raw third-party timers, and direct DB drivers outside the
+  wrapped fixture connection are NOT discoverable and must not be used as
+  execution paths in fixture tests.
+- **Quiescence before destruction**: `withQuiescentReset` and
+  `cleanupOrganizationData` require a branded `QuiescenceProof` for the current
+  generation. A wait timeout yields `FixtureQuiescenceBlockedError` and never
+  grants a proof; admission stays closed while blocked. No `if (!knownFailure)
+  cleanup()` default-allow path exists: release authorization is positive.
+- **Prepared schema**: `prepareSharedTestSchema` returns an explicit
+  `PreparedTestSchema` (`kind: "prepared-test-schema"`, topology, databaseUrl,
+  schemaName, seedResult, monotonic preparation facts, shared strict dispose).
+  Only that handle lets `buildTestApp` skip migrate/seed. A plain
+  `schemaName` never proves preparation and runs migrate+seed on every build;
+  a caller-owned schema is never dropped by the fixture. Preparation is
+  idempotent/shared; counters in `fixtureInstrumentation.ts` record
+  create/migrate/seed/reset/drop calls for assertions and stress metrics.
+  In worker-database mode the first `buildTestApp` of each test file performs
+  the one business-data reset; later builds in the same file preserve data.
+- **Exception safety and failure visibility**: acquired resources are
+  registered immediately after acquisition with dependency edges; release runs
+  in reverse registration/dependency order. Independent resources continue
+  release after a failure; dependents whose prerequisite failed are retained
+  (never dropped unsafely). Initialization failures throw
+  `FixtureInitializationError` with primary cause, release records and cleanup
+  outcome; cleanup failures stay sticky, observable, and share one result across
+  concurrent/repeated callers (never converted to success, never retried after
+  terminal failure, never mask the primary business error). The only strict
+  schema-drop implementation is `cleanupStrict` in `testIsolation.ts`.
+- **Lock and budget ownership**: schema/worker lifecycle DDL uses the single
+  `withTestInfraLifecycleLock` coordination domain; lock wait/hold/provisioning
+  are measured monotonically (never sleep-derived). No lifecycle callback holds
+  the lifecycle lock while waiting on a lock it already owns; heavy provisioning
+  belongs in suite hooks with explicit budgets while ordinary test bodies keep
+  the normal business budget. Keep the mutual-exclusion contract; do not remove
+  or split lock protection without behavioral evidence.
+
 
 ---
 
