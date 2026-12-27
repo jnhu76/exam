@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { setTimeout as plainSetTimeout } from "node:timers";
+import {
+  setTimeout as plainSetTimeout,
+  clearTimeout as plainClearTimeout,
+} from "node:timers";
 
 /**
  * Process-boundary restart harness (#326, #724, #1119 T1, R1–R8 lifecycle
@@ -48,10 +51,10 @@ import { setTimeout as plainSetTimeout } from "node:timers";
  * expiry escalates (graceful) or refuses (hard) but never substitutes for
  * the exit fact. `kill()` returning is not exit proof.
  *
- * RELEASE GATE (TA-07, INV-05): every failure that leaves the exit
- * unconfirmed carries `HarnessError.exitConfirmed === false`; callers MUST
- * keep dependent resources (the child's test schema) and surface the
- * failure. Confirmed-exit (or never-spawned) failures authorize release.
+ * RELEASE GATE (TA-07, INV-05, F3): release is authorized ONLY by a
+ * positive `ReleaseProof` (`exit-confirmed` or `never-created`) attached to
+ * the error/result — absence of proof means default deny: callers MUST keep
+ * dependent resources (the child's test schema) and surface the failure.
  *
  * OWNERSHIP SPLIT (#1119): the harness owns the child process (env, bind,
  * readiness, exit proof); the CALLER owns the isolated schema. The harness
@@ -104,39 +107,52 @@ export interface SpawnedApiServer {
 }
 
 /**
- * Release gate for dependent resources (INV-05): a failure that leaves the
- * child's exit unconfirmed (`exitConfirmed === false`) forbids releasing
- * dependent resources; every other failure (confirmed exit, never-created
- * process) authorizes release. Callers branch on this single helper —
- * never on message text.
+ * Positive release proof for dependent resources (INV-05, F3). Release is
+ * authorized ONLY by an explicit proof about THIS child — a proven exit
+ * fact or a proven never-created spawn. Absence of an error flag, an
+ * unknown Error, or a plain HarnessError is NOT proof: default deny.
  */
+export type ReleaseProof =
+  | { kind: "never-created" }
+  | { kind: "exit-confirmed"; exit: ChildExit };
+
+export function releaseProofFor(error: unknown): ReleaseProof | null {
+  if (error instanceof HarnessError) return error.releaseProof ?? null;
+  return null;
+}
+
 export function isReleaseAuthorized(error: unknown): boolean {
-  return !(error instanceof HarnessError && error.exitConfirmed === false);
+  return releaseProofFor(error) !== null;
 }
 
 export class HarnessError extends Error {
   /**
-   * Release gate for dependent resources (INV-05). Set to `false` exactly
-   * when the harness could NOT confirm the child's exit — the caller must
-   * keep the schema and surface the failure. `true` (or undefined on older
-   * error shapes) means the exit was confirmed or the process never existed,
-   * so release is authorized. Callers must branch on this property, never on
-   * the message text.
+   * Positive proof about the child's fate (F3/INV-05). Absent => the caller
+   * MUST keep dependent resources and surface the failure. Never infer
+   * release from the absence of a known failure flag.
    */
-  exitConfirmed?: boolean;
+  releaseProof?: ReleaseProof;
 }
 
 /**
- * True iff the OS reports a live process with this pid. Note pid reuse is
- * theoretically possible but irrelevant here: we assert on the NEGATIVE
- * ("old server gone") immediately after observing that pid's own exit.
+ * True iff the OS reports a live process with this pid. EPERM proves the
+ * process EXISTS (permission denied to probe it) → alive; ESRCH proves it
+ * does not exist → gone; any OTHER probe failure cannot prove death, so it
+ * is reported alive (conservative: never let an inconclusive probe look
+ * like death). Pid reuse is theoretically possible but irrelevant here: we
+ * assert on the NEGATIVE ("old server gone") only after the child's own
+ * exit fact was observed.
  */
 export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    // Inconclusive probe: cannot prove the process is dead.
+    return true;
   }
 }
 
@@ -157,11 +173,20 @@ async function probeHealth(
   baseUrl: string,
   signal?: AbortSignal,
 ): Promise<HealthState> {
+  // F2: an external caller signal MUST NOT disable the per-request bound.
+  // Own an internal controller; abort it on the caller's abort OR the local
+  // 2000ms request timeout, and always release the timer/listener.
+  const controller = new AbortController();
+  const onCallerAbort = (): void => controller.abort();
+  if (signal !== undefined) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  const timer = plainSetTimeout(() => controller.abort(), 2000);
+  timer.unref();
   try {
     const res = await fetch(`${baseUrl}/api/health`, {
-      // Local budget for one probe (bounded I/O wait); the readiness-deadline
-      // comparisons themselves run on the monotonic clock.
-      signal: signal ?? AbortSignal.timeout(2000),
+      signal: controller.signal,
     });
     if (!res.ok) return "error";
     const body = (await res.json()) as { status?: string };
@@ -173,6 +198,9 @@ async function probeHealth(
     if (code.includes("ECONNREFUSED") || code === "UND_ERR_SOCKET")
       return "refused";
     return "error";
+  } finally {
+    plainClearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 }
 
@@ -197,13 +225,34 @@ function cancellableDelay(ms: number): CancellableDelay {
     promise,
     cancel() {
       if (timer !== undefined) {
-        clearTimeout(timer);
+        plainClearTimeout(timer);
         timer = undefined;
       }
       // The promise may already have settled (natural expiry); resolving a
       // settled promise is a no-op — either way nothing is left scheduled.
     },
   };
+}
+
+/**
+ * Races a promise against a bounded delay, ALWAYS cancelling the delay
+ * timer when the race settles (F5/INV-07: no scheduled timer survives a
+ * settled race, even on the losing side). Returns the settled value or
+ * null on timeout.
+ */
+async function raceUntilSettledOrTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<{ settled: T } | null> {
+  const timer = cancellableDelay(timeoutMs);
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ settled: value })),
+      timer.promise.then(() => null),
+    ]);
+  } finally {
+    timer.cancel();
+  }
 }
 
 /**
@@ -459,11 +508,8 @@ function launchChild(
 async function childExitIfAny(
   exitEventPromise: Promise<ChildExit>,
 ): Promise<ChildExit | null> {
-  const raced = await Promise.race([
-    exitEventPromise.then((exit) => ({ dead: exit })),
-    cancellableDelay(0).promise.then(() => null),
-  ]);
-  return raced === null ? null : raced.dead;
+  const raced = await raceUntilSettledOrTimeout(exitEventPromise, 0);
+  return raced === null ? null : raced.settled;
 }
 
 /**
@@ -542,7 +588,7 @@ function childDiedDuringStartupError(
   const err = new HarnessError(
     `api server child (pid ${launch.child.pid}) requesting ${bindModeDescription(launch)} exited ${phase}: ${JSON.stringify(exit)}${bindFailureHint(launch.logFile)}; log: ${launch.logFile}`,
   );
-  err.exitConfirmed = true;
+  err.releaseProof = { kind: "exit-confirmed", exit };
   return err;
 }
 
@@ -624,7 +670,7 @@ export async function awaitChildReady(
       const err = new HarnessError(
         `api server child requesting ${bindModeDescription(launch)} was never created (spawn failed: ${String(spawnFailure.err)})`,
       );
-      err.exitConfirmed = true;
+      err.releaseProof = { kind: "never-created" };
       throw err;
     }
     const exit = await eligibility.observe();
@@ -664,23 +710,51 @@ export async function awaitChildReady(
     if (exit !== null) {
       throw died(exit, "after listening but before answering /api/health");
     }
+    const remainingMs = deadline - monotonicMs();
+    if (remainingMs <= 0) {
+      throw startupTimeoutError(
+        launch,
+        timeoutMs,
+        `owns :${reportedPort} but /api/health never answered`,
+      );
+    }
     const controller = new AbortController();
     const probePromise = probe(baseUrl, controller.signal);
     // Drain a losing probe's rejection: an aborted fetch rejects after the
     // race is over and must never surface as an unhandled rejection.
     probePromise.catch(() => {});
-    const raced = await Promise.race([
-      eligibility
-        .whenExited()
-        .then((exit) => ({ kind: "exit" as const, exit })),
-      probePromise.then((state) => ({ kind: "probe" as const, state })),
-    ]);
+    const deadlineTimer = cancellableDelay(remainingMs);
+    let raced:
+      | { kind: "exit"; exit: ChildExit }
+      | { kind: "probe"; state: HealthState }
+      | { kind: "deadline" };
+    try {
+      raced = await Promise.race([
+        eligibility
+          .whenExited()
+          .then((exit) => ({ kind: "exit" as const, exit })),
+        probePromise.then((state) => ({ kind: "probe" as const, state })),
+        deadlineTimer.promise.then(() => ({ kind: "deadline" as const })),
+      ]);
+    } finally {
+      deadlineTimer.cancel();
+    }
     if (raced.kind === "exit") {
       controller.abort();
       eligibility.observed = raced.exit;
       throw died(
         raced.exit,
         "after listening but before answering /api/health",
+      );
+    }
+    if (raced.kind === "deadline") {
+      // F2: the startup budget actively ends a hanging probe — it does not
+      // merely refuse a late result.
+      controller.abort();
+      throw startupTimeoutError(
+        launch,
+        timeoutMs,
+        `owns :${reportedPort} but /api/health never answered`,
       );
     }
     if (raced.state === "ok") {
@@ -744,29 +818,26 @@ async function recoverLaunch(launch: ChildLaunch): Promise<RecoveryVerdict> {
   if (pid === undefined) {
     // No pid: the process was never created. The spawn-failure fact settles
     // quickly; the bound race only guards against a lost event entirely.
-    const raced = await Promise.race([
-      launch.spawnFailurePromise.then((err) => ({
-        kind: "spawn" as const,
-        err,
-      })),
-      cancellableDelay(RECOVERY_BUDGET_MS).promise.then(() => null),
-    ]);
+    const raced = await raceUntilSettledOrTimeout(
+      launch.spawnFailurePromise,
+      RECOVERY_BUDGET_MS,
+    );
     if (raced !== null) {
-      return { kind: "never-spawned", spawnError: raced.err };
+      return { kind: "never-spawned", spawnError: raced.settled };
     }
     return { kind: "unconfirmed" };
   }
   if (!isProcessAlive(pid)) {
     // The OS already reaped the pid; its exit event may still be one
     // event-loop turn away. Await the child's OWN exit fact (bounded).
-    const raced = await Promise.race([
-      launch.exitEventPromise.then((exit) => ({ kind: "exit" as const, exit })),
-      cancellableDelay(RECOVERY_BUDGET_MS).promise.then(() => null),
-    ]);
+    const raced = await raceUntilSettledOrTimeout(
+      launch.exitEventPromise,
+      RECOVERY_BUDGET_MS,
+    );
     if (raced !== null) {
       return {
         kind: "confirmed",
-        exit: raced.exit,
+        exit: raced.settled,
         operationError: launch.getLastOperationError(),
       };
     }
@@ -779,14 +850,14 @@ async function recoverLaunch(launch: ChildLaunch): Promise<RecoveryVerdict> {
   } catch {
     // Died in the gap, or delivery refused — the exit await below decides.
   }
-  const raced = await Promise.race([
-    launch.exitEventPromise.then((exit) => ({ kind: "exit" as const, exit })),
-    cancellableDelay(RECOVERY_BUDGET_MS).promise.then(() => null),
-  ]);
+  const raced = await raceUntilSettledOrTimeout(
+    launch.exitEventPromise,
+    RECOVERY_BUDGET_MS,
+  );
   if (raced !== null) {
     return {
       kind: "confirmed",
-      exit: raced.exit,
+      exit: raced.settled,
       operationError: launch.getLastOperationError(),
     };
   }
@@ -807,9 +878,9 @@ async function recoverLaunch(launch: ChildLaunch): Promise<RecoveryVerdict> {
  *
  * Failure recovery: a launch whose readiness fails is killed and its OWN
  * exit event awaited within a bounded budget before the error rethrows.
- * The rethrown `HarnessError.exitConfirmed` tells the caller whether
- * dependent resources may be released (`true`: exit confirmed or process
- * never existed) or must be kept (`false`: exit unconfirmed — INV-05).
+ * The rethrown `HarnessError.releaseProof` (positive proof) tells the
+ * caller whether dependent resources may be released (`exit-confirmed` /
+ * `never-created`) or must be kept (no proof — INV-05, default deny).
  */
 export async function spawnApiServer(
   opts: SpawnApiServerOptions,
@@ -817,7 +888,7 @@ export async function spawnApiServer(
   const launch = launchChild(opts, opts.port ?? null);
   try {
     const actualPort = await awaitChildReady(launch, STARTUP_BUDGET_MS);
-    return {
+    const server: SpawnedApiServer = {
       pid: launch.child.pid!,
       port: actualPort,
       baseUrl: `http://127.0.0.1:${actualPort}`,
@@ -831,6 +902,10 @@ export async function spawnApiServer(
         }
       },
     };
+    void launch.exitEventPromise.then((exit) => {
+      observedExits.set(server, exit);
+    });
+    return server;
   } catch (err) {
     // Never leak a launch whose readiness failed; surface the precise
     // startup error (child exit / bind attribution), not cleanup noise —
@@ -844,7 +919,7 @@ export async function spawnApiServer(
       const wrapped = new HarnessError(
         `${message}; recovery: process was never created (spawn failed: ${String(recovery.spawnError)})`,
       );
-      wrapped.exitConfirmed = true;
+      wrapped.releaseProof = { kind: "never-created" };
       throw wrapped;
     }
     if (recovery.kind === "confirmed") {
@@ -853,13 +928,13 @@ export async function spawnApiServer(
         err instanceof HarnessError
           ? err
           : new HarnessError(`${message}${exitNote}`);
-      wrapped.exitConfirmed = true;
+      wrapped.releaseProof = { kind: "exit-confirmed", exit: recovery.exit };
       throw wrapped;
     }
     const wrapped = new HarnessError(
       `${message}${opNote}; RECOVERY UNCONFIRMED: the child's exit could not be proven within ${RECOVERY_BUDGET_MS}ms — keep dependent resources (INV-05); log: ${launch.logFile}`,
     );
-    wrapped.exitConfirmed = false;
+    // No proof: release stays denied (default deny).
     throw wrapped;
   }
 }
@@ -978,19 +1053,79 @@ export async function runStopSequence(
 }
 
 /**
- * Graceful stop with exit CAUSALITY (TA-06, #1119): wires the real process
- * into {@link runStopSequence}. `kill()` returning is never treated as exit
- * proof; the child's own exit event is. An unconfirmed exit throws a
- * `HarnessError` with `exitConfirmed === false` — the caller must keep
- * dependent resources (schema DROP forbidden) and surface the failure.
- * Stopping an already-stopped server is idempotent: the exit fact is
- * already settled, the repeat dispatch failure is recorded, and the same
- * confirmed exit is returned.
+ * Settled-exit probe without waiting: returns the exit fact only if the
+ * child's exit event has ALREADY fired, else null. Both reactions queue in
+ * the same microtask turn with the exit reaction attached first, so a
+ * settled exit always wins; a pending exit yields null immediately.
  */
-export async function stopGracefully(
+const observedExits = new WeakMap<SpawnedApiServer, ChildExit>();
+
+async function settledExitOf(
+  server: SpawnedApiServer,
+): Promise<ChildExit | null> {
+  const known = observedExits.get(server);
+  if (known !== undefined) return known;
+  let settled: ChildExit | null = null;
+  void server.exitPromise.then((exit) => {
+    settled = exit;
+    observedExits.set(server, exit);
+  });
+  // Drain the microtask queue so an ALREADY-SETTLED exit's reaction runs
+  // before we decide (a pending promise leaves `settled` null).
+  await Promise.resolve();
+  await Promise.resolve();
+  return settled;
+}
+
+/** One shared stop attempt per SpawnedApiServer (F4 idempotency). */
+const stopAttempts = new WeakMap<
+  SpawnedApiServer,
+  Promise<GracefulStopResult>
+>();
+
+/**
+ * Graceful stop with exit CAUSALITY (TA-06, #1119) and IDEMPOTENCY (F4):
+ * wires the real process into {@link runStopSequence}. `kill()` returning is
+ * never treated as exit proof; the child's own exit event is. An
+ * unconfirmed exit throws a `HarnessError` WITHOUT a release proof — the
+ * caller must keep dependent resources (schema DROP forbidden) and surface
+ * the failure.
+ *
+ * Idempotency / process identity (F4):
+ *   - a concurrent second call SHARES the in-flight stop attempt (no second
+ *     signal is dispatched);
+ *   - a call after a confirmed exit returns the existing outcome WITHOUT
+ *     sending any signal (a settled exit fact must never be followed by a
+ *     signal to a possibly-recycled pid);
+ *   - an attempt whose exit could not be confirmed keeps its rejected
+ *     outcome: repeats share the rejection and send no further signals.
+ */
+export function stopGracefully(
   server: SpawnedApiServer,
   opts: StopGracefullyOptions = {},
 ): Promise<GracefulStopResult> {
+  const existing = stopAttempts.get(server);
+  if (existing !== undefined) return existing;
+  const attempt = performStopGracefully(server, opts);
+  stopAttempts.set(server, attempt);
+  return attempt;
+}
+
+async function performStopGracefully(
+  server: SpawnedApiServer,
+  opts: StopGracefullyOptions,
+): Promise<GracefulStopResult> {
+  const alreadyExited = await settledExitOf(server);
+  if (alreadyExited !== null) {
+    // Ownership fact: the exit is already proven — never signal a pid whose
+    // exit was observed (it may have been recycled).
+    return {
+      code: alreadyExited.code,
+      signal: alreadyExited.signal,
+      exitAfterTermMs: 0,
+      escalatedToKill: false,
+    };
+  }
   await opts.beforeStop?.();
   const outcome = await runStopSequence(
     {
@@ -998,13 +1133,11 @@ export async function stopGracefully(
         process.kill(server.pid, signal);
       },
       waitForExit: async (budgetMs) => {
-        const timer = cancellableDelay(budgetMs);
-        const raced = await Promise.race([
-          server.exitPromise.then((exit) => exit),
-          timer.promise,
-        ]);
-        timer.cancel();
-        return raced;
+        const raced = await raceUntilSettledOrTimeout(
+          server.exitPromise,
+          budgetMs,
+        );
+        return raced === null ? null : raced.settled;
       },
       monotonicMs: () => performance.now(),
     },
@@ -1021,7 +1154,7 @@ export async function stopGracefully(
     const err = new HarnessError(
       `api server child (pid ${server.pid}) on :${server.port} did not confirm exit within ${opts.termBudgetMs ?? 10_000}ms SIGTERM + ${opts.killBudgetMs ?? 10_000}ms SIGKILL budgets — refusing to treat it as stopped${opNote}; log: ${server.logFile}`,
     );
-    err.exitConfirmed = false;
+    // No release proof: default deny.
     throw err;
   }
   if (outcome.operationErrors.length > 0 && !outcome.escalatedToKill) {
@@ -1052,27 +1185,25 @@ export async function stopGracefully(
  *   3. the former health endpoint refuses connections.
  * The health-refused wait is the RESTART contract (the next boot must be
  * able to rebind the port); process exit alone does not imply the kernel has
- * released the listening socket for a new bind race. An exit that cannot be
- * confirmed throws with `exitConfirmed === false` (INV-05).
+ * released the listening socket for a new bind race. An exit that cannot
+ * be confirmed throws a HarnessError WITHOUT release proof (INV-05).
  */
-export async function killHard(server: SpawnedApiServer): Promise<void> {
-  try {
-    process.kill(server.pid, "SIGKILL");
-  } catch {
-    // already gone — fall through to the proof phase
+export async function killHard(server: SpawnedApiServer): Promise<ChildExit> {
+  let exited = await settledExitOf(server);
+  if (exited === null) {
+    try {
+      process.kill(server.pid, "SIGKILL");
+    } catch {
+      // already gone — fall through to the proof phase
+    }
+    const raced = await raceUntilSettledOrTimeout(server.exitPromise, 5000);
+    exited = raced === null ? null : raced.settled;
   }
-  const timer = cancellableDelay(5000);
-  const exited = await Promise.race([
-    server.exitPromise.then((exit) => exit),
-    timer.promise,
-  ]);
-  timer.cancel();
   if (exited === null || isProcessAlive(server.pid)) {
-    const err = new HarnessError(
+    // No proof: release stays denied (default deny).
+    throw new HarnessError(
       `old api server pid ${server.pid} still alive after SIGKILL — exit unconfirmed`,
     );
-    err.exitConfirmed = false;
-    throw err;
   }
   await waitUntil(
     async () => {
@@ -1085,4 +1216,5 @@ export async function killHard(server: SpawnedApiServer): Promise<void> {
       label: `old server :${server.port} refuses connections`,
     },
   );
+  return exited;
 }

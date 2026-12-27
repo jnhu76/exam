@@ -73,11 +73,12 @@ import {
 } from "@exam/db/testIsolation";
 import {
   HarnessError,
-  isProcessAlive,
   isReleaseAuthorized,
   killHard,
+  releaseProofFor,
   spawnApiServer,
   stopGracefully,
+  type ReleaseProof,
   type SpawnedApiServer,
 } from "./testing/restartProcessHarness.js";
 
@@ -149,6 +150,23 @@ interface LifecycleOptions {
   iso?: Awaited<ReturnType<typeof getIsolatedTestDb>>;
 }
 
+/**
+ * Attaches a positive release proof to a failure so the FINAL resource
+ * owner (e.g. the hung-owner outer scope) can branch on proven facts, never
+ * on message text or missing flags (F3/INV-05).
+ */
+function withReleaseProof(err: unknown, proof: ReleaseProof): HarnessError {
+  if (err instanceof HarnessError) {
+    err.releaseProof = proof;
+    return err;
+  }
+  const wrapped = new HarnessError(
+    err instanceof Error ? err.message : String(err),
+  );
+  wrapped.releaseProof = proof;
+  return wrapped;
+}
+
 async function runServerLifecycle(
   namespace = "api-server-shutdown",
   options: LifecycleOptions = {},
@@ -186,13 +204,11 @@ async function runServerLifecycle(
       },
     });
   } catch (err) {
-    // Boot failed: the harness classifies the child's fate on the error —
-    // `exitConfirmed === false` means the exit could NOT be proven (INV-05):
-    // keep the schema and surface the failure; anything else (exit observed,
-    // process never created) authorizes release. The schema drop is STRICT:
-    // a release failure must not be swallowed (INV-06), and it must never
-    // mask the original boot error.
-    if (isReleaseAuthorized(err)) {
+    // Boot failed: release requires POSITIVE proof from the harness
+    // (F3/INV-05) — exit-confirmed or never-created. No proof means the
+    // schema is KEPT. The schema drop is STRICT: a release failure must not
+    // be swallowed (INV-06), and it must never mask the original boot error.
+    if (releaseProofFor(err) !== null) {
       try {
         await iso.cleanupStrict();
       } catch (cleanupErr) {
@@ -223,19 +239,31 @@ async function runServerLifecycle(
     if (!options.iso) await iso.cleanupStrict();
     return run;
   } catch (err) {
-    // Failure path (scenario precondition, or an unconfirmable exit):
-    // prove the child's death FIRST (TA-06/TA-07) — never drop the schema
-    // under a live user. An unconfirmable death KEEPS the schema and
-    // propagates the typed gate so the FINAL resource owner can enforce it.
+    // Failure path (scenario precondition, or an unconfirmable exit).
+    // Release requires POSITIVE proof for THIS child (F3/INV-05): either
+    // the error already carries one, or a hard kill obtains the child's own
+    // exit fact. A PID probe (isProcessAlive false) is NOT a release proof
+    // — it cannot distinguish "gone" from "probe failed".
+    let proof = releaseProofFor(err);
     let stopFailure: unknown;
-    if (isProcessAlive(server.pid)) {
+    if (proof === null) {
       try {
-        await killHard(server);
+        const exit = await killHard(server);
+        proof = { kind: "exit-confirmed", exit };
       } catch (stopErr) {
         stopFailure = stopErr;
       }
     }
-    if (!options.iso && stopFailure === undefined) {
+    if (proof === null) {
+      // No positive proof: dependent resources stay; surface loudly. The
+      // resulting HarnessError carries NO proof, so any outer owner also
+      // refuses release (default deny).
+      throw new HarnessError(
+        `scenario failed (${String(err)}); stop could not prove the child's exit ` +
+          `(${String(stopFailure ?? "no proof")}); isolated schema KEPT for inspection: ${iso.schemaName ?? "(shared DB)"}`,
+      );
+    }
+    if (!options.iso) {
       try {
         await iso.cleanupStrict();
       } catch (cleanupErr) {
@@ -244,17 +272,9 @@ async function runServerLifecycle(
         );
       }
     }
-    if (stopFailure !== undefined) {
-      const unconfirmed = new HarnessError(
-        `scenario failed (${String(err)}); stop could not confirm the child's exit ` +
-          `(${String(stopFailure)}); isolated schema KEPT for inspection: ${iso.schemaName ?? "(shared DB)"}`,
-      );
-      // Typed release gate (INV-05) — callers branch on this property,
-      // never on message text.
-      unconfirmed.exitConfirmed = false;
-      throw unconfirmed;
-    }
-    throw err;
+    // Preserve the primary failure AND the positive proof for any outer
+    // resource owner (caller-owned iso mode).
+    throw withReleaseProof(err, proof);
   }
 }
 
@@ -519,13 +539,12 @@ HUNG_OWNER_DESCRIBE(
         // proceed past an open transaction holding a table lock inside it).
         await lock?.release();
       }
-      // FINAL resource owner decision (R4/INV-05): the schema is released
-      // only when the lifecycle's exit fact authorizes it. The gate reads
-      // the TYPED error property — never the message text. On an
-      // ExitUnconfirmed verdict the schema is KEPT for inspection and the
-      // failure propagates; on any other failure (exit observed / process
-      // never created) the release runs strictly and its failure is chained,
-      // never masking the primary error.
+      // FINAL resource owner decision (R4/INV-05, F3): the schema is
+      // released ONLY on a positive release proof carried by the failure
+      // (exit-confirmed / never-created). Missing proof = default deny:
+      // KEEP the schema and propagate the failure. On a proven failure the
+      // release runs strictly and its failure is chained, never masking the
+      // primary error.
       if (lifecycleFailure !== undefined) {
         if (isReleaseAuthorized(lifecycleFailure)) {
           try {

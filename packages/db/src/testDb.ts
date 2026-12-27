@@ -160,39 +160,59 @@ export async function getIsolatedTestDb(namespace: string): Promise<{
     throw err;
   }
 
-  // Idempotent dispose (R6): a repeated cleanup must never re-run DROP; the
-  // strict variant surfaces a failed DROP to the caller (INV-06) while the
-  // lenient variant keeps the historical swallow-and-warn contract that
-  // generic fixtures depend on.
-  let disposed = false;
-  const dispose = async (strict: boolean): Promise<void> => {
-    if (disposed) return;
-    disposed = true;
-    try {
-      await conn.sql.end();
-    } catch (endErr) {
-      if (strict) {
-        throw new Error(
-          `cleanupStrict: closing the fixture connection failed: ${String(endErr)}`,
-        );
+  // Shared dispose attempt (F6/R6 idempotency with outcome sharing): the
+  // cleanup effect runs AT MOST ONCE, and every caller — concurrent,
+  // repeated, strict or lenient — observes the SAME outcome (including a
+  // failure). The strict variant surfaces the aggregated failure to the
+  // caller (INV-06); the lenient variant keeps the historical
+  // swallow-and-warn contract for generic fixtures. Both end() and DROP are
+  // attempted so a close failure never skips the schema drop, and a
+  // combination of both failures is preserved in the surfaced error.
+  interface DisposeOutcome {
+    closeError?: unknown;
+    dropError?: unknown;
+  }
+  let disposeRun: Promise<DisposeOutcome> | undefined;
+  const runDispose = (): Promise<DisposeOutcome> => {
+    disposeRun ??= (async (): Promise<DisposeOutcome> => {
+      const outcome: DisposeOutcome = {};
+      try {
+        await conn.sql.end();
+      } catch (closeErr) {
+        outcome.closeError = closeErr;
       }
-      process.stderr.write(
-        `[testDb] WARN: closing the fixture connection failed: ${String(endErr)}\n`,
-      );
-    } finally {
       try {
         await dropTestSchema(baseUrl, schemaName);
       } catch (dropErr) {
-        if (strict) {
-          throw new Error(
-            `cleanupStrict: dropping schema ${schemaName} failed — residue is traceable by name: ${String(dropErr)}`,
-          );
-        }
-        process.stderr.write(
-          `[testDb] WARN: failed to drop schema ${schemaName}: ${String(dropErr)}\n`,
-        );
+        outcome.dropError = dropErr;
       }
+      return outcome;
+    })();
+    return disposeRun;
+  };
+  const cleanupFailure = (outcome: DisposeOutcome): Error | null => {
+    if (outcome.closeError === undefined && outcome.dropError === undefined) {
+      return null;
     }
+    const parts: string[] = [];
+    if (outcome.closeError !== undefined) {
+      parts.push(
+        `closing the fixture connection failed: ${String(outcome.closeError)}`,
+      );
+    }
+    if (outcome.dropError !== undefined) {
+      parts.push(
+        `dropping schema ${schemaName} failed (residue is traceable by name): ${String(outcome.dropError)}`,
+      );
+    }
+    return new Error(`cleanupStrict: ${parts.join("; ")}`);
+  };
+  const dispose = async (strict: boolean): Promise<void> => {
+    const outcome = await runDispose();
+    const failure = cleanupFailure(outcome);
+    if (failure === null) return;
+    if (strict) throw failure;
+    process.stderr.write(`[testDb] WARN: ${failure.message}\n`);
   };
 
   return {

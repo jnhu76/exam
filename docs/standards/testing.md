@@ -835,24 +835,36 @@ of the child process lifecycle; the caller owns the isolated schema:
   re-read (an observed exit permanently invalidates the startup attempt — a
   healthy answer that arrives after the child died is refused) and the
   monotonic startup budget is re-checked (an answer after the budget elapsed
-  is stale). An in-flight health probe is raced with the exit event and
-  aborted when the child dies. A healthy foreign server never satisfies
-  readiness; a child exit before readiness fails startup loudly with the
-  child's own exit attribution.
+  is stale). An in-flight health probe races the exit event AND the startup
+  deadline: whichever wins aborts the probe (a never-settling probe is
+  actively cancelled at the budget; it cannot block startup forever). The
+  per-request 2s probe timeout still applies on top of any caller signal. A
+  healthy foreign server never satisfies readiness; a child exit before
+  readiness fails startup loudly with the child's own exit attribution.
 - **Stop causality (TA-06/INV-03)**: `stopGracefully` (SIGTERM → await the
   child's exit event → bounded SIGKILL escalation → confirmed exit; the
   state machine is `runStopSequence`, exported for deterministic contract
   tests) and `killHard` (SIGKILL → exit event → pid gone → port refuses
   connections) never treat `kill()` returning as exit proof. Timeout,
-  cancellation and termination are distinct verdicts. An exit that cannot be
-  confirmed inside the stated budgets THROWS a `HarnessError` with
-  `exitConfirmed === false` — the caller must keep dependent resources (the
-  test schema) and surface the failure; a confirmed-exit or never-spawned
-  failure authorizes strict release.
-- **Strict release (INV-06)**: lifecycle owners call
+  cancellation and termination are distinct verdicts. Stop is idempotent
+  and ownership-aware: concurrent calls share one stop attempt; a call on
+  an already-exited server (or after a confirmed stop) returns the existing
+  outcome without sending any signal; an unconfirmed stop shares its
+  rejection without further signals.
+- **Positive release proof (INV-05, F3)**: dependent-resource release is
+  authorized ONLY by a `ReleaseProof` about THIS child — `exit-confirmed`
+  or `never-created`. Missing proof, an unknown Error, or a plain
+  `HarnessError` is DEFAULT DENY: the caller keeps the test schema and
+  surfaces the failure. Consumers branch on `releaseProofFor(err)` /
+  `isReleaseAuthorized(err)` (positive check), never on PID probes or the
+  absence of a failure flag.
+- **Strict release (INV-06, F6)**: lifecycle owners call
   `getIsolatedTestDb(...).cleanupStrict()` — a failed DROP throws (never a
-  silent pass), repeated cleanup is idempotent, and `getIsolatedTestDb.cleanup()`
-  keeps the historical lenient contract for generic fixtures.
+  silent pass). Dispose is shared and idempotent: concurrent, repeated,
+  strict or lenient callers observe the SAME single execution outcome
+  (including a failure; both close-end and DROP are attempted and their
+  errors combined). `getIsolatedTestDb.cleanup()` keeps the historical
+  lenient warn contract for generic fixtures.
 - **Guarded `test_*` sweep (TA-07, INV-04)**: `scripts/db/drop-test-schemas.sh`
   is a thin projection of `packages/db/src/testDbCleanup.ts`. The single
   cleanup authority composes, in the runner's lock order: canonical target
@@ -864,6 +876,9 @@ of the child process lifecycle; the caller owns the isolated schema:
   guard and every DROP (no check→drop window, no interleaving with runners'
   schema DDL), and bounded statement timeouts (`statement_timeout`). Exit
   codes: 0 success, 2 refusal (nothing changed), 1 failure (fail closed).
+  Sweep tests create UNIQUE database identities per run (never a fixed name)
+  and never take over or drop an existing non-owned database; cleanup only
+  touches databases the run itself created.
 
 ### 5.3 Web Tests
 

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomInt } from "node:crypto";
 import postgres from "postgres";
-import { resolveTestDbUrl } from "./testDb.js";
+import { getIsolatedTestDb, resolveTestDbUrl } from "./testDb.js";
 import { quoteIdent } from "./sqlIdent.js";
 import { withDatabaseName } from "./testWorkerDatabase.js";
 import { dropTestSchemaUnlocked } from "./testIsolation.js";
@@ -69,22 +70,61 @@ const PG_DESCRIBE = PG_UP ? describe : describe.skip;
 /** Per-run unique sweep-fixture schemas (owned by this file). */
 const SCHEMA_A = `test_t1_cleanup_a_${process.pid}`;
 const SCHEMA_E = `test_t1_cleanup_e_${process.pid}`;
-/** A REAL non-approved target database for the identity-guard scenario. */
-const E2E_GUARD_DB = `exam_e2e_guardfix_${process.pid}`;
 
 /**
- * DEDICATED sweep-target database with an APPROVED identity
- * (`exam_test_w<digits>` matches the historical guard set). The admitted
- * sweep scenarios need a database where THIS file is the only backend
- * owner — sibling vitest workers hold exam_test connections concurrently
- * (packages/db caps workers at 3), and the backend guard correctly vetoes
- * them. A dedicated slot-shaped database gives the tests that exclusivity
- * without weakening the guard.
+ * Unique database identity for THIS run (F1): pid + 6 random digits. Two
+ * concurrent runs (or repeated runs) never derive the same name, and every
+ * name satisfies the sweep's approved identity shape (`exam_test_w<digits>`
+ * for the sweep target; `exam_e2e_*` — resolver-passing, identity-guard-
+ * rejected — for the guard scenario). NEVER a fixed name: a fixed name
+ * would let one run delete or take over another owner's database.
  */
-const SWEEP_DB = "exam_test_w99";
+function uniqueDigits(): string {
+  let rand = "";
+  for (let i = 0; i < 6; i += 1) rand += String(randomInt(0, 10));
+  return `${process.pid}${rand}`;
+}
+function makeUniqueSweepDb(): string {
+  return `exam_test_w${uniqueDigits()}`;
+}
+function makeUniqueE2eDb(): string {
+  return `exam_e2e_guardfix_${uniqueDigits()}`;
+}
+
+const SWEEP_DB = makeUniqueSweepDb();
+const E2E_GUARD_DB = makeUniqueE2eDb();
 const SWEEP_URL = withDatabaseName(BASE_URL, SWEEP_DB);
 
+/** Ownership facts for THIS run: only createdByThisRun resources are dropped. */
+let sweepDbCreatedByThisRun = false;
+let e2eDbCreatedByThisRun = false;
+
 let sql: postgres.Sql;
+
+async function databaseExists(
+  admin: postgres.Sql,
+  name: string,
+): Promise<boolean> {
+  const rows = await admin`SELECT 1 FROM pg_database WHERE datname = ${name}`;
+  return rows.length > 0;
+}
+
+/**
+ * Creates a database ONLY when the identity is new (F1/TA-07): an existing
+ * database is never taken over and never dropped — the helper fails loud
+ * instead. The caller records ownership and drops only what it created.
+ */
+async function createOwnedDatabase(
+  admin: postgres.Sql,
+  name: string,
+): Promise<void> {
+  if (await databaseExists(admin, name)) {
+    throw new Error(
+      `refusing to take over existing database ${name} — not owned by this run`,
+    );
+  }
+  await admin.unsafe(`CREATE DATABASE ${quoteIdent(name)}`);
+}
 
 /**
  * Runs `fn` with THIS test process's exam_test pool CLOSED — so the sweep's
@@ -131,14 +171,27 @@ async function holdLifecycleLock(): Promise<() => Promise<void>> {
 }
 
 beforeAll(async () => {
-  // The dedicated sweep target: recreated per run so the file owns every
-  // backend that ever connects to it.
+  // F1 OWNERSHIP: create only unique, NEW databases; never drop or take
+  // over an existing one. If creation fails midway, only the database this
+  // run already created is removed.
   const admin = postgres(withDatabaseName(BASE_URL, "postgres"), { max: 1 });
   try {
-    await admin.unsafe(`DROP DATABASE IF EXISTS ${SWEEP_DB}`);
-    await admin.unsafe(`CREATE DATABASE ${SWEEP_DB}`);
-    await admin.unsafe(`DROP DATABASE IF EXISTS ${E2E_GUARD_DB}`);
-    await admin.unsafe(`CREATE DATABASE ${E2E_GUARD_DB}`);
+    await createOwnedDatabase(admin, SWEEP_DB);
+    sweepDbCreatedByThisRun = true;
+    await createOwnedDatabase(admin, E2E_GUARD_DB);
+    e2eDbCreatedByThisRun = true;
+  } catch (err) {
+    if (e2eDbCreatedByThisRun) {
+      await admin
+        .unsafe(`DROP DATABASE IF EXISTS ${quoteIdent(E2E_GUARD_DB)}`)
+        .catch(() => {});
+    }
+    if (sweepDbCreatedByThisRun) {
+      await admin
+        .unsafe(`DROP DATABASE IF EXISTS ${quoteIdent(SWEEP_DB)}`)
+        .catch(() => {});
+    }
+    throw err;
   } finally {
     await admin.end();
   }
@@ -150,8 +203,15 @@ afterAll(async () => {
     await sql.end().catch(() => {});
     const admin = postgres(withDatabaseName(BASE_URL, "postgres"), { max: 1 });
     try {
-      await admin.unsafe(`DROP DATABASE IF EXISTS ${SWEEP_DB}`);
-      await admin.unsafe(`DROP DATABASE IF EXISTS ${E2E_GUARD_DB}`);
+      // Drop ONLY databases this run created and still owns.
+      if (e2eDbCreatedByThisRun) {
+        await admin.unsafe(
+          `DROP DATABASE IF EXISTS ${quoteIdent(E2E_GUARD_DB)}`,
+        );
+      }
+      if (sweepDbCreatedByThisRun) {
+        await admin.unsafe(`DROP DATABASE IF EXISTS ${quoteIdent(SWEEP_DB)}`);
+      }
     } finally {
       await admin.end();
     }
@@ -161,6 +221,36 @@ afterAll(async () => {
 });
 
 PG_DESCRIBE("guarded test_* sweep (INV-04, #1119 R3)", () => {
+  it("F0 ownership: per-run unique database identity; existing databases are never taken over", async () => {
+    // Unique identity: independent derivations never collide, and every
+    // name passes the approved sweep-target shape (digits-only suffix).
+    const first = makeUniqueSweepDb();
+    const second = makeUniqueSweepDb();
+    expect(first).not.toBe(second);
+    expect(first).toMatch(/^exam_test_w\d+$/);
+    expect(makeUniqueE2eDb()).not.toBe(makeUniqueE2eDb());
+
+    // Existing database = someone else's resource. createOwnedDatabase
+    // refuses loudly and leaves it untouched; only the owner may drop it.
+    const foreign = makeUniqueSweepDb();
+    const admin = postgres(withDatabaseName(BASE_URL, "postgres"), { max: 1 });
+    try {
+      await createOwnedDatabase(admin, foreign);
+      try {
+        await expect(createOwnedDatabase(admin, foreign)).rejects.toThrow(
+          /refusing to take over existing database/,
+        );
+        // Still present — the refusal never dropped or modified it.
+        expect(await databaseExists(admin, foreign)).toBe(true);
+      } finally {
+        // This test created `foreign`, so it is the owner of this cleanup.
+        await admin.unsafe(`DROP DATABASE IF EXISTS ${quoteIdent(foreign)}`);
+      }
+    } finally {
+      await admin.end();
+    }
+  });
+
   it("A+C: a held run lease refuses the sweep loudly and NOTHING is dropped (even with no target connection)", async () => {
     await createSchemaByName(SCHEMA_A);
     // The runner's globalSetup lease: held with NO target-database
@@ -348,13 +438,41 @@ PG_DESCRIBE("guarded test_* sweep (INV-04, #1119 R3)", () => {
     expect(await schemaExists("public")).toBe(true);
   });
 
+  it("F6: cleanupStrict is idempotent, shares its single execution across concurrent/repeat callers, and leaves no schema", async () => {
+    const iso = await getIsolatedTestDb("t1-cleanup-idempotent");
+    if (iso.schemaName === undefined) {
+      // Isolation disabled: nothing owned to drop; cleanup still resolves.
+      await expect(iso.cleanupStrict()).resolves.toBeUndefined();
+      return;
+    }
+    // Concurrent callers + later repeats share ONE dispose outcome.
+    const results = await Promise.all([
+      iso.cleanupStrict(),
+      iso.cleanupStrict(),
+    ]);
+    expect(results).toEqual([undefined, undefined]);
+    await expect(iso.cleanupStrict()).resolves.toBeUndefined();
+    // Lenient cleanup after strict shares the same settled outcome.
+    await expect(iso.cleanup()).resolves.toBeUndefined();
+    // The schema is really gone.
+    const check = postgres(BASE_URL, { max: 1 });
+    try {
+      const rows = await check`
+        SELECT 1 FROM information_schema.schemata
+        WHERE schema_name = ${iso.schemaName}`;
+      expect(rows.length).toBe(0);
+    } finally {
+      await check.end();
+    }
+  });
+
   it("F: non-authorized targets refuse — dev-named DB (name safety) and real e2e-named DB (identity guard)", async () => {
     // F1: the resolver's name-safety guard rejects a dev database before
     // anything connects.
     await expect(
       dropTestSchemasWithGuard({
         ...process.env,
-        TEST_DATABASE_URL: "postgresql://exam:exam@127.0.0.1:5432/exam",
+        TEST_DATABASE_URL: withDatabaseName(BASE_URL, "exam"),
       }),
     ).rejects.toThrow(/does not contain "test"/);
     // F2: a REAL database whose name passes the resolver (contains "e2e")
@@ -364,7 +482,7 @@ PG_DESCRIBE("guarded test_* sweep (INV-04, #1119 R3)", () => {
     try {
       await dropTestSchemasWithGuard({
         ...process.env,
-        TEST_DATABASE_URL: `postgresql://exam:exam@127.0.0.1:5432/${E2E_GUARD_DB}`,
+        TEST_DATABASE_URL: withDatabaseName(BASE_URL, E2E_GUARD_DB),
       });
     } catch (err) {
       refusal = err;

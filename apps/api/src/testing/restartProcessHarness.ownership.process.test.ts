@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createServer as createHttpServer } from "node:http";
@@ -15,6 +15,7 @@ import {
   isReleaseAuthorized,
   killHard,
   makeLaunchFixture,
+  releaseProofFor,
   runStopSequence,
   spawnApiServer,
   stopGracefully,
@@ -161,11 +162,19 @@ describe("readiness commit gates (INV-01, R1 — deterministic)", () => {
     const probePromise = new Promise<"ok">((r) => {
       resolveProbe = r;
     });
+    let probeEntered!: () => void;
+    const probeInFlight = new Promise<void>((r) => {
+      probeEntered = r;
+    });
     const readiness = awaitChildReady(launch, 5_000, {
-      probe: async () => probePromise,
+      probe: async () => {
+        probeEntered();
+        return probePromise;
+      },
       monotonicMs: () => monotonic,
       sleep: async () => {},
     });
+    await probeInFlight;
     // The budget elapses while the probe is still pending…
     monotonic = 1_000 + 5_001;
     // …and the healthy answer arrives only AFTER the budget elapsed.
@@ -205,6 +214,26 @@ describe("readiness commit gates (INV-01, R1 — deterministic)", () => {
       },
     });
     await expect(readiness).rejects.toThrow(/never reported listening/);
+  });
+
+  it("E (F2): a never-settling health probe is actively aborted and rejected when the startup budget elapses", async () => {
+    const exit = deferredExit();
+    const launch = listeningLaunchFixture(exit);
+    let probeSignal: AbortSignal | undefined;
+    const startedAt = performance.now();
+    const readiness = awaitChildReady(launch, 80, {
+      probe: async (_baseUrl, signal) => {
+        probeSignal = signal;
+        // Never settles on its own — only the deadline can end this probe.
+        return new Promise<"ok">(() => {});
+      },
+      sleep: async () => {},
+    });
+    await expect(readiness).rejects.toThrow(/\/api\/health never answered/);
+    // The budget ended the wait AND cancelled the in-flight probe; it did
+    // not merely reject a late result.
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect(probeSignal?.aborted).toBe(true);
   });
 });
 
@@ -382,15 +411,93 @@ describe("child fact wiring (INV-02/05, R2 — deterministic)", () => {
     expect(facts.getLastOperationError()).toBeNull();
   });
 
-  it("isReleaseAuthorized: only an exit-unconfirmed failure forbids release (INV-05)", () => {
-    const unconfirmed = new HarnessError("exit unconfirmed");
-    unconfirmed.exitConfirmed = false;
-    expect(isReleaseAuthorized(unconfirmed)).toBe(false);
+  it("isReleaseAuthorized: only a POSITIVE release proof authorizes release — default deny (F3, INV-05)", () => {
     const confirmed = new HarnessError("exited");
-    confirmed.exitConfirmed = true;
+    confirmed.releaseProof = {
+      kind: "exit-confirmed",
+      exit: { code: 0, signal: null },
+    };
     expect(isReleaseAuthorized(confirmed)).toBe(true);
-    expect(isReleaseAuthorized(new HarnessError("legacy shape"))).toBe(true);
-    expect(isReleaseAuthorized(new Error("non-harness"))).toBe(true);
+    expect(releaseProofFor(confirmed)).toEqual(confirmed.releaseProof);
+
+    const neverCreated = new HarnessError("never created");
+    neverCreated.releaseProof = { kind: "never-created" };
+    expect(isReleaseAuthorized(neverCreated)).toBe(true);
+    expect(releaseProofFor(neverCreated)).toEqual({ kind: "never-created" });
+
+    // Default deny: absence of proof is NOT authorization.
+    expect(isReleaseAuthorized(new HarnessError("no proof"))).toBe(false);
+    expect(releaseProofFor(new HarnessError("no proof"))).toBeNull();
+    expect(isReleaseAuthorized(new Error("unknown failure"))).toBe(false);
+    expect(isReleaseAuthorized("some string")).toBe(false);
+    expect(isReleaseAuthorized(undefined)).toBe(false);
+  });
+});
+
+describe("stop idempotency & process identity (F4 — deterministic)", () => {
+  it("stopGracefully on an already-exited server returns the exit fact WITHOUT sending any signal", async () => {
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const stub: SpawnedApiServer = {
+        pid: 424242,
+        port: 0,
+        baseUrl: "http://127.0.0.1:0",
+        exitPromise: Promise.resolve({ code: 0, signal: null }),
+        logFile: "(stub)",
+        outputText: () => "",
+      };
+      const first = await stopGracefully(stub);
+      expect(first.code).toBe(0);
+      expect(first.escalatedToKill).toBe(false);
+      // Already exited → ownership lost → NO signal (and repeats share it).
+      const second = await stopGracefully(stub);
+      expect(second.code).toBe(0);
+      expect(killSpy).not.toHaveBeenCalled();
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  it("an unconfirmed stop keeps no release proof; repeated calls share the rejection without new signals", async () => {
+    const neverExit = new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+    }>(() => {});
+    const signals: NodeJS.Signals[] = [];
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(((
+      _pid: number,
+      sig?: NodeJS.Signals | number,
+    ) => {
+      if (sig === "SIGTERM" || sig === "SIGKILL") signals.push(sig);
+      return true;
+    }) as typeof process.kill);
+    try {
+      const stub: SpawnedApiServer = {
+        pid: 424243,
+        port: 0,
+        baseUrl: "http://127.0.0.1:0",
+        exitPromise: neverExit,
+        logFile: "(stub)",
+        outputText: () => "",
+      };
+      const first = stopGracefully(stub, {
+        termBudgetMs: 10,
+        killBudgetMs: 10,
+      });
+      const second = stopGracefully(stub, {
+        termBudgetMs: 10,
+        killBudgetMs: 10,
+      });
+      await expect(first).rejects.toThrow(/did not confirm exit/);
+      await expect(second).rejects.toThrow(/did not confirm exit/);
+      // Unconfirmed: NO positive proof → release stays denied.
+      const err = await first.catch((e: unknown) => e);
+      expect(releaseProofFor(err)).toBeNull();
+      // Shared attempt: TERM once, KILL once — never duplicated per call.
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally {
+      killSpy.mockRestore();
+    }
   });
 });
 
@@ -457,8 +564,8 @@ workerDbDescribe(
         expect(message).toContain(`:${port}`);
         expect(message).toContain("exited before readiness");
         expect(message).toContain("EADDRINUSE");
-        // The bind loss observed the child's exit — release is authorized.
-        expect((rejection as HarnessError).exitConfirmed).toBe(true);
+        // The bind loss observed the child's exit — positive proof exists.
+        expect(releaseProofFor(rejection)?.kind).toBe("exit-confirmed");
         // The rejection came from the child's real fate (one boot cycle), not
         // from burning the 45s startup budget.
         expect(elapsed).toBeLessThan(30_000);
@@ -491,7 +598,7 @@ workerDbDescribe(
       expect(message).toContain("ephemeral kernel allocation");
       expect(message).toContain("exited before readiness");
       expect(message).toMatch(/log: \S+\.log$/);
-      expect((rejection as HarnessError).exitConfirmed).toBe(true);
+      expect(releaseProofFor(rejection)?.kind).toBe("exit-confirmed");
       expect(elapsed).toBeLessThan(30_000);
     }, 60_000);
 
@@ -514,8 +621,8 @@ workerDbDescribe(
       const elapsed = performance.now() - startedAt;
       expect(rejection).toBeInstanceOf(HarnessError);
       const message = (rejection as Error).message;
-      // The recovery fact: nothing was ever created — release authorized.
-      expect((rejection as HarnessError).exitConfirmed).toBe(true);
+      // The recovery fact: nothing was ever created — positive proof.
+      expect(releaseProofFor(rejection)?.kind).toBe("never-created");
       expect(message).toContain("never created");
       expect(message).toMatch(/spawn failed: .*ENOENT/);
       // Fail fast: no 45s startup budget burned waiting for a phantom exit.
@@ -666,18 +773,29 @@ workerDbDescribe(
       }
     }, 60_000);
 
-    it("T9: stopping an already-stopped server is idempotent — same confirmed exit, no escalation", async () => {
+    it("T9: stopping an already-stopped server is idempotent — same confirmed exit and NO new signal (F4)", async () => {
       const server = await spawnApiServer({ databaseUrl: workerUrl });
       liveServers.push(server);
-      const first = await stopGracefully(server);
-      expect(first.code).toBe(0);
-      expect(first.escalatedToKill).toBe(false);
-      const second = await stopGracefully(server);
-      // The exit fact is the same settled fact; the repeat dispatch fails
-      // harmlessly (recorded) and the verdict stays confirmed (INV-08).
-      expect(second.code).toBe(first.code);
-      expect(second.signal).toBeNull();
-      expect(second.escalatedToKill).toBe(false);
+      const killSpy = vi.spyOn(process, "kill");
+      const termCalls = (): number =>
+        killSpy.mock.calls.filter(
+          ([pid, sig]) => pid === server.pid && sig === "SIGTERM",
+        ).length;
+      try {
+        const first = await stopGracefully(server);
+        expect(first.code).toBe(0);
+        expect(first.escalatedToKill).toBe(false);
+        expect(termCalls()).toBe(1);
+        const second = await stopGracefully(server);
+        // Shared outcome: same confirmed exit, and the second call sends NO
+        // signal (the observed exit means ownership of the pid is gone).
+        expect(second.code).toBe(first.code);
+        expect(second.signal).toBeNull();
+        expect(second.escalatedToKill).toBe(false);
+        expect(termCalls()).toBe(1);
+      } finally {
+        killSpy.mockRestore();
+      }
     }, 90_000);
   },
 );
