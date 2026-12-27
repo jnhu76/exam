@@ -823,19 +823,47 @@ of the child process lifecycle; the caller owns the isolated schema:
   parity) and fails loudly on `EADDRINUSE` (#724). The `TEST_API_BIND_PORT=0`
   sentinel is legal only on its managed-test leaf — `APP_PORT`/`DEV_API_PORT`
   still reject `0` (#566).
-- **Owned readiness**: startup is proven by the spawned child itself (its
-  private stdout listen record naming the bound port, then `/api/health`
-  answering on THAT port). A healthy foreign server can never satisfy
+- **Process facts (TA-06, INV-02)**: a spawn failure (no OS process; no
+  exit will ever arrive), a runtime operation error on a live process
+  (diagnostic only — never an exit fact), and the child's own `exit` event
+  (the ONLY exit proof) are distinct facts. A process that was never created
+  fails startup fast; a live-child error never settles the exit promise.
+- **Owned readiness with a commit gate (TA-05, INV-01)**: startup is proven
+  by the spawned child itself (its private stdout listen record naming the
+  bound port, then `/api/health` answering on THAT port). Every readiness
+  result passes a commit gate before it may become Ready: the exit fact is
+  re-read (an observed exit permanently invalidates the startup attempt — a
+  healthy answer that arrives after the child died is refused) and the
+  monotonic startup budget is re-checked (an answer after the budget elapsed
+  is stale). An in-flight health probe is raced with the exit event and
+  aborted when the child dies. A healthy foreign server never satisfies
   readiness; a child exit before readiness fails startup loudly with the
   child's own exit attribution.
-- **Stop causality (TA-06)**: `stopGracefully` (SIGTERM → await the child's
-  exit event → bounded SIGKILL escalation → confirmed exit) and `killHard`
-  (SIGKILL → exit event → pid gone → port refuses connections) never treat
-  `kill()` returning as exit proof. An exit that cannot be confirmed inside
-  the stated budgets THROWS — the caller must keep dependent resources (the
-  test schema) and surface the failure; `scripts/db/drop-test-schemas.sh`
-  independently refuses to drop while any other backend is still connected
-  to the target database (same-snapshot guard, #1119).
+- **Stop causality (TA-06/INV-03)**: `stopGracefully` (SIGTERM → await the
+  child's exit event → bounded SIGKILL escalation → confirmed exit; the
+  state machine is `runStopSequence`, exported for deterministic contract
+  tests) and `killHard` (SIGKILL → exit event → pid gone → port refuses
+  connections) never treat `kill()` returning as exit proof. Timeout,
+  cancellation and termination are distinct verdicts. An exit that cannot be
+  confirmed inside the stated budgets THROWS a `HarnessError` with
+  `exitConfirmed === false` — the caller must keep dependent resources (the
+  test schema) and surface the failure; a confirmed-exit or never-spawned
+  failure authorizes strict release.
+- **Strict release (INV-06)**: lifecycle owners call
+  `getIsolatedTestDb(...).cleanupStrict()` — a failed DROP throws (never a
+  silent pass), repeated cleanup is idempotent, and `getIsolatedTestDb.cleanup()`
+  keeps the historical lenient contract for generic fixtures.
+- **Guarded `test_*` sweep (TA-07, INV-04)**: `scripts/db/drop-test-schemas.sh`
+  is a thin projection of `packages/db/src/testDbCleanup.ts`. The single
+  cleanup authority composes, in the runner's lock order: canonical target
+  resolution + name-safety, connected-identity guard (`exam_test` /
+  `exam_test_w*`), the RUN LEASE (`acquireTestInfraRunLease` — the same key
+  the API vitest globalSetup holds, so a live run refuses the sweep even with
+  no target connection and a sweep holding the lease excludes new runs
+  fast), one lifecycle-lock critical section covering the active-backend
+  guard and every DROP (no check→drop window, no interleaving with runners'
+  schema DDL), and bounded statement timeouts (`statement_timeout`). Exit
+  codes: 0 success, 2 refusal (nothing changed), 1 failure (fail closed).
 
 ### 5.3 Web Tests
 

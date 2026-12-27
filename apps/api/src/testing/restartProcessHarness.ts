@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { openSync, closeSync, readFileSync } from "node:fs";
+import { openSync, closeSync, readFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,39 +7,55 @@ import { setTimeout as delay } from "node:timers/promises";
 import { setTimeout as plainSetTimeout } from "node:timers";
 
 /**
- * Process-boundary restart harness (#326, #724, #1119 T1).
+ * Process-boundary restart harness (#326, #724, #1119 T1, R1–R8 lifecycle
+ * unification).
  *
  * Spawns the REAL API server (`src/server.ts` through tsx) as an operating-
  * system child process against a caller-supplied PostgreSQL URL, so tests can
  * prove durability across genuine process death (SIGKILL) and identity change
  * — not `app.close()` against shared in-memory state.
  *
- * OWNED READINESS (#724): startup is proven by the spawned child itself —
- * its private stdout listen record (`Server listening at
- * http://127.0.0.1:{port}`) plus its answering `/api/health`. A healthy
- * foreign server on the port can never establish readiness for a child that
- * did not bind, and a child exit before readiness fails startup loudly.
+ * PROCESS FACTS (TA-06, INV-02): the harness distinguishes exactly
+ *   - `spawnFailure` — the process was NEVER created ('error' with no prior
+ *     'spawn' event, e.g. ENOENT). No exit event will ever follow; nothing
+ *     needs to be killed and dependent resources may be released.
+ *   - `operationError` — a runtime error on a LIVE process (e.g. a signal
+ *     could not be delivered). Recorded for diagnostics; NEVER settles the
+ *     exit fact. OperationError != ExitConfirmed.
+ *   - `exitEvent` — the child's own 'exit' event. The ONLY exit proof.
+ * A plain ChildProcess 'error' event is never treated as an exit.
  *
- * PORT OWNERSHIP (#1119 T1): there is no probe-then-release port candidate.
+ * OWNED READINESS (#724) with a COMMIT GATE (TA-05, INV-01): startup is
+ * proven by the spawned child itself — its private stdout listen record
+ * naming the bound port, then `/api/health` answering on THAT port. Every
+ * readiness result passes a commit gate before it may become "Ready":
+ * the gate re-reads the exit fact (an observed exit permanently invalidates
+ * startup eligibility) and re-checks the monotonic startup budget (a health
+ * answer that arrives after the budget elapsed is stale and refused). A
+ * healthy foreign server can never establish readiness for a child that did
+ * not bind.
+ *
+ * PORT OWNERSHIP (#1119 T1): no probe-then-release port candidate exists.
  *   - Ephemeral (default): the child itself asks the kernel for the bind
  *     (`TEST_API_BIND_PORT=0` → `listen(0)`) and reports the actual address
  *     in its own listen record. The kernel — the actual listener — allocates
- *     and holds the port; the harness only READS the reported address, so no
- *     release-before-bind window exists at any point.
+ *     and holds the port; the harness only READS the reported address.
  *   - Explicit (`port` option): the child binds EXACTLY the requested port
- *     (restart parity: instance B replaces instance A's listener); a lost
- *     bind fails startup loudly instead of migrating ports (#724).
+ *     (restart parity); a lost bind fails startup loudly, never migrated.
  *
- * STOP CAUSALITY (TA-06): `kill()` returning is not process exit. Both stop
- * paths (`stopGracefully`, `killHard`) await the child's own exit event
- * before reporting success; an exit that cannot be confirmed inside the
- * stated budget THROWS — the caller then knows it must not release dependent
- * resources (e.g. drop the child's test schema).
+ * STOP CAUSALITY (TA-06, INV-03): timeout ≠ cancellation ≠ termination.
+ * `stopGracefully`/`killHard` await the child's own exit event; a budget
+ * expiry escalates (graceful) or refuses (hard) but never substitutes for
+ * the exit fact. `kill()` returning is not exit proof.
  *
- * OWNERSHIP SPLIT (#1119): this harness owns the child process — its env,
- * bind, readiness and exit proof. The CALLER owns the isolated schema and
- * may drop it only after a stop path has confirmed the exit (or must surface
- * the stop failure). The harness never drops schema.
+ * RELEASE GATE (TA-07, INV-05): every failure that leaves the exit
+ * unconfirmed carries `HarnessError.exitConfirmed === false`; callers MUST
+ * keep dependent resources (the child's test schema) and surface the
+ * failure. Confirmed-exit (or never-spawned) failures authorize release.
+ *
+ * OWNERSHIP SPLIT (#1119): the harness owns the child process (env, bind,
+ * readiness, exit proof); the CALLER owns the isolated schema. The harness
+ * never drops schema.
  *
  * Everything here is plain Node; no vitest imports, so the file cannot be
  * flagged as test-only production surface.
@@ -72,7 +88,10 @@ export interface SpawnedApiServer {
    */
   port: number;
   baseUrl: string;
-  /** Resolves with the exit code / signal info when the process dies. */
+  /**
+   * Settles with the child's OWN exit facts when (and only when) the OS
+   * 'exit' event fires. Operation errors never settle it.
+   */
   exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   /** Path of the child's private launch log (its stdout+stderr only). */
   logFile: string;
@@ -84,7 +103,28 @@ export interface SpawnedApiServer {
   outputText: () => string;
 }
 
-export class HarnessError extends Error {}
+/**
+ * Release gate for dependent resources (INV-05): a failure that leaves the
+ * child's exit unconfirmed (`exitConfirmed === false`) forbids releasing
+ * dependent resources; every other failure (confirmed exit, never-created
+ * process) authorizes release. Callers branch on this single helper —
+ * never on message text.
+ */
+export function isReleaseAuthorized(error: unknown): boolean {
+  return !(error instanceof HarnessError && error.exitConfirmed === false);
+}
+
+export class HarnessError extends Error {
+  /**
+   * Release gate for dependent resources (INV-05). Set to `false` exactly
+   * when the harness could NOT confirm the child's exit — the caller must
+   * keep the schema and surface the failure. `true` (or undefined on older
+   * error shapes) means the exit was confirmed or the process never existed,
+   * so release is authorized. Callers must branch on this property, never on
+   * the message text.
+   */
+  exitConfirmed?: boolean;
+}
 
 /**
  * True iff the OS reports a live process with this pid. Note pid reuse is
@@ -105,16 +145,23 @@ type HealthState = "ok" | "refused" | "error";
 /**
  * Probes `/api/health` and classifies the result. `"refused"` machine-proves
  * that nothing is listening (ECONNREFUSED family), which is the DOWN-state
- * evidence required between a hard kill and the next boot.
+ * evidence required between a hard kill and the next boot. An external
+ * `signal` lets a readiness commit gate abort an in-flight probe when the
+ * child's exit invalidates the startup attempt.
  */
 export async function healthState(baseUrl: string): Promise<HealthState> {
   return probeHealth(baseUrl);
 }
 
-async function probeHealth(baseUrl: string): Promise<HealthState> {
+async function probeHealth(
+  baseUrl: string,
+  signal?: AbortSignal,
+): Promise<HealthState> {
   try {
     const res = await fetch(`${baseUrl}/api/health`, {
-      signal: AbortSignal.timeout(2000),
+      // Local budget for one probe (bounded I/O wait); the readiness-deadline
+      // comparisons themselves run on the monotonic clock.
+      signal: signal ?? AbortSignal.timeout(2000),
     });
     if (!res.ok) return "error";
     const body = (await res.json()) as { status?: string };
@@ -130,31 +177,52 @@ async function probeHealth(baseUrl: string): Promise<HealthState> {
 }
 
 /**
- * Unref'd bounded delay for races/polls: a losing race timer must not keep
- * the event loop alive (TA-03/AC-04: no residual harness-owned timers).
+ * A bounded delay whose timer is owned by the caller: `cancel()` clears the
+ * timer AND settles the promise, so a race won by the other side leaves no
+ * scheduled timer and no perpetually-pending promise behind (INV-07; unref
+ * alone does not clear the handle).
  */
-function unrefDelay(ms: number): Promise<null> {
-  return new Promise((resolvePromise) => {
-    const timer = plainSetTimeout(() => resolvePromise(null), ms);
+interface CancellableDelay {
+  promise: Promise<null>;
+  cancel(): void;
+}
+
+function cancellableDelay(ms: number): CancellableDelay {
+  let timer: NodeJS.Timeout | undefined;
+  const promise = new Promise<null>((resolvePromise) => {
+    timer = plainSetTimeout(() => resolvePromise(null), ms);
     timer.unref();
   });
+  return {
+    promise,
+    cancel() {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      // The promise may already have settled (natural expiry); resolving a
+      // settled promise is a no-op — either way nothing is left scheduled.
+    },
+  };
 }
 
 /**
- * Polls `probe()` until it returns a truthy value or the timeout elapses.
- * Condition-polling everywhere — no arbitrary sleeps-until-green.
+ * Polls `probe()` until it returns a truthy value or the monotonic timeout
+ * elapses. Condition-polling everywhere — no arbitrary sleeps-until-green.
+ * The loop stops scheduling polls as soon as it returns or throws, so no
+ * polling continues after settlement (TA-03).
  */
 export async function waitUntil<T>(
   probe: () => Promise<T | null | undefined> | T | null | undefined,
   opts: { timeoutMs: number; intervalMs?: number; label: string },
 ): Promise<T> {
-  const start = Date.now();
+  const start = performance.now();
   for (;;) {
     const result = await probe();
     if (result !== null && result !== undefined && result !== false) {
       return result as T;
     }
-    if (Date.now() - start >= opts.timeoutMs) {
+    if (performance.now() - start >= opts.timeoutMs) {
       throw new HarnessError(
         `waitUntil('${opts.label}') timed out after ${opts.timeoutMs}ms`,
       );
@@ -238,12 +306,116 @@ function openServerLogStream(role: string): { fd: number; file: string } {
   return { fd: openSync(file, "w"), file };
 }
 
-interface ChildLaunch {
+/**
+ * The process facts of one launch (INV-02): the exit fact is owned
+ * exclusively by the OS 'exit' event; a spawn failure is owned by the
+ * first 'error' event that arrives before the 'spawn' event; any runtime
+ * operation error on a live process is diagnostic only.
+ */
+export interface ChildLaunch {
   child: ChildProcess;
   /** Explicit requested port, or null for an ephemeral kernel-assigned bind. */
   port: number | null;
   logFile: string;
-  exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  /** The ONLY exit proof: settles on the child's own 'exit' event. */
+  exitEventPromise: Promise<ChildExit>;
+  /**
+   * Settles when the process was NEVER created ('error' without a prior
+   * 'spawn'). No exit event will follow a spawn failure.
+   */
+  spawnFailurePromise: Promise<Error>;
+  /** Most recent runtime operation error on a (live) spawned process. */
+  getLastOperationError: () => Error | null;
+}
+
+type ChildExit = { code: number | null; signal: NodeJS.Signals | null };
+
+/**
+ * Contract-test fixture: a {@link ChildLaunch} whose process facts are
+ * caller-controlled deferreds instead of a real OS child. Lets the
+ * deterministic lifecycle tests drive event order (exit before/after
+ * probes, late exits, spawn failures) without timing guesses (R5/INV-08).
+ */
+export function makeLaunchFixture(opts: {
+  pid?: number | undefined;
+  port: number | null;
+  /** Text of the child's private launch log (its stdout+stderr). */
+  logText?: string | undefined;
+  exitEventPromise: Promise<ChildExit>;
+  spawnFailurePromise?: Promise<Error> | undefined;
+  lastOperationError?: Error | null;
+}): ChildLaunch {
+  const { fd, file } = openServerLogStream("fixture");
+  if (opts.logText !== undefined) {
+    writeSync(fd, opts.logText);
+  }
+  closeSync(fd);
+  const child = { pid: opts.pid ?? 424242 } as ChildProcess;
+  return {
+    child,
+    port: opts.port,
+    logFile: file,
+    exitEventPromise: opts.exitEventPromise,
+    spawnFailurePromise: opts.spawnFailurePromise ?? new Promise(() => {}),
+    getLastOperationError: () => opts.lastOperationError ?? null,
+  };
+}
+
+export interface ChildFactSource {
+  once(event: "spawn", listener: () => void): unknown;
+  once(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): unknown;
+  on(event: "error", listener: (err: Error) => void): unknown;
+}
+
+/**
+ * Wires the child-process facts (INV-02): the ONLY exit proof is the OS
+ * 'exit' event; an 'error' before the 'spawn' event is a spawn failure (no
+ * process exists, no exit will follow); an 'error' on a live process is a
+ * runtime operation error — diagnostic only, NEVER an exit fact. Exported
+ * for deterministic wiring tests (the exact listeners production uses).
+ */
+export function wireChildFacts(source: ChildFactSource): {
+  exitEventPromise: Promise<ChildExit>;
+  spawnFailurePromise: Promise<Error>;
+  getLastOperationError: () => Error | null;
+} {
+  let spawned = false;
+  let lastOperationError: Error | null = null;
+  // 'spawn' fires only when the OS process was actually created — the
+  // boundary that separates spawn failures from runtime operation errors.
+  source.once("spawn", () => {
+    spawned = true;
+  });
+
+  let resolveSpawnFailure!: (err: Error) => void;
+  const spawnFailurePromise = new Promise<Error>((resolvePromise) => {
+    resolveSpawnFailure = resolvePromise;
+  });
+  source.on("error", (err) => {
+    if (!spawned) {
+      // Spawn failure: no OS process exists, no 'exit' event will follow.
+      resolveSpawnFailure(err);
+      return;
+    }
+    // Runtime operation error on a LIVE process (e.g. a signal could not be
+    // delivered). Recorded for diagnostics; it is NOT an exit fact (INV-02).
+    lastOperationError = err;
+  });
+
+  const exitEventPromise = new Promise<ChildExit>((resolveExit) => {
+    source.once("exit", (code, signal) => {
+      resolveExit({ code, signal });
+    });
+  });
+
+  return {
+    exitEventPromise,
+    spawnFailurePromise,
+    getLastOperationError: () => lastOperationError,
+  };
 }
 
 function launchChild(
@@ -266,43 +438,60 @@ function launchChild(
     },
   );
   closeSync(fd); // inherited by the child; parent copy may be released
-  const exitPromise = new Promise<{
-    code: number | null;
-    signal: NodeJS.Signals | null;
-  }>((resolvePromise) => {
-    // A failed spawn (e.g. ENOENT) emits 'error' WITHOUT a later 'exit';
-    // settle here too so readiness fails fast instead of spinning.
-    let settled = false;
-    const settle = (): void => {
-      if (!settled) {
-        settled = true;
-        resolvePromise({ code: -1, signal: null });
-      }
-    };
-    child.once("exit", (code, signal) => {
-      settled = true;
-      resolvePromise({ code, signal });
-    });
-    child.once("error", settle);
-  });
-  return { child, port, logFile: file, exitPromise };
+
+  const facts = wireChildFacts(child);
+  return {
+    child,
+    port,
+    logFile: file,
+    exitEventPromise: facts.exitEventPromise,
+    spawnFailurePromise: facts.spawnFailurePromise,
+    getLastOperationError: facts.getLastOperationError,
+  };
 }
 
-type ChildExit = { code: number | null; signal: NodeJS.Signals | null };
-
 /**
- * Settles with the child's exit info if it has already died, else with null.
- * Microtask (already-resolved promise) beats the timer tick, so an exit that
- * has happened is always observed before the next probe cycle.
+ * Settles with the child's exit facts if the 'exit' event has already fired,
+ * else with null (the child may still be alive). A settled promise answers
+ * in a microtask, so an exit that has happened is always observed before the
+ * next poll cycle.
  */
 async function childExitIfAny(
-  exitPromise: Promise<ChildExit>,
+  exitEventPromise: Promise<ChildExit>,
 ): Promise<ChildExit | null> {
   const raced = await Promise.race([
-    exitPromise.then((exit) => ({ dead: exit })),
-    unrefDelay(0).then(() => null),
+    exitEventPromise.then((exit) => ({ dead: exit })),
+    cancellableDelay(0).promise.then(() => null),
   ]);
   return raced === null ? null : raced.dead;
+}
+
+/**
+ * Startup-eligibility observer (INV-01): the first observed exit fact
+ * permanently invalidates the startup attempt — every readiness result must
+ * pass the commit gate that re-reads this fact before "Ready" may be
+ * granted.
+ */
+interface StartupEligibility {
+  /** The observed exit fact, once observed; null while the child lives. */
+  observe(): Promise<ChildExit | null>;
+  /** Settles with the exit fact when the child's 'exit' event fires. */
+  whenExited(): Promise<ChildExit>;
+  observed: ChildExit | null;
+}
+
+function observeStartupEligibility(launch: ChildLaunch): StartupEligibility {
+  const eligibility: StartupEligibility = {
+    observed: null,
+    observe: async () => {
+      if (eligibility.observed !== null) return eligibility.observed;
+      const exit = await childExitIfAny(launch.exitEventPromise);
+      if (exit !== null) eligibility.observed = exit;
+      return exit;
+    },
+    whenExited: () => launch.exitEventPromise,
+  };
+  return eligibility;
 }
 
 /** The child's listen record names the address IT bound (its private log). */
@@ -348,67 +537,184 @@ function childDiedDuringStartupError(
   exit: ChildExit,
   phase: string,
 ): HarnessError {
-  return new HarnessError(
+  // The exit fact is OBSERVED — releasing dependent resources is authorized
+  // even though startup failed.
+  const err = new HarnessError(
     `api server child (pid ${launch.child.pid}) requesting ${bindModeDescription(launch)} exited ${phase}: ${JSON.stringify(exit)}${bindFailureHint(launch.logFile)}; log: ${launch.logFile}`,
+  );
+  err.exitConfirmed = true;
+  return err;
+}
+
+function startupTimeoutError(
+  launch: ChildLaunch,
+  timeoutMs: number,
+  what: string,
+): HarnessError {
+  const opError = launch.getLastOperationError();
+  const opNote =
+    opError === null ? "" : `; last operation error: ${String(opError)}`;
+  return new HarnessError(
+    `api server child (pid ${launch.child.pid}) ${what} within ${timeoutMs}ms (${bindModeDescription(launch)})${opNote}; log: ${launch.logFile}`,
   );
 }
 
+/** Injectable dependencies for the readiness sequence (contract tests). */
+export interface AwaitChildReadyDeps {
+  /** Health probe override; defaults to the real `/api/health` probe. */
+  probe?:
+    | ((baseUrl: string, signal: AbortSignal) => Promise<HealthState>)
+    | undefined;
+  /** Monotonic clock override (ms since an arbitrary origin). */
+  monotonicMs?: (() => number) | undefined;
+  /** Poll sleep override; defaults to a real bounded sleep. */
+  sleep?: ((ms: number) => Promise<void>) | undefined;
+}
+
+const realSleep = (ms: number): Promise<void> => delay(ms);
+
 /**
- * Startup readiness = OWNERSHIP, then RESPONSIVENESS (#724):
+ * Startup readiness = OWNERSHIP, then RESPONSIVENESS (#724), gated:
  *   1. the exact spawned child reports listening in its private stdout file
- *      (a foreign server can never produce this record), then
- *   2. that endpoint answers `/api/health`.
- * Child exit/error is checked BEFORE every readiness probe, so a child that
- * dies (e.g. bind loss) fails startup immediately with full attribution —
- * it can never be masked by another process's healthy answer on the port.
+ *      (a foreign server can never produce this record) — the discovery loop
+ *      checks the exit fact every iteration and once more at the gate;
+ *   2. `/api/health` answers on THAT port — the probe races the exit fact
+ *      (an exit aborts the probe and fails startup immediately), and every
+ *      "ok" passes a COMMIT GATE before it may become Ready:
+ *      - the exit fact is re-read: an exit observed before the commit
+ *        permanently invalidates this startup attempt (INV-01 — a healthy
+ *        answer that arrives after the child died can never commit);
+ *      - the monotonic startup budget is re-checked: a health answer that
+ *        arrives after the budget elapsed is stale and refused (timeout is
+ *        a verdict, not a formality).
  *
  * Returns the ACTUAL bound port from the child's own record: the
  * kernel-assigned port for ephemeral boots, or — for explicit requests —
  * the requested port, after asserting the child really bound it (a masked
  * projection defect fails loud here, not as a wrong-port test).
  */
-async function awaitChildReady(
+export async function awaitChildReady(
   launch: ChildLaunch,
   timeoutMs: number,
+  deps: AwaitChildReadyDeps = {},
 ): Promise<number> {
-  const deadline = Date.now() + timeoutMs;
+  const probe = deps.probe ?? probeHealth;
+  const monotonicMs = deps.monotonicMs ?? (() => performance.now());
+  const sleep = deps.sleep ?? realSleep;
+  const eligibility = observeStartupEligibility(launch);
+  const start = monotonicMs();
+  const deadline = start + timeoutMs;
+
+  const died = (exit: ChildExit, phase: string): HarnessError =>
+    childDiedDuringStartupError(launch, exit, phase);
+
+  // Phase 1: the child's OWN listen record names the bound port.
   let reportedPort: number | null = null;
   for (;;) {
-    const exit = await childExitIfAny(launch.exitPromise);
+    const spawnFailure = await Promise.race([
+      launch.spawnFailurePromise.then((err) => ({
+        kind: "spawn" as const,
+        err,
+      })),
+      delay(0).then(() => null),
+    ]);
+    if (spawnFailure !== null) {
+      // The process was never created: no exit event will ever arrive and no
+      // record can ever be written — fail fast, never spin out the budget.
+      const err = new HarnessError(
+        `api server child requesting ${bindModeDescription(launch)} was never created (spawn failed: ${String(spawnFailure.err)})`,
+      );
+      err.exitConfirmed = true;
+      throw err;
+    }
+    const exit = await eligibility.observe();
     if (exit !== null) {
-      throw childDiedDuringStartupError(launch, exit, "before readiness");
+      throw died(exit, "before readiness");
     }
     reportedPort = childReportedPort(launch.logFile);
-    if (reportedPort !== null) break;
-    if (Date.now() >= deadline) {
-      throw new HarnessError(
-        `api server child (pid ${launch.child.pid}) never reported listening (${bindModeDescription(launch)}) within ${timeoutMs}ms; log: ${launch.logFile}`,
-      );
+    if (reportedPort !== null) {
+      // Commit gate for the listen record: re-read the exit fact once more —
+      // an exit that fired while the record was being discovered still
+      // invalidates the startup (the record may predate the death).
+      const exitAtGate = await eligibility.observe();
+      if (exitAtGate !== null) {
+        throw died(exitAtGate, "before readiness");
+      }
+      break;
     }
-    await delay(100);
+    if (monotonicMs() >= deadline) {
+      throw startupTimeoutError(launch, timeoutMs, "never reported listening");
+    }
+    await sleep(100);
   }
   if (launch.port !== null && reportedPort !== launch.port) {
-    throw new HarnessError(
+    const err = new HarnessError(
       `api server child (pid ${launch.child.pid}) reported listening on :${reportedPort} instead of the test-owned :${launch.port} — a non-APP_PORT authority owns the bind (profile/port projection defect); log: ${launch.logFile}`,
     );
+    // No exit observed yet — recovery will settle the fact.
+    throw err;
   }
+
+  // Phase 2: the endpoint the child bound answers /api/health. Each probe
+  // races the exit fact; the loser probe is aborted and drained (no
+  // unhandled rejection, no scheduled timer left behind).
   const baseUrl = `http://127.0.0.1:${reportedPort}`;
   for (;;) {
-    const exit = await childExitIfAny(launch.exitPromise);
+    const exit = await eligibility.observe();
     if (exit !== null) {
-      throw childDiedDuringStartupError(
-        launch,
-        exit,
+      throw died(exit, "after listening but before answering /api/health");
+    }
+    const controller = new AbortController();
+    const probePromise = probe(baseUrl, controller.signal);
+    // Drain a losing probe's rejection: an aborted fetch rejects after the
+    // race is over and must never surface as an unhandled rejection.
+    probePromise.catch(() => {});
+    const raced = await Promise.race([
+      eligibility
+        .whenExited()
+        .then((exit) => ({ kind: "exit" as const, exit })),
+      probePromise.then((state) => ({ kind: "probe" as const, state })),
+    ]);
+    if (raced.kind === "exit") {
+      controller.abort();
+      eligibility.observed = raced.exit;
+      throw died(
+        raced.exit,
         "after listening but before answering /api/health",
       );
     }
-    if ((await probeHealth(baseUrl)) === "ok") return reportedPort;
-    if (Date.now() >= deadline) {
-      throw new HarnessError(
-        `api server child (pid ${launch.child.pid}) owns :${reportedPort} but /api/health never answered within ${timeoutMs}ms; log: ${launch.logFile}`,
+    if (raced.state === "ok") {
+      // COMMIT GATE (INV-01): the probe answered AFTER the child may have
+      // died while it was in flight. Re-read the exit fact — an observed
+      // exit permanently invalidates this startup attempt, no matter how
+      // healthy the (stale) answer looks.
+      const exitAtGate = await eligibility.observe();
+      if (exitAtGate !== null) {
+        throw died(
+          exitAtGate,
+          "after listening but before answering /api/health (health answered after the child's exit)",
+        );
+      }
+      // COMMIT GATE (TA-02/TA-06): the monotonic startup budget re-check —
+      // a health answer that arrives after the deadline elapsed is a stale
+      // result, and timeout is a verdict: refuse it.
+      if (monotonicMs() >= deadline) {
+        throw startupTimeoutError(
+          launch,
+          timeoutMs,
+          `owns :${reportedPort} but /api/health answered only after the startup budget elapsed`,
+        );
+      }
+      return reportedPort;
+    }
+    if (monotonicMs() >= deadline) {
+      throw startupTimeoutError(
+        launch,
+        timeoutMs,
+        `owns :${reportedPort} but /api/health never answered`,
       );
     }
-    await delay(150);
+    await sleep(150);
   }
 }
 
@@ -416,19 +722,94 @@ async function awaitChildReady(
 const STARTUP_BUDGET_MS = 45_000;
 
 /**
- * Spawns a real API server child process and waits for OWNED readiness
- * (#724, #1119): the spawned child itself must prove it bound the port (its
- * private stdout listen record) and answer `/api/health` — a healthy foreign
- * server on the port never satisfies startup.
+ * Failure recovery: prove no live child remains before the startup error
+ * rethrows. Verdicts:
+ *   - "never-spawned": the process was never created — nothing to kill, no
+ *     exit will ever arrive; release is authorized.
+ *   - "confirmed": the child's own exit event was observed within the
+ *     bounded budget; release is authorized.
+ *   - "unconfirmed": neither fact could be proven inside the budget — the
+ *     caller MUST keep dependent resources and surface the failure
+ *     (INV-05). The recovery budget is bounded; this path can never hang.
+ */
+type RecoveryVerdict =
+  | { kind: "never-spawned"; spawnError: Error }
+  | { kind: "confirmed"; exit: ChildExit; operationError: Error | null }
+  | { kind: "unconfirmed" };
+
+const RECOVERY_BUDGET_MS = 10_000;
+
+async function recoverLaunch(launch: ChildLaunch): Promise<RecoveryVerdict> {
+  const pid = launch.child.pid;
+  if (pid === undefined) {
+    // No pid: the process was never created. The spawn-failure fact settles
+    // quickly; the bound race only guards against a lost event entirely.
+    const raced = await Promise.race([
+      launch.spawnFailurePromise.then((err) => ({
+        kind: "spawn" as const,
+        err,
+      })),
+      cancellableDelay(RECOVERY_BUDGET_MS).promise.then(() => null),
+    ]);
+    if (raced !== null) {
+      return { kind: "never-spawned", spawnError: raced.err };
+    }
+    return { kind: "unconfirmed" };
+  }
+  if (!isProcessAlive(pid)) {
+    // The OS already reaped the pid; its exit event may still be one
+    // event-loop turn away. Await the child's OWN exit fact (bounded).
+    const raced = await Promise.race([
+      launch.exitEventPromise.then((exit) => ({ kind: "exit" as const, exit })),
+      cancellableDelay(RECOVERY_BUDGET_MS).promise.then(() => null),
+    ]);
+    if (raced !== null) {
+      return {
+        kind: "confirmed",
+        exit: raced.exit,
+        operationError: launch.getLastOperationError(),
+      };
+    }
+    return { kind: "unconfirmed" };
+  }
+  // Live child: kill, then await ITS OWN exit event — a kill() return is
+  // not exit proof (TA-06).
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Died in the gap, or delivery refused — the exit await below decides.
+  }
+  const raced = await Promise.race([
+    launch.exitEventPromise.then((exit) => ({ kind: "exit" as const, exit })),
+    cancellableDelay(RECOVERY_BUDGET_MS).promise.then(() => null),
+  ]);
+  if (raced !== null) {
+    return {
+      kind: "confirmed",
+      exit: raced.exit,
+      operationError: launch.getLastOperationError(),
+    };
+  }
+  return { kind: "unconfirmed" };
+}
+
+/**
+ * Spawns a real API server child process and waits for OWNED, GATED
+ * readiness (#724, #1119): the spawned child itself must prove it bound the
+ * port (its private stdout listen record) and answer `/api/health` on that
+ * port — a healthy foreign server never satisfies startup, and an exit
+ * observed before the readiness commit permanently invalidates the attempt.
  *
  * Port contract: with an explicit `port` the child binds exactly it; a lost
  * bind (EADDRINUSE) fails startup loudly with the child's exit attribution —
  * there is no silent port migration. Without `port`, the kernel assigns at
  * the child's own `listen(0)` and the reported address is the contract.
  *
- * Failure recovery: a launch whose readiness fails is killed and its exit is
- * AWAITED before the error rethrows, so a failed boot never leaks a live
- * child process.
+ * Failure recovery: a launch whose readiness fails is killed and its OWN
+ * exit event awaited within a bounded budget before the error rethrows.
+ * The rethrown `HarnessError.exitConfirmed` tells the caller whether
+ * dependent resources may be released (`true`: exit confirmed or process
+ * never existed) or must be kept (`false`: exit unconfirmed — INV-05).
  */
 export async function spawnApiServer(
   opts: SpawnApiServerOptions,
@@ -440,7 +821,7 @@ export async function spawnApiServer(
       pid: launch.child.pid!,
       port: actualPort,
       baseUrl: `http://127.0.0.1:${actualPort}`,
-      exitPromise: launch.exitPromise,
+      exitPromise: launch.exitEventPromise,
       logFile: launch.logFile,
       outputText: () => {
         try {
@@ -452,15 +833,34 @@ export async function spawnApiServer(
     };
   } catch (err) {
     // Never leak a launch whose readiness failed; surface the precise
-    // startup error (child exit / bind attribution), not cleanup noise.
-    try {
-      const { pid } = launch.child;
-      if (pid !== undefined && isProcessAlive(pid))
-        launch.child.kill("SIGKILL");
-    } finally {
-      await launch.exitPromise;
+    // startup error (child exit / bind attribution), not cleanup noise —
+    // and never report recovery success without the exit fact (INV-02/05).
+    const recovery = await recoverLaunch(launch);
+    const message = String(err);
+    const opError = launch.getLastOperationError();
+    const opNote =
+      opError === null ? "" : `; last operation error: ${String(opError)}`;
+    if (recovery.kind === "never-spawned") {
+      const wrapped = new HarnessError(
+        `${message}; recovery: process was never created (spawn failed: ${String(recovery.spawnError)})`,
+      );
+      wrapped.exitConfirmed = true;
+      throw wrapped;
     }
-    throw err;
+    if (recovery.kind === "confirmed") {
+      const exitNote = `; recovery confirmed exit ${JSON.stringify(recovery.exit)}${bindFailureHint(launch.logFile)}`;
+      const wrapped =
+        err instanceof HarnessError
+          ? err
+          : new HarnessError(`${message}${exitNote}`);
+      wrapped.exitConfirmed = true;
+      throw wrapped;
+    }
+    const wrapped = new HarnessError(
+      `${message}${opNote}; RECOVERY UNCONFIRMED: the child's exit could not be proven within ${RECOVERY_BUDGET_MS}ms — keep dependent resources (INV-05); log: ${launch.logFile}`,
+    );
+    wrapped.exitConfirmed = false;
+    throw wrapped;
   }
 }
 
@@ -468,7 +868,7 @@ export async function spawnApiServer(
 export interface GracefulStopResult {
   code: number | null;
   signal: NodeJS.Signals | null;
-  /** Wall time from the SIGTERM dispatch to the OBSERVED exit event. */
+  /** Monotonic time from the SIGTERM dispatch to the OBSERVED exit event. */
   exitAfterTermMs: number;
   /** True iff the SIGKILL escalation was needed to obtain the exit. */
   escalatedToKill: boolean;
@@ -488,61 +888,159 @@ export interface StopGracefullyOptions {
 }
 
 /**
- * Graceful stop with exit CAUSALITY (TA-06, #1119):
- *   1. optional scenario barrier (`beforeStop`),
- *   2. SIGTERM, then AWAIT the child's exit event within `termBudgetMs`,
- *   3. on term timeout (timeout ≠ exit) escalate to SIGKILL and AWAIT the
- *      exit within `killBudgetMs`,
- *   4. an exit that is still unconfirmed THROWS — the caller must surface
- *      the failure and must NOT release dependent resources (schema DROP).
- *
- * `kill()` returning is never treated as exit proof; the exit event is. The
- * harness never drops the caller-owned schema — the caller runs its cleanup
- * only after this settles (success or failure).
+ * Injected dependencies of the stop state machine — the seams that make the
+ * TERM→budget→KILL→budget sequence deterministic under test (R5): contract
+ * tests drive event order with deferred exits and controllable signal
+ * dispatch; production wires the real process and the real exit event.
+ */
+export interface StopSequenceDeps {
+  /** Dispatch a signal. Throws when delivery fails (delivery ≠ exit). */
+  sendSignal(signal: NodeJS.Signals): void;
+  /**
+   * Resolves with the child's OWN exit facts if the exit is confirmed within
+   * the budget, else null — timeout is never a substitute for the exit fact.
+   */
+  waitForExit(budgetMs: number): Promise<ChildExit | null>;
+  /** Monotonic clock for local elapsed measurement (TA-02). */
+  monotonicMs(): number;
+}
+
+interface StopSequenceInput {
+  termBudgetMs: number;
+  killBudgetMs: number;
+}
+
+export type StopSequenceOutcome =
+  | {
+      verdict: "confirmed";
+      exit: ChildExit;
+      escalatedToKill: boolean;
+      exitAfterTermMs: number;
+      operationErrors: string[];
+    }
+  | {
+      verdict: "unconfirmed";
+      escalatedToKill: boolean;
+      exitAfterTermMs: number;
+      operationErrors: string[];
+    };
+
+/**
+ * The stop state machine (TA-06, INV-03): SIGTERM → await the exit fact
+ * within `termBudgetMs`; budget expiry is a TIMEOUT, not an exit — escalate
+ * to SIGKILL and await the exit fact within `killBudgetMs`; a still
+ * unconfirmed exit is the "unconfirmed" verdict, which the caller must
+ * translate into "keep dependent resources, fail loudly" (INV-05). Signal
+ * dispatch failures are recorded as operation errors — a failed delivery is
+ * neither an exit nor a reason to skip the remaining budgets. Exported so
+ * the deterministic lifecycle tests can drive the SAME implementation the
+ * real stop path runs (INV-08).
+ */
+export async function runStopSequence(
+  deps: StopSequenceDeps,
+  input: StopSequenceInput,
+): Promise<StopSequenceOutcome> {
+  const operationErrors: string[] = [];
+  const termAt = deps.monotonicMs();
+  try {
+    deps.sendSignal("SIGTERM");
+  } catch (err) {
+    operationErrors.push(`SIGTERM dispatch failed: ${String(err)}`);
+  }
+  let exit = await deps.waitForExit(input.termBudgetMs);
+  let escalatedToKill = false;
+  if (exit === null) {
+    // Term budget elapsed: timeout is NOT exit. Escalate and re-verify.
+    escalatedToKill = true;
+    try {
+      deps.sendSignal("SIGKILL");
+    } catch (err) {
+      operationErrors.push(`SIGKILL dispatch failed: ${String(err)}`);
+    }
+    exit = await deps.waitForExit(input.killBudgetMs);
+  }
+  const exitAfterTermMs = deps.monotonicMs() - termAt;
+  if (exit === null) {
+    return {
+      verdict: "unconfirmed",
+      escalatedToKill,
+      exitAfterTermMs,
+      operationErrors,
+    };
+  }
+  return {
+    verdict: "confirmed",
+    exit,
+    escalatedToKill,
+    exitAfterTermMs,
+    operationErrors,
+  };
+}
+
+/**
+ * Graceful stop with exit CAUSALITY (TA-06, #1119): wires the real process
+ * into {@link runStopSequence}. `kill()` returning is never treated as exit
+ * proof; the child's own exit event is. An unconfirmed exit throws a
+ * `HarnessError` with `exitConfirmed === false` — the caller must keep
+ * dependent resources (schema DROP forbidden) and surface the failure.
+ * Stopping an already-stopped server is idempotent: the exit fact is
+ * already settled, the repeat dispatch failure is recorded, and the same
+ * confirmed exit is returned.
  */
 export async function stopGracefully(
   server: SpawnedApiServer,
   opts: StopGracefullyOptions = {},
 ): Promise<GracefulStopResult> {
-  const termBudgetMs = opts.termBudgetMs ?? 10_000;
-  const killBudgetMs = opts.killBudgetMs ?? 10_000;
   await opts.beforeStop?.();
-  const termAt = Date.now();
-  try {
-    process.kill(server.pid, "SIGTERM");
-  } catch {
-    // Already dead — the exit await below observes the recorded exit.
-  }
-  let exit: ChildExit | null = await Promise.race([
-    server.exitPromise.then((e) => e),
-    unrefDelay(termBudgetMs).then(() => null),
-  ]);
-  let escalated = false;
-  if (exit === null) {
-    // Term budget elapsed: timeout is NOT exit. Escalate and re-verify.
-    escalated = true;
-    try {
-      process.kill(server.pid, "SIGKILL");
-    } catch {
-      /* exited in the gap — the await below settles on the recorded exit */
-    }
-    exit = await Promise.race([
-      server.exitPromise.then((e) => e),
-      unrefDelay(killBudgetMs).then(() => null),
-    ]);
-  }
-  if (exit === null) {
-    // ExitUnconfirmed: keep the failure loud and attributable; the caller
-    // must NOT proceed to dependent-resource cleanup on this path.
-    throw new HarnessError(
-      `api server child (pid ${server.pid}) on :${server.port} did not confirm exit within ${termBudgetMs}ms SIGTERM + ${killBudgetMs}ms SIGKILL budgets — refusing to treat it as stopped; log: ${server.logFile}`,
+  const outcome = await runStopSequence(
+    {
+      sendSignal: (signal) => {
+        process.kill(server.pid, signal);
+      },
+      waitForExit: async (budgetMs) => {
+        const timer = cancellableDelay(budgetMs);
+        const raced = await Promise.race([
+          server.exitPromise.then((exit) => exit),
+          timer.promise,
+        ]);
+        timer.cancel();
+        return raced;
+      },
+      monotonicMs: () => performance.now(),
+    },
+    {
+      termBudgetMs: opts.termBudgetMs ?? 10_000,
+      killBudgetMs: opts.killBudgetMs ?? 10_000,
+    },
+  );
+  if (outcome.verdict === "unconfirmed") {
+    const opNote =
+      outcome.operationErrors.length > 0
+        ? ` (${outcome.operationErrors.join("; ")})`
+        : "";
+    const err = new HarnessError(
+      `api server child (pid ${server.pid}) on :${server.port} did not confirm exit within ${opts.termBudgetMs ?? 10_000}ms SIGTERM + ${opts.killBudgetMs ?? 10_000}ms SIGKILL budgets — refusing to treat it as stopped${opNote}; log: ${server.logFile}`,
     );
+    err.exitConfirmed = false;
+    throw err;
+  }
+  if (outcome.operationErrors.length > 0 && !outcome.escalatedToKill) {
+    // A dispatch failure on an ALREADY-CONFIRMED exit (e.g. the repeat stop
+    // of a stopped server hitting ESRCH) is expected noise; anything else
+    // is worth surfacing without changing the confirmed verdict.
+    const expectedRepeat =
+      outcome.exit.signal === null && !isProcessAlive(server.pid);
+    if (!expectedRepeat) {
+      console.warn(
+        `[restartProcessHarness] stop operation errors on a confirmed exit: ${outcome.operationErrors.join("; ")}`,
+      );
+    }
   }
   return {
-    code: exit.code,
-    signal: exit.signal,
-    exitAfterTermMs: Date.now() - termAt,
-    escalatedToKill: escalated,
+    code: outcome.exit.code,
+    signal: outcome.exit.signal,
+    exitAfterTermMs: outcome.exitAfterTermMs,
+    escalatedToKill: outcome.escalatedToKill,
   };
 }
 
@@ -554,7 +1052,8 @@ export async function stopGracefully(
  *   3. the former health endpoint refuses connections.
  * The health-refused wait is the RESTART contract (the next boot must be
  * able to rebind the port); process exit alone does not imply the kernel has
- * released the listening socket for a new bind race.
+ * released the listening socket for a new bind race. An exit that cannot be
+ * confirmed throws with `exitConfirmed === false` (INV-05).
  */
 export async function killHard(server: SpawnedApiServer): Promise<void> {
   try {
@@ -562,14 +1061,18 @@ export async function killHard(server: SpawnedApiServer): Promise<void> {
   } catch {
     // already gone — fall through to the proof phase
   }
+  const timer = cancellableDelay(5000);
   const exited = await Promise.race([
-    server.exitPromise.then((e) => e),
-    unrefDelay(5000).then(() => null),
+    server.exitPromise.then((exit) => exit),
+    timer.promise,
   ]);
+  timer.cancel();
   if (exited === null || isProcessAlive(server.pid)) {
-    throw new HarnessError(
-      `old api server pid ${server.pid} still alive after SIGKILL`,
+    const err = new HarnessError(
+      `old api server pid ${server.pid} still alive after SIGKILL — exit unconfirmed`,
     );
+    err.exitConfirmed = false;
+    throw err;
   }
   await waitUntil(
     async () => {

@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { AddressInfo } from "node:net";
 import {
@@ -6,46 +8,50 @@ import {
   setupApiTestDatabaseFromEnv,
 } from "../routes/testDatabase.js";
 import {
+  awaitChildReady,
   HarnessError,
   healthState,
   isProcessAlive,
+  isReleaseAuthorized,
   killHard,
+  makeLaunchFixture,
+  runStopSequence,
   spawnApiServer,
   stopGracefully,
+  wireChildFacts,
+  type ChildLaunch,
+  type GracefulStopResult,
   type SpawnedApiServer,
+  type StopSequenceOutcome,
 } from "./restartProcessHarness.js";
 
 /**
- * Spawned-server OWNERSHIP + lifecycle contract of the process harness
- * (#724, #1119 T1).
+ * Process-lifecycle contract of the spawn harness (#724, #1119 T1, round-2
+ * R1/R2/R5 lifecycle unification). TWO test layers, one implementation:
  *
- * Contract: `spawnApiServer` may only report success when the EXACT spawned
- * child has proven it bound the port (its private stdout listen record) and
- * answers `/api/health`. Port health alone is responsiveness evidence, never
- * identity evidence. `stopGracefully` may only report a stop when the
- * child's OWN exit event has been observed inside the stated budgets.
+ * 1. DETERMINISTIC layer (plain describe, runs in every lane): the
+ *    readiness commit gates and the stop state machine are driven with
+ *    caller-controlled deferred exits, deferred health probes, injected
+ *    monotonic clocks and controllable signal dispatch — the same exported
+ *    implementation the real path runs (INV-08). Event ORDER decides every
+ *    verdict; machine load cannot flip an outcome (TA-08).
  *
- * Fault model (deterministic — hold-then-collide, no probe-release windows):
- * a foreign process OWNING the requested port (T1), a forced collision on a
- * live winner's port (T4), or a child that dies pre-listen (T2). Ephemeral
- * boots ask the kernel at the real listener and prove the reported address
- * (T3, T3b, T5). Stop causality: the clean exit path (T6), the SIGKILL
- * escalation path (T7), and the exit-unconfirmed refusal (T8).
+ * 2. REAL-CHILD layer (worker-database lane only): genuine OS children of
+ *    the production entry prove real signal delivery, real exit events,
+ *    real port release and real failure recovery. The escalation test uses
+ *    a child that installs a SIGTERM handler BEFORE announcing readiness
+ *    (stdout barrier) — the signal disposition itself makes the TERM budget
+ *    expiry structural, not a load race.
  *
- * Owner: this file. These are harness-contract regressions; the suites that
- * CONSUME the harness for durability evidence remain
- * `runtime/processRestartDeadline.process.test.ts`,
+ * Owner: this file. The suites consuming the harness for durability
+ * evidence remain `runtime/processRestartDeadline.process.test.ts`,
  * `routes/admissions.durability.process.test.ts`, `server.shutdown.test.ts`
  * and `server.requestId.test.ts`.
  *
- * LANE CONTRACT (docs/standards/testing.md §5.2): real children of the
- * production entry resolve their database from TEST_DATABASE_URL alone, so
- * like the durability suites this file runs only under worker-database
- * isolation. WHAT THIS PROVES: the harness cannot be fooled by a foreign
- * healthy server. WHY WORKER-DATABASE: spawned children must boot against a
- * real database URL to reach the bind attempt. IN THE FILE-SCHEMA LANE the
- * suite is skipped at collection time, before any setup; the canonical lane
- * that RUNS it is worker-database (pnpm verify / CI api-tests).
+ * LANE CONTRACT (docs/standards/testing.md §5.2): the real-child layer
+ * resolves the database from TEST_DATABASE_URL alone → worker-database
+ * isolation (skip at collection time in the file-schema lane). The
+ * deterministic layer needs no database at all.
  */
 
 const workerDbDescribe = isWorkerDatabaseMode() ? describe : describe.skip;
@@ -79,8 +85,321 @@ function startForeignHealthServer(): Promise<{
   });
 }
 
+// ════════════════════════════════════════════════════════════════════
+// Layer 1 — DETERMINISTIC lifecycle contracts (no real process needed)
+// ════════════════════════════════════════════════════════════════════
+
+type DeferredExit = {
+  promise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  resolve: (exit: {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+  }) => void;
+};
+
+function deferredExit(): DeferredExit {
+  let resolve!: DeferredExit["resolve"];
+  const promise = new Promise<
+    DeferredExit["promise"] extends Promise<infer E> ? E : never
+  >((r) => {
+    resolve = r as DeferredExit["resolve"];
+  });
+  return { promise, resolve };
+}
+
+/** An awaitChildReady launch with the child's OWN listen record pre-written. */
+function listeningLaunchFixture(exit: DeferredExit): ChildLaunch {
+  return makeLaunchFixture({
+    pid: 32123,
+    port: null,
+    logText: "Server listening at http://127.0.0.1:45678\n",
+    exitEventPromise: exit.promise,
+  });
+}
+
+describe("readiness commit gates (INV-01, R1 — deterministic)", () => {
+  it("A: probe pending → child exits → probe answers ok ⇒ Ready is REFUSED", async () => {
+    const exit = deferredExit();
+    const launch = listeningLaunchFixture(exit);
+    let resolveProbe!: (state: "ok") => void;
+    const probePromise = new Promise<"ok">((r) => {
+      resolveProbe = r;
+    });
+    // Barrier: the readiness attempt must be INSIDE the health probe (probe
+    // in flight) when the child exits — the exact interleaving INV-01
+    // refuses, not an exit that simply beat the probe to the start.
+    let probeEntered!: () => void;
+    const probeInFlight = new Promise<void>((r) => {
+      probeEntered = r;
+    });
+    const readiness = awaitChildReady(launch, 45_000, {
+      probe: async () => {
+        probeEntered();
+        return probePromise;
+      },
+      sleep: async () => {},
+    });
+    await probeInFlight;
+    // The child dies while the health probe is in flight.
+    exit.resolve({ code: 1, signal: null });
+    await expect(readiness).rejects.toThrow(HarnessError);
+    await expect(readiness).rejects.toThrow(
+      /exited after listening.*answering \/api\/health/,
+    );
+    // The late, healthy answer must never commit — release it and prove the
+    // verdict is already fixed (the rejected promise does not change).
+    resolveProbe("ok");
+    const verdict = await readiness.catch((e: unknown) => e);
+    expect(verdict).toBeInstanceOf(HarnessError);
+  });
+
+  it("B: probe pending → startup budget elapses → probe answers ok ⇒ REFUSED (timeout is a verdict)", async () => {
+    const exit = deferredExit(); // child never exits
+    const launch = listeningLaunchFixture(exit);
+    let monotonic = 1_000;
+    let resolveProbe!: (state: "ok") => void;
+    const probePromise = new Promise<"ok">((r) => {
+      resolveProbe = r;
+    });
+    const readiness = awaitChildReady(launch, 5_000, {
+      probe: async () => probePromise,
+      monotonicMs: () => monotonic,
+      sleep: async () => {},
+    });
+    // The budget elapses while the probe is still pending…
+    monotonic = 1_000 + 5_001;
+    // …and the healthy answer arrives only AFTER the budget elapsed.
+    resolveProbe("ok");
+    await expect(readiness).rejects.toThrow(
+      /answered only after the startup budget elapsed/,
+    );
+  });
+
+  it("C: listening record → probe answers ok within budget ⇒ Ready commits (normal path)", async () => {
+    const exit = deferredExit();
+    const launch = listeningLaunchFixture(exit);
+    const port = await awaitChildReady(launch, 45_000, {
+      probe: async () => "ok",
+      sleep: async () => {},
+    });
+    expect(port).toBe(45678);
+  });
+
+  it("D: no child-owned listen record ⇒ Ready can never commit (foreign health is unreachable)", async () => {
+    const exit = deferredExit();
+    // No listen record: a foreign server could answer /api/health all day —
+    // the first gate never opens because the OWNERSHIP record is missing.
+    const launch = makeLaunchFixture({
+      pid: 32123,
+      port: null,
+      logText: "",
+      exitEventPromise: exit.promise,
+    });
+    let monotonic = 0;
+    const readiness = awaitChildReady(launch, 1_000, {
+      // A foreign-health-shaped probe: irrelevant — phase 1 never passes.
+      probe: async () => "ok",
+      monotonicMs: () => monotonic,
+      sleep: async () => {
+        monotonic += 2_000;
+      },
+    });
+    await expect(readiness).rejects.toThrow(/never reported listening/);
+  });
+});
+
+describe("stop state machine (INV-02/03/05, R2/R5 — deterministic)", () => {
+  const EXIT_OK = { code: 0, signal: null };
+
+  function makeDeps(opts: {
+    exits: Array<{ code: number | null; signal: NodeJS.Signals | null } | null>;
+    failSignals?: NodeJS.Signals[];
+    now?: number[];
+  }) {
+    const signals: NodeJS.Signals[] = [];
+    let exitIndex = 0;
+    let nowIndex = 0;
+    let now = 10_000;
+    return {
+      signals,
+      deps: {
+        sendSignal: (signal: NodeJS.Signals) => {
+          signals.push(signal);
+          if (opts.failSignals?.includes(signal)) {
+            throw new Error(`dispatch refused: ${signal}`);
+          }
+        },
+        waitForExit: async () => opts.exits[exitIndex++] ?? null,
+        monotonicMs: () => {
+          const stamp = opts.now?.[nowIndex++];
+          if (stamp !== undefined) now = stamp;
+          return now;
+        },
+      },
+    };
+  }
+
+  it("confirms a natural exit without escalation", async () => {
+    const { deps, signals } = makeDeps({ exits: [EXIT_OK] });
+    const outcome: StopSequenceOutcome = await runStopSequence(deps, {
+      termBudgetMs: 10_000,
+      killBudgetMs: 10_000,
+    });
+    expect(outcome.verdict).toBe("confirmed");
+    if (outcome.verdict === "confirmed") {
+      expect(outcome.escalatedToKill).toBe(false);
+      expect(outcome.exit).toEqual(EXIT_OK);
+    }
+    expect(signals).toEqual(["SIGTERM"]);
+  });
+
+  it("does NOT escalate before the TERM budget elapses, then escalates exactly once", async () => {
+    const { deps, signals } = makeDeps({ exits: [null, EXIT_OK] });
+    const outcome = await runStopSequence(deps, {
+      termBudgetMs: 10_000,
+      killBudgetMs: 10_000,
+    });
+    expect(outcome.verdict).toBe("confirmed");
+    if (outcome.verdict === "confirmed") {
+      expect(outcome.escalatedToKill).toBe(true);
+    }
+    // The escalation order is structural: TERM first, KILL only after the
+    // budget expired — never two signals before one budget check.
+    expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+  });
+
+  it("an unconfirmable exit yields the unconfirmed verdict — and the late exit is still observable afterwards", async () => {
+    const late = deferredExit();
+    const { deps, signals } = makeDeps({ exits: [null, null] });
+    const outcome = await runStopSequence(deps, {
+      termBudgetMs: 10,
+      killBudgetMs: 10,
+    });
+    expect(outcome.verdict).toBe("unconfirmed");
+    expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    // INV-03: the budget expiry was not a termination — the process may
+    // still die later, and the exit fact remains observable for whoever
+    // holds the exit promise.
+    late.resolve({ code: null, signal: "SIGKILL" });
+    await expect(late.promise).resolves.toEqual({
+      code: null,
+      signal: "SIGKILL",
+    });
+  });
+
+  it("a failed TERM dispatch is recorded as an operation error, not an exit (INV-02)", async () => {
+    const { deps, signals } = makeDeps({
+      exits: [EXIT_OK],
+      failSignals: ["SIGTERM"],
+    });
+    const outcome = await runStopSequence(deps, {
+      termBudgetMs: 10_000,
+      killBudgetMs: 10_000,
+    });
+    expect(outcome.verdict).toBe("confirmed");
+    expect(signals).toEqual(["SIGTERM"]);
+    expect(outcome.operationErrors.join(" ")).toMatch(
+      /SIGTERM dispatch failed/,
+    );
+  });
+
+  it("a failed KILL dispatch after budget expiry is recorded; the sequence still waits for the exit fact", async () => {
+    const { deps, signals } = makeDeps({
+      exits: [null, null],
+      failSignals: ["SIGKILL"],
+    });
+    const outcome = await runStopSequence(deps, {
+      termBudgetMs: 10,
+      killBudgetMs: 10,
+    });
+    expect(outcome.verdict).toBe("unconfirmed");
+    expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(outcome.operationErrors.join(" ")).toMatch(
+      /SIGKILL dispatch failed/,
+    );
+  });
+
+  it("repeated sequences against an already-settled exit confirm idempotently", async () => {
+    const { deps, signals } = makeDeps({
+      exits: [EXIT_OK, EXIT_OK],
+      failSignals: ["SIGTERM"],
+    });
+    const first = await runStopSequence(deps, {
+      termBudgetMs: 10_000,
+      killBudgetMs: 10_000,
+    });
+    const second = await runStopSequence(deps, {
+      termBudgetMs: 10_000,
+      killBudgetMs: 10_000,
+    });
+    expect(first.verdict).toBe("confirmed");
+    expect(second.verdict).toBe("confirmed");
+    // The repeat dispatch fails (process gone) but the exit fact is the
+    // same settled fact — same events, same outcome (INV-08).
+    expect(signals).toEqual(["SIGTERM", "SIGTERM"]);
+    if (second.verdict === "confirmed") {
+      expect(second.exit).toEqual(EXIT_OK);
+    }
+  });
+});
+
+describe("child fact wiring (INV-02/05, R2 — deterministic)", () => {
+  async function settlesWithinTick<T>(promise: Promise<T>): Promise<boolean> {
+    const raced = await Promise.race([
+      promise.then(() => true),
+      Promise.resolve(null).then(() => false),
+    ]);
+    return raced === true;
+  }
+
+  it("a runtime operation error on a LIVE spawned child is recorded, never an exit fact", async () => {
+    const emitter = new EventEmitter();
+    const facts = wireChildFacts(emitter);
+    emitter.emit("spawn");
+    emitter.emit("error", new Error("kill EPERM"));
+    // Not an exit: the exit promise stays pending and the error is diagnostic.
+    expect(await settlesWithinTick(facts.exitEventPromise)).toBe(false);
+    expect(await settlesWithinTick(facts.spawnFailurePromise)).toBe(false);
+    expect(facts.getLastOperationError()?.message).toContain("kill EPERM");
+    // Later, the real exit event settles the exit fact.
+    emitter.emit("exit", 0, null);
+    await expect(facts.exitEventPromise).resolves.toEqual({
+      code: 0,
+      signal: null,
+    });
+  });
+
+  it("an error before the spawn event is a spawn failure; no exit fact is ever fabricated", async () => {
+    const emitter = new EventEmitter();
+    const facts = wireChildFacts(emitter);
+    emitter.emit("error", new Error("spawn ENOENT"));
+    expect(await settlesWithinTick(facts.spawnFailurePromise)).toBe(true);
+    expect(await settlesWithinTick(facts.exitEventPromise)).toBe(false);
+    await expect(facts.spawnFailurePromise).resolves.toMatchObject({
+      message: expect.stringContaining("ENOENT"),
+    });
+    // The never-created fact authorizes release; the exit stays unobserved.
+    expect(facts.getLastOperationError()).toBeNull();
+  });
+
+  it("isReleaseAuthorized: only an exit-unconfirmed failure forbids release (INV-05)", () => {
+    const unconfirmed = new HarnessError("exit unconfirmed");
+    unconfirmed.exitConfirmed = false;
+    expect(isReleaseAuthorized(unconfirmed)).toBe(false);
+    const confirmed = new HarnessError("exited");
+    confirmed.exitConfirmed = true;
+    expect(isReleaseAuthorized(confirmed)).toBe(true);
+    expect(isReleaseAuthorized(new HarnessError("legacy shape"))).toBe(true);
+    expect(isReleaseAuthorized(new Error("non-harness"))).toBe(true);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════
+// Layer 2 — REAL-CHILD integration contracts (worker-database lane)
+// ════════════════════════════════════════════════════════════════════
+
 workerDbDescribe(
-  "process harness owned-readiness contract (#724, #1119 T1)",
+  "process harness owned-readiness contract (#724, #1119 T1 round 2)",
   () => {
     let workerUrl = "";
     let cleanupHandle: Awaited<
@@ -90,9 +409,6 @@ workerDbDescribe(
     const liveServers: SpawnedApiServer[] = [];
 
     beforeAll(async () => {
-      // Children serve liveness only (no business data), but must boot against
-      // a real database URL to reach the bind attempt, so they get the
-      // canonical worker database exactly like the durability suites.
       cleanupHandle = await setupApiTestDatabaseFromEnv({
         namespace: "harness-ownership",
       });
@@ -100,12 +416,20 @@ workerDbDescribe(
     }, 30_000);
 
     afterAll(async () => {
+      const failures: unknown[] = [];
       for (const server of liveServers) {
         try {
           if (isProcessAlive(server.pid)) await killHard(server);
-        } catch {
-          /* already gone */
+        } catch (err) {
+          // R8: a safety-net stop that cannot confirm the exit must not be
+          // silent — collect and fail the hook loudly.
+          failures.push(err);
         }
+      }
+      if (failures.length > 0) {
+        throw new Error(
+          `afterAll safety-net stops could not confirm exit: ${failures.map(String).join("; ")}`,
+        );
       }
       await cleanupHandle?.close();
     }, 30_000);
@@ -117,15 +441,14 @@ workerDbDescribe(
       const port = foreign.port;
       try {
         let rejection: unknown;
-        const startedAt = Date.now();
+        const startedAt = performance.now();
         try {
           await spawnApiServer({ port, databaseUrl: workerUrl });
         } catch (err) {
           rejection = err;
         }
-        const elapsed = Date.now() - startedAt;
+        const elapsed = performance.now() - startedAt;
 
-        // A foreign health answer never substitutes for the expected child.
         expect(rejection).toBeInstanceOf(HarnessError);
         const message = (rejection as Error).message;
         // Attribution points at the EXPECTED child's own lifecycle: its pid,
@@ -134,6 +457,8 @@ workerDbDescribe(
         expect(message).toContain(`:${port}`);
         expect(message).toContain("exited before readiness");
         expect(message).toContain("EADDRINUSE");
+        // The bind loss observed the child's exit — release is authorized.
+        expect((rejection as HarnessError).exitConfirmed).toBe(true);
         // The rejection came from the child's real fate (one boot cycle), not
         // from burning the 45s startup budget.
         expect(elapsed).toBeLessThan(30_000);
@@ -149,7 +474,7 @@ workerDbDescribe(
 
     it("T2: a child that dies before readiness rejects startup from its lifecycle, not a timeout", async () => {
       let rejection: unknown;
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       try {
         // Deterministic pre-listen death: the driver rejects this URL at
         // config/plugin time, so the child exits before it can bind anything.
@@ -158,7 +483,7 @@ workerDbDescribe(
       } catch (err) {
         rejection = err;
       }
-      const elapsed = Date.now() - startedAt;
+      const elapsed = performance.now() - startedAt;
 
       expect(rejection).toBeInstanceOf(HarnessError);
       const message = (rejection as Error).message;
@@ -166,19 +491,43 @@ workerDbDescribe(
       expect(message).toContain("ephemeral kernel allocation");
       expect(message).toContain("exited before readiness");
       expect(message).toMatch(/log: \S+\.log$/);
+      expect((rejection as HarnessError).exitConfirmed).toBe(true);
       expect(elapsed).toBeLessThan(30_000);
+    }, 60_000);
+
+    it("T2b: a spawn failure (process never created) fails fast without waiting for an exit that will never arrive", async () => {
+      // Real ENOENT: a nonexistent cwd makes spawn() emit 'error' with NO
+      // 'exit' event and no pid — the process was never created. The
+      // readiness sequence must classify that fact fast (no exit will ever
+      // arrive) and the recovery must authorize release without faking an
+      // exit fact.
+      let rejection: unknown;
+      const startedAt = performance.now();
+      try {
+        await spawnApiServer({
+          databaseUrl: workerUrl,
+          cwd: "/nonexistent-t1-spawn-cwd-fixture",
+        });
+      } catch (err) {
+        rejection = err;
+      }
+      const elapsed = performance.now() - startedAt;
+      expect(rejection).toBeInstanceOf(HarnessError);
+      const message = (rejection as Error).message;
+      // The recovery fact: nothing was ever created — release authorized.
+      expect((rejection as HarnessError).exitConfirmed).toBe(true);
+      expect(message).toContain("never created");
+      expect(message).toMatch(/spawn failed: .*ENOENT/);
+      // Fail fast: no 45s startup budget burned waiting for a phantom exit.
+      expect(elapsed).toBeLessThan(10_000);
     }, 60_000);
 
     it("T3: an ephemeral boot reports the kernel-assigned address the child itself owns", async () => {
       const server = await spawnApiServer({ databaseUrl: workerUrl });
       liveServers.push(server);
-      // The port is a real, kernel-assigned TCP port — allocated and HELD by
-      // the child's own listener, never probed-and-released by the harness.
       expect(Number.isInteger(server.port)).toBe(true);
       expect(server.port).toBeGreaterThan(0);
       expect(server.baseUrl).toBe(`http://127.0.0.1:${server.port}`);
-      // The child's own listen record names exactly the reported port — the
-      // actual-address report IS the ownership channel.
       expect(server.outputText()).toContain(
         `Server listening at http://127.0.0.1:${server.port}`,
       );
@@ -188,8 +537,6 @@ workerDbDescribe(
     }, 90_000);
 
     it("T3b: an explicit request binds EXACTLY the requested port (restart-parity contract)", async () => {
-      // Hold-then-reuse: boot A ephemeral, prove it dead (killHard's
-      // health-refused barrier), then request A's port explicitly for B.
       const first = await spawnApiServer({ databaseUrl: workerUrl });
       await killHard(first);
       const second = await spawnApiServer({
@@ -197,7 +544,6 @@ workerDbDescribe(
         databaseUrl: workerUrl,
       });
       liveServers.push(second);
-      // The explicit bind contract: the reported port is exactly the request.
       expect(second.port).toBe(first.port);
       expect(await healthState(second.baseUrl)).toBe("ok");
       await killHard(second);
@@ -218,8 +564,6 @@ workerDbDescribe(
       expect(message).toContain("exited before readiness");
       expect(message).toContain("EADDRINUSE");
       expect(message).toContain(`:${winner.port}`);
-      // The winner is the ONLY owner; its readiness was never borrowed by the
-      // loser's launch — no dual-ready attribution.
       expect(isProcessAlive(winner.pid)).toBe(true);
       expect(await healthState(winner.baseUrl)).toBe("ok");
       await killHard(winner);
@@ -234,8 +578,6 @@ workerDbDescribe(
       );
       liveServers.push(...servers);
       const ports = servers.map((s) => s.port);
-      // AC-08 precondition at the harness level: kernel allocation is exclusive
-      // by construction — the assertion keeps that property pinned.
       expect(new Set(ports).size).toBe(COUNT);
       for (const server of servers) {
         expect(await healthState(server.baseUrl)).toBe("ok");
@@ -248,58 +590,94 @@ workerDbDescribe(
       }
     }, 180_000);
 
-    it("T6: stopGracefully confirms the natural SIGTERM exit with the child's own exit facts", async () => {
+    it("T6: stopGracefully confirms the natural SIGTERM exit and releases the port", async () => {
       const server = await spawnApiServer({ databaseUrl: workerUrl });
       liveServers.push(server);
-      const result = await stopGracefully(server, {
-        termBudgetMs: 30_000,
-        killBudgetMs: 10_000,
-      });
-      // The clean path: natural exit, code 0, no escalation.
+      const result = await stopGracefully(server);
       expect(result.escalatedToKill).toBe(false);
       expect(result.code).toBe(0);
       expect(result.signal).toBeNull();
-      expect(result.exitAfterTermMs).toBeLessThan(30_000);
-      // Exit CONFIRMED: the OS reports the pid gone.
+      expect(result.exitAfterTermMs).toBeLessThan(10_000);
+      // Exit CONFIRMED: the OS reports the pid gone…
       expect(isProcessAlive(server.pid)).toBe(false);
+      // …and the listening port is released (restart contract): the former
+      // endpoint refuses connections.
+      expect(await healthState(server.baseUrl)).toBe("refused");
     }, 90_000);
 
-    it("T7: stopGracefully escalates to SIGKILL when the term budget elapses, and still confirms the exit", async () => {
-      const server = await spawnApiServer({ databaseUrl: workerUrl });
-      liveServers.push(server);
-      // A 1ms term budget cannot be met by a real graceful close (audit drain
-      // + DB close take hundreds of ms), so the escalation branch is the
-      // deterministic outcome — timeout is judged as NOT-exit, never skipped.
-      const result = await stopGracefully(server, {
-        termBudgetMs: 1,
-        killBudgetMs: 30_000,
+    it("T7: a SIGTERM-ignoring child escalates to SIGKILL deterministically (disposition barrier, not a timing guess)", async () => {
+      // The child installs its TERM handler BEFORE announcing readiness; the
+      // stdout barrier guarantees the disposition is already in place when
+      // the stop dispatches SIGTERM. TERM therefore CANNOT terminate this
+      // child — the 300ms term budget expiry is structural, and the
+      // SIGKILL escalation is the only possible confirmed exit.
+      const child = spawn(process.execPath, [
+        "-e",
+        [
+          'process.on("SIGTERM", () => { /* disposition: ignore */ });',
+          'console.log("TERM-HANDLER-INSTALLED");',
+          "setInterval(() => {}, 1000);",
+        ].join("\n"),
+      ]);
+      let stdout = "";
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (d: string) => {
+        stdout += d;
       });
-      expect(result.escalatedToKill).toBe(true);
-      expect(result.signal).toBe("SIGKILL");
-      // Even the escalation path returns only a CONFIRMED exit.
-      expect(isProcessAlive(server.pid)).toBe(false);
-    }, 90_000);
+      const exitPromise = new Promise<{
+        code: number | null;
+        signal: NodeJS.Signals | null;
+      }>((resolveExit) => {
+        child.once("exit", (code, signal) => resolveExit({ code, signal }));
+      });
+      try {
+        // Barrier: no signal before the handler provably exists (poll the
+        // accumulated stdout — a condition wait, not a fixed sleep).
+        for (let i = 0; !stdout.includes("TERM-HANDLER-INSTALLED"); i++) {
+          if (i >= 500) throw new Error("stub child never installed handler");
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        const stub: SpawnedApiServer = {
+          pid: child.pid!,
+          port: 0,
+          baseUrl: "http://127.0.0.1:0",
+          exitPromise,
+          logFile: "(stub child)",
+          outputText: () => stdout,
+        };
+        const result: GracefulStopResult = await stopGracefully(stub, {
+          termBudgetMs: 300,
+          killBudgetMs: 10_000,
+        });
+        // The escalation is the only possible outcome: TERM cannot work.
+        expect(result.escalatedToKill).toBe(true);
+        expect(result.signal).toBe("SIGKILL");
+        expect(result.code).toBeNull();
+        // SIGKILL delivered → the child's own exit event fired (confirmed).
+        expect(isProcessAlive(child.pid!)).toBe(false);
+        await expect(exitPromise).resolves.toEqual({
+          code: null,
+          signal: "SIGKILL",
+        });
+      } finally {
+        // Belt-and-braces: never leak the stub.
+        if (isProcessAlive(child.pid!)) child.kill("SIGKILL");
+        await exitPromise;
+      }
+    }, 60_000);
 
-    it("T8: an unconfirmable exit REFUSES to report the server stopped — no silent stop, no dependent cleanup", async () => {
+    it("T9: stopping an already-stopped server is idempotent — same confirmed exit, no escalation", async () => {
       const server = await spawnApiServer({ databaseUrl: workerUrl });
       liveServers.push(server);
-      // A 0ms kill budget: the SIGKILL was sent but its exit cannot be
-      // confirmed in-budget → stopGracefully must THROW (TA-06: sending a kill
-      // is not release). The caller would then keep dependent resources.
-      let rejection: unknown;
-      try {
-        await stopGracefully(server, { termBudgetMs: 1, killBudgetMs: 0 });
-      } catch (err) {
-        rejection = err;
-      }
-      expect(rejection).toBeInstanceOf(HarnessError);
-      const message = (rejection as Error).message;
-      expect(message).toContain("did not confirm exit");
-      expect(message).toContain(`pid ${server.pid}`);
-      // Witness hygiene: the SIGKILL still lands (SIGKILL cannot be ignored);
-      // await the real exit so this file leaves nothing behind.
-      await server.exitPromise;
-      expect(isProcessAlive(server.pid)).toBe(false);
+      const first = await stopGracefully(server);
+      expect(first.code).toBe(0);
+      expect(first.escalatedToKill).toBe(false);
+      const second = await stopGracefully(server);
+      // The exit fact is the same settled fact; the repeat dispatch fails
+      // harmlessly (recorded) and the verdict stays confirmed (INV-08).
+      expect(second.code).toBe(first.code);
+      expect(second.signal).toBeNull();
+      expect(second.escalatedToKill).toBe(false);
     }, 90_000);
   },
 );

@@ -111,11 +111,22 @@ export async function getTestDb(): Promise<{
 export async function getIsolatedTestDb(namespace: string): Promise<{
   db: Database;
   cleanup: () => Promise<void>;
+  /**
+   * Strict release: identical to {@link IsolatedCleanup.cleanup} except a
+   * DROP failure THROWS instead of being swallowed. Lifecycle owners that
+   * must observe real release (e.g. the child-process suites, #1119 R6)
+   * call this; generic fixture callers keep the lenient `cleanup`.
+   */
+  cleanupStrict: () => Promise<void>;
   databaseUrl?: string;
   schemaName?: string;
 }> {
   if (!isTestDbIsolationEnabled()) {
-    return getTestDb();
+    const shared = await getTestDb();
+    // Isolation disabled: there is no owned schema to drop — the strict
+    // variant degenerates to the shared teardown (same release, nothing
+    // swallowed that wasn't already).
+    return { ...shared, cleanupStrict: shared.cleanup };
   }
 
   const baseUrl = resolveTestDbUrl();
@@ -137,21 +148,62 @@ export async function getIsolatedTestDb(namespace: string): Promise<{
     });
   } catch (err) {
     await conn.sql.end().catch(() => {});
-    await dropTestSchema(baseUrl, schemaName).catch(() => {});
+    try {
+      await dropTestSchema(baseUrl, schemaName);
+    } catch (dropErr) {
+      // The setup error stays primary; the drop failure is diagnostics —
+      // the schema name is logged so residue stays traceable (#1119 R6).
+      process.stderr.write(
+        `[testDb] WARN: setup failed AND its schema ${schemaName} could not be dropped: ${String(dropErr)}\n`,
+      );
+    }
     throw err;
   }
+
+  // Idempotent dispose (R6): a repeated cleanup must never re-run DROP; the
+  // strict variant surfaces a failed DROP to the caller (INV-06) while the
+  // lenient variant keeps the historical swallow-and-warn contract that
+  // generic fixtures depend on.
+  let disposed = false;
+  const dispose = async (strict: boolean): Promise<void> => {
+    if (disposed) return;
+    disposed = true;
+    try {
+      await conn.sql.end();
+    } catch (endErr) {
+      if (strict) {
+        throw new Error(
+          `cleanupStrict: closing the fixture connection failed: ${String(endErr)}`,
+        );
+      }
+      process.stderr.write(
+        `[testDb] WARN: closing the fixture connection failed: ${String(endErr)}\n`,
+      );
+    } finally {
+      try {
+        await dropTestSchema(baseUrl, schemaName);
+      } catch (dropErr) {
+        if (strict) {
+          throw new Error(
+            `cleanupStrict: dropping schema ${schemaName} failed — residue is traceable by name: ${String(dropErr)}`,
+          );
+        }
+        process.stderr.write(
+          `[testDb] WARN: failed to drop schema ${schemaName}: ${String(dropErr)}\n`,
+        );
+      }
+    }
+  };
 
   return {
     db: conn.db,
     databaseUrl: baseUrl,
     schemaName,
     cleanup: async () => {
-      try {
-        await conn.sql.end();
-      } finally {
-        // Ensure schema is dropped even if sql.end() throws
-        await dropTestSchema(baseUrl, schemaName).catch(() => {});
-      }
+      await dispose(false);
+    },
+    cleanupStrict: async () => {
+      await dispose(true);
     },
   };
 }

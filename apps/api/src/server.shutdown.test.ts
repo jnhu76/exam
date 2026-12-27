@@ -74,6 +74,7 @@ import {
 import {
   HarnessError,
   isProcessAlive,
+  isReleaseAuthorized,
   killHard,
   spawnApiServer,
   stopGracefully,
@@ -185,9 +186,21 @@ async function runServerLifecycle(
       },
     });
   } catch (err) {
-    // Boot failed: the harness already killed the child and CONFIRMED its
-    // exit; the schema this runner created must still be released.
-    if (!options.iso) await iso.cleanup();
+    // Boot failed: the harness classifies the child's fate on the error —
+    // `exitConfirmed === false` means the exit could NOT be proven (INV-05):
+    // keep the schema and surface the failure; anything else (exit observed,
+    // process never created) authorizes release. The schema drop is STRICT:
+    // a release failure must not be swallowed (INV-06), and it must never
+    // mask the original boot error.
+    if (isReleaseAuthorized(err)) {
+      try {
+        await iso.cleanupStrict();
+      } catch (cleanupErr) {
+        throw new HarnessError(
+          `${String(err)}; boot-failure cleanup failed: ${String(cleanupErr)}`,
+        );
+      }
+    }
     throw err;
   }
 
@@ -204,15 +217,16 @@ async function runServerLifecycle(
       exitAfterSigtermMs: stop.exitAfterTermMs,
       port: server.port,
     };
-    // Happy path: the exit is proven, so the caller-owned schema may be
-    // released BEFORE the run is handed to the assertions.
-    if (!options.iso) await iso.cleanup();
+    // Happy path: the exit is proven, so the schema may be released BEFORE
+    // the run is handed to the assertions — strictly (a failed DROP is a
+    // real failure, never a silent pass).
+    if (!options.iso) await iso.cleanupStrict();
     return run;
   } catch (err) {
     // Failure path (scenario precondition, or an unconfirmable exit):
     // prove the child's death FIRST (TA-06/TA-07) — never drop the schema
     // under a live user. An unconfirmable death KEEPS the schema and
-    // chains BOTH failures for traceability.
+    // propagates the typed gate so the FINAL resource owner can enforce it.
     let stopFailure: unknown;
     if (isProcessAlive(server.pid)) {
       try {
@@ -222,13 +236,23 @@ async function runServerLifecycle(
       }
     }
     if (!options.iso && stopFailure === undefined) {
-      await iso.cleanup();
+      try {
+        await iso.cleanupStrict();
+      } catch (cleanupErr) {
+        throw new HarnessError(
+          `${String(err)}; failure-path cleanup failed: ${String(cleanupErr)}`,
+        );
+      }
     }
     if (stopFailure !== undefined) {
-      throw new HarnessError(
-        `scenario failed (${err}); stop could not confirm the child's exit ` +
-          `(${stopFailure}); isolated schema KEPT for inspection: ${iso.schemaName ?? "(shared DB)"}`,
+      const unconfirmed = new HarnessError(
+        `scenario failed (${String(err)}); stop could not confirm the child's exit ` +
+          `(${String(stopFailure)}); isolated schema KEPT for inspection: ${iso.schemaName ?? "(shared DB)"}`,
       );
+      // Typed release gate (INV-05) — callers branch on this property,
+      // never on message text.
+      unconfirmed.exitConfirmed = false;
+      throw unconfirmed;
     }
     throw err;
   }
@@ -464,6 +488,7 @@ HUNG_OWNER_DESCRIBE(
       const iso = await getIsolatedTestDb("api-server-shutdown-hung-owner");
       let lock: OrganizationsTableLock | undefined;
       let run: ChildRun | undefined;
+      let lifecycleFailure: unknown;
       try {
         if (!iso.databaseUrl || !iso.schemaName) {
           throw new Error(
@@ -486,11 +511,32 @@ HUNG_OWNER_DESCRIBE(
             waitForBlockedBackend(held, BLOCKED_BACKEND_WAIT_MS),
           termBudgetMs: HUNG_OWNER_TERM_BUDGET_MS,
         });
+      } catch (err) {
+        lifecycleFailure = err;
       } finally {
-        // OWNERSHIP: lock first, schema second — DROP SCHEMA cannot proceed
-        // past an open transaction holding a table lock inside it.
+        // OWNERSHIP: the scenario lock is an INDEPENDENT resource this test
+        // owns — it MUST be released on every path (DROP SCHEMA cannot
+        // proceed past an open transaction holding a table lock inside it).
         await lock?.release();
-        await iso.cleanup();
+      }
+      // FINAL resource owner decision (R4/INV-05): the schema is released
+      // only when the lifecycle's exit fact authorizes it. The gate reads
+      // the TYPED error property — never the message text. On an
+      // ExitUnconfirmed verdict the schema is KEPT for inspection and the
+      // failure propagates; on any other failure (exit observed / process
+      // never created) the release runs strictly and its failure is chained,
+      // never masking the primary error.
+      if (lifecycleFailure !== undefined) {
+        if (isReleaseAuthorized(lifecycleFailure)) {
+          try {
+            await iso.cleanupStrict();
+          } catch (cleanupErr) {
+            throw new HarnessError(
+              `${String(lifecycleFailure)}; failure-path cleanup failed: ${String(cleanupErr)}`,
+            );
+          }
+        }
+        throw lifecycleFailure;
       }
       if (!run) throw new Error("unreachable: runner must return or throw");
 

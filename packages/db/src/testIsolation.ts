@@ -163,6 +163,28 @@ export async function createTestSchemaUnlocked(
 }
 
 /**
+ * Drop an isolated schema WITHOUT taking the test-infra lifecycle lock —
+ * the single DROP core, shared by {@link dropTestSchema} (lock per call)
+ * and by callers that already hold the lock and want ONE critical section
+ * for a whole batch (e.g. the guarded `test_*` sweep, testDbCleanup.ts).
+ * The `test_`-prefix name guard lives HERE so every path refuses
+ * non-sweep-owned names identically.
+ */
+export async function dropTestSchemaUnlocked(
+  databaseUrl: string,
+  schemaName: string,
+): Promise<void> {
+  if (!schemaName.startsWith("test_")) {
+    throw new Error(
+      `Refusing to drop schema "${schemaName}" — does not start with "test_"`,
+    );
+  }
+  await withAdminConnection(databaseUrl, async (sql) => {
+    await sql.unsafe(`DROP SCHEMA IF EXISTS ${quoteIdent(schemaName)} CASCADE`);
+  });
+}
+
+/**
  * Drop an isolated schema and all its contents.
  * Idempotent — safe to call multiple times.
  *
@@ -173,18 +195,9 @@ export async function dropTestSchema(
   databaseUrl: string,
   schemaName: string,
 ): Promise<void> {
-  if (!schemaName.startsWith("test_")) {
-    throw new Error(
-      `Refusing to drop schema "${schemaName}" — does not start with "test_"`,
-    );
-  }
   const adminUrl = stripOptionsFromUrl(databaseUrl);
   await withTestInfraLifecycleLock(adminUrl, async () => {
-    await withAdminConnection(databaseUrl, async (sql) => {
-      await sql.unsafe(
-        `DROP SCHEMA IF EXISTS ${quoteIdent(schemaName)} CASCADE`,
-      );
-    });
+    await dropTestSchemaUnlocked(databaseUrl, schemaName);
   });
 }
 

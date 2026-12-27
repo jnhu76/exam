@@ -30,6 +30,7 @@ import {
 } from "@exam/db/testIsolation";
 import {
   HarnessError,
+  isReleaseAuthorized,
   spawnApiServer,
   stopGracefully,
   type SpawnedApiServer,
@@ -138,10 +139,21 @@ async function bootProductionServer(
       },
     });
   } catch (err) {
-    // Boot failed: the harness has already killed the child and CONFIRMED
-    // its exit; the caller-owned schema must still be released — this is
-    // the #1116 P2-01 leak path (EADDRINUSE used to strand the schema).
-    await iso.cleanup();
+    // Boot failed. Release gate (R4/INV-05): the harness types the child's
+    // fate on the error — `exitConfirmed === false` (exit unproven) KEEPS
+    // the schema; anything else (exit observed / process never created)
+    // authorizes the strict release. This catch owns the #1116 P2-01 leak
+    // regression (EADDRINUSE used to strand the schema); a release failure
+    // is chained, never masking the boot error.
+    if (isReleaseAuthorized(err)) {
+      try {
+        await iso.cleanupStrict();
+      } catch (cleanupErr) {
+        throw new HarnessError(
+          `${String(err)}; boot-failure cleanup failed: ${String(cleanupErr)}`,
+        );
+      }
+    }
     throw err;
   }
   return {
@@ -149,9 +161,10 @@ async function bootProductionServer(
     stdout: () => server.outputText(),
     close: async () => {
       // TA-06: stop-and-confirm FIRST; the schema drop happens only after
-      // the child's own exit event was observed.
+      // the child's own exit event was observed. The drop is STRICT — a
+      // failed release is a real failure (INV-06), never a silent pass.
       await stopGracefully(server);
-      await iso.cleanup();
+      await iso.cleanupStrict();
     },
   };
 }
