@@ -12,7 +12,6 @@ import candidateFieldRoutes from "./candidateField.js";
 import candidateRoutes from "./candidate.js";
 import { buildTestApp, uniquePrefix } from "./testHelpers.js";
 import { schema } from "@exam/db/schema/pg";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { hasPostgresErrorCode } from "@exam/db/types";
 import { getRuntimeConfig } from "../config/runtimeConfig.js";
 
@@ -132,7 +131,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await ctx.drainAuditWrites();
   for (const orgId of orgsToClean) {
-    await cleanupOrganizationTestData(ctx.db, orgId);
+    await ctx.cleanupOrganizationData(orgId);
   }
   await ctx.cleanup();
 });

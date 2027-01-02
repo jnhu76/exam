@@ -187,6 +187,79 @@ export function getTestInfraLockAcquisitionCount(): number {
   return acquisitionCount;
 }
 
+export interface TestInfraLockEvent {
+  readonly id: number;
+  readonly key: string;
+  readonly label?: string;
+  readonly caller: string;
+  readonly state: "requested" | "acquired" | "released";
+  readonly requestedAt: number;
+  readonly acquiredAt?: number;
+  readonly releasedAt?: number;
+  /** Monotonic requested -> acquired duration (contention + connect). */
+  readonly waitMs?: number;
+  /** Monotonic acquired -> released duration (lock ownership). */
+  readonly holdMs?: number;
+  /** Monotonic fn body duration (the provisioning/DDL work under the lock). */
+  readonly provisioningMs?: number;
+}
+
+let nextLockEventId = 1;
+const lockEvents: Array<MutableLockEvent> = [];
+const lockEventListeners = new Set<(event: TestInfraLockEvent) => void>();
+
+interface MutableLockEvent {
+  id: number;
+  key: string;
+  label?: string;
+  caller: string;
+  state: "requested" | "acquired" | "released";
+  requestedAt: number;
+  acquiredAt?: number;
+  releasedAt?: number;
+  waitMs?: number;
+  holdMs?: number;
+  provisioningMs?: number;
+}
+
+function snapshotLockEvent(event: MutableLockEvent): TestInfraLockEvent {
+  return { ...event };
+}
+
+function emitLockEvent(event: MutableLockEvent): void {
+  for (const listener of [...lockEventListeners]) {
+    try {
+      listener(snapshotLockEvent(event));
+    } catch {
+      // Observability listeners must never break lock handling.
+    }
+  }
+}
+
+/**
+ * Monotonic lock lifecycle statistics for this process. Used by provisioning
+ * diagnostics and deterministic lock-contention tests to separate lock wait,
+ * lock ownership and the provisioning work performed under the lock.
+ */
+export function getTestInfraLockStats(): readonly TestInfraLockEvent[] {
+  return lockEvents.map(snapshotLockEvent);
+}
+
+/** Clear collected statistics (does not affect an in-flight acquisition). */
+export function resetTestInfraLockStats(): void {
+  lockEvents.length = 0;
+}
+
+/** Subscribe to lock requested/acquired/released transitions. */
+export function subscribeTestInfraLockEvents(
+  listener: (event: TestInfraLockEvent) => void,
+): () => void {
+  lockEventListeners.add(listener);
+  return () => {
+    lockEventListeners.delete(listener);
+  };
+}
+
 /** Acquire the session-level advisory lock on `sql` (blocking). */
 async function acquireAdvisoryLock(
   sql: postgres.Sql,
@@ -205,6 +278,8 @@ async function releaseAdvisoryLock(
 }
 
 export interface TestInfraLifecycleLockOptions {
+  /** Optional semantic label recorded in lock statistics and trace lines. */
+  label?: string;
   /**
    * Environment used to resolve `TEST_ADMIN_DATABASE` when normalizing
    * `adminUrl` onto the coordination database. Defaults to `process.env`.
@@ -259,30 +334,64 @@ export async function withTestInfraLifecycleLock<T>(
 ): Promise<T> {
   const key = TEST_INFRA_LIFECYCLE_LOCK_KEY;
   const trace = process.env.TEST_INFRA_TRACE === "1";
-  const t0 = trace ? performance.now() : 0;
-  const caller = trace ? firstExternalFrame() : "";
+  const requestedAt = performance.now();
+  const caller = firstExternalFrame();
+  const event: MutableLockEvent = {
+    id: nextLockEventId++,
+    key: key.toString(),
+    ...(options?.label ? { label: options.label } : {}),
+    caller,
+    state: "requested",
+    requestedAt,
+  };
+  lockEvents.push(event);
+  if (lockEvents.length > 2_000) {
+    lockEvents.splice(0, lockEvents.length - 2_000);
+  }
+  emitLockEvent(event);
   const coordinationUrl = resolveTestInfraCoordinationUrl(
     adminUrl,
     options?.env ?? process.env,
   );
   const admin = postgres(coordinationUrl, { max: 1 });
-  await acquireAdvisoryLock(admin, key);
+  try {
+    await acquireAdvisoryLock(admin, key);
+  } catch (err) {
+    // A connection/acquisition failure still closes the admin pool; the event
+    // stays observable as "requested" without an acquiredAt.
+    await admin.end().catch(() => {});
+    throw err;
+  }
+  const acquiredAt = performance.now();
+  event.state = "acquired";
+  event.acquiredAt = acquiredAt;
+  event.waitMs = acquiredAt - requestedAt;
+  emitLockEvent(event);
   if (trace) {
     process.stderr.write(
-      `[infra-lock] pid=${process.pid} acquired wait=${(performance.now() - t0).toFixed(0)}ms caller=${caller}\n`,
+      `[infra-lock] pid=${process.pid} acquired wait=${event.waitMs.toFixed(0)}ms caller=${caller}\n`,
     );
   }
-  const tHold = trace ? performance.now() : 0;
   try {
-    return await fn();
+    const provisioningStartedAt = performance.now();
+    try {
+      return await fn();
+    } finally {
+      event.provisioningMs = performance.now() - provisioningStartedAt;
+    }
   } finally {
     try {
       await releaseAdvisoryLock(admin, key);
     } finally {
+      const releasedAt = performance.now();
+      event.state = "released";
+      event.releasedAt = releasedAt;
+      event.holdMs = releasedAt - acquiredAt;
+      emitLockEvent(event);
       await admin.end();
       if (trace) {
         process.stderr.write(
-          `[infra-lock] pid=${process.pid} released hold=${(performance.now() - tHold).toFixed(0)}ms caller=${caller}\n`,
+          `[infra-lock] pid=${process.pid} released hold=${event.holdMs.toFixed(0)}ms caller=${caller}\n`,
         );
       }
     }

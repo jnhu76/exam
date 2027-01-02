@@ -31,12 +31,11 @@ import {
   vi,
 } from "vitest";
 import type { FastifyPluginAsync } from "fastify";
-import { createDatabase } from "@exam/db/database";
-import { migratePostgres } from "@exam/db/postgres";
-import { setupIsolatedTestDb } from "@exam/db/testIsolation";
-import { resolveTestDbUrl } from "@exam/db/testDb";
-import { buildTestApp } from "./testHelpers.js";
-import { isWorkerDatabaseMode } from "./testDatabase.js";
+import {
+  buildTestApp,
+  prepareSharedTestSchema,
+  type PreparedTestSchema,
+} from "./testHelpers.js";
 
 /** A no-op route plugin so buildTestApp has something to register. */
 const noopRoute: FastifyPluginAsync = async () => {};
@@ -81,27 +80,19 @@ async function captureSetIntervalDuring<T>(
 
 describe("Phase 4 — buildTestApp background-job default-off", () => {
   let cleanup: (() => Promise<void>) | undefined;
-  let iso: Awaited<ReturnType<typeof setupIsolatedTestDb>> | undefined;
+  let prepared: PreparedTestSchema | undefined;
 
-  // File-schema lane: one schema + full migration, prepared outside every
-  // `it()` 5000ms budget. Worker-database lane keeps its migrated slot DB.
-  // Each test still performs a real `buildTestApp(noopRoute)`.
+  // One explicit preparation (create schema if needed, migrate, seed) for the
+  // whole suite; each test still performs a real `buildTestApp(noopRoute)`
+  // against the prepared handle without repeating migrate/seed.
   beforeAll(async () => {
-    if (isWorkerDatabaseMode()) return;
-    iso = await setupIsolatedTestDb({
+    prepared = await prepareSharedTestSchema({
       namespace: "api-background-jobs",
-      databaseUrl: resolveTestDbUrl(),
     });
-    const conn = await createDatabase(iso.databaseUrl, iso.schemaName);
-    try {
-      await migratePostgres(conn.db, { migrationsSchema: iso.schemaName });
-    } finally {
-      await conn.sql.end();
-    }
   }, 30_000);
 
   afterAll(async () => {
-    await iso?.cleanup();
+    await prepared?.dispose();
   }, 30_000);
 
   afterEach(async () => {
@@ -110,9 +101,9 @@ describe("Phase 4 — buildTestApp background-job default-off", () => {
   });
 
   function sharedSchemaOptions() {
-    return iso
-      ? { databaseUrl: iso.databaseUrl, schemaName: iso.schemaName }
-      : {};
+    const schema = prepared;
+    if (!schema) throw new Error("prepared schema not initialized");
+    return { preparedSchema: schema };
   }
 
   it("ordinary buildTestApp() does NOT register the heartbeat scanner plugin", async () => {

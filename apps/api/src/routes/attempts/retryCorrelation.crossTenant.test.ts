@@ -31,7 +31,6 @@ import { Writable } from "node:stream";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { like } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { schema } from "@exam/db/schema/pg";
 import { setTransactionRetryLogger } from "@exam/db/types";
 import { buildTestApp, uniquePrefix } from "../testHelpers.js";
@@ -234,7 +233,7 @@ describe("POST /attempts/:attemptId/answers — cross-tenant retry correlation (
       .from(schema.organizations)
       .where(like(schema.organizations.slug, `${SLUG_PREFIX}%`));
     for (const org of stale) {
-      await cleanupOrganizationTestData(ctx.db, org.id);
+      await ctx.cleanupOrganizationData(org.id);
     }
     await ctx.drainAuditWritesStrict();
     await ctx.cleanup();

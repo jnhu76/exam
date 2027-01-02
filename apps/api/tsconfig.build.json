@@ -6,6 +6,15 @@
     "src/**/*.test.ts",
     "src/**/*.spec.ts",
     "src/**/*.testHelpers.ts",
-    "src/testing/**"
+    "src/testing/**",
+    // #794: harness twins compose the fixture lifecycle modules under
+    // src/testing. TypeScript `exclude` only filters the include globs —
+    // a harness reachable through imports from a compiled file still gets
+    // emitted (it dragged dist/testing into the shipped artifact), so both
+    // route-level harness files must stay out of the build program. They are
+    // compiled-test artifacts by role, never production code: only tests
+    // import them, and type evidence comes from tsconfig.typecheck.json.
+    "src/routes/testHelpers.ts",
+    "src/routes/testDatabase.ts"
   ]
 }

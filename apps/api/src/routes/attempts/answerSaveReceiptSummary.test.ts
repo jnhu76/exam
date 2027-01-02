@@ -5,7 +5,6 @@ import examRoutes from "../exam.js";
 import attemptRoutes from "../attempts.js";
 import { schema } from "@exam/db/schema/pg";
 import { createAuditLogTestRepo } from "@exam/db/testHelpers/auditLogTestRepo";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import {
   buildExamPayload,
   createIsolatedAttemptOrg,
@@ -71,7 +70,7 @@ describe("attempt routes — answer-save-receipt summary (#866)", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${RECEIPT_SUMMARY_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 
@@ -82,7 +81,7 @@ describe("attempt routes — answer-save-receipt summary (#866)", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${RECEIPT_SUMMARY_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 

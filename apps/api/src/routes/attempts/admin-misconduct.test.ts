@@ -6,7 +6,6 @@ import attemptRoutes from "../attempts.js";
 import { schema } from "@exam/db/schema/pg";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
 import { createAttemptCommandReceiptRepo } from "@exam/db/repository/attemptCommandReceiptRepo";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { buildExamPayload } from "./__tests__/attempts.testHelpers.js";
 import {
   countMisconductAudits as countMisconductAuditsFor,
@@ -112,7 +111,7 @@ describe("attempt routes", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${MISCONDUCT_TEST_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 
@@ -123,7 +122,7 @@ describe("attempt routes", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${MISCONDUCT_TEST_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 

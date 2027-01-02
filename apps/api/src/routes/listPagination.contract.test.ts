@@ -52,52 +52,57 @@ describe("#785 admin list pagination / search / status contracts (B01–B10)", (
 
   /** FK-safe wipe of all list-domain business rows (main org + extra orgs). */
   async function clearOrgData() {
-    const orgIds = [ctx.org.id, ...extraOrgIds];
-    for (const orgId of orgIds) {
-      // FK-safe order: attempts → enrollments → assignments → exams →
-      // profiles → role assignments → users → courses.
-      await ctx.db
-        .delete(schema.examAttempts)
-        .where(eq(schema.examAttempts.organizationId, orgId));
-      await ctx.db
-        .delete(schema.examEnrollments)
-        .where(eq(schema.examEnrollments.organizationId, orgId));
-      await ctx.db
-        .delete(schema.teacherCourseAssignments)
-        .where(eq(schema.teacherCourseAssignments.organizationId, orgId));
-      await ctx.db
-        .delete(schema.exams)
-        .where(eq(schema.exams.organizationId, orgId));
-      await ctx.db
-        .delete(schema.candidateProfiles)
-        .where(eq(schema.candidateProfiles.organizationId, orgId));
-      const seedUserIds = [ctx.admin.id, ctx.candidate.id];
-      await ctx.db
-        .delete(schema.userRoleAssignments)
-        .where(
-          and(
-            eq(schema.userRoleAssignments.organizationId, orgId),
-            notInArray(schema.userRoleAssignments.userId, seedUserIds),
-          ),
-        );
-      await ctx.db
-        .delete(schema.users)
-        .where(
-          and(
-            eq(schema.users.organizationId, orgId),
-            notInArray(schema.users.id, seedUserIds),
-          ),
-        );
-      await ctx.db
-        .delete(schema.courses)
-        .where(eq(schema.courses.organizationId, orgId));
-    }
-    if (extraOrgIds.length > 0) {
-      await ctx.db
-        .delete(schema.organizations)
-        .where(inArray(schema.organizations.id, extraOrgIds));
-      extraOrgIds = [];
-    }
+    await ctx.withQuiescentReset(
+      "list-pagination-clear-org-data",
+      async ({ db }) => {
+        const orgIds = [ctx.org.id, ...extraOrgIds];
+        for (const orgId of orgIds) {
+          // FK-safe order: attempts → enrollments → assignments → exams →
+          // profiles → role assignments → users → courses.
+          await db
+            .delete(schema.examAttempts)
+            .where(eq(schema.examAttempts.organizationId, orgId));
+          await db
+            .delete(schema.examEnrollments)
+            .where(eq(schema.examEnrollments.organizationId, orgId));
+          await db
+            .delete(schema.teacherCourseAssignments)
+            .where(eq(schema.teacherCourseAssignments.organizationId, orgId));
+          await db
+            .delete(schema.exams)
+            .where(eq(schema.exams.organizationId, orgId));
+          await db
+            .delete(schema.candidateProfiles)
+            .where(eq(schema.candidateProfiles.organizationId, orgId));
+          const seedUserIds = [ctx.admin.id, ctx.candidate.id];
+          await db
+            .delete(schema.userRoleAssignments)
+            .where(
+              and(
+                eq(schema.userRoleAssignments.organizationId, orgId),
+                notInArray(schema.userRoleAssignments.userId, seedUserIds),
+              ),
+            );
+          await db
+            .delete(schema.users)
+            .where(
+              and(
+                eq(schema.users.organizationId, orgId),
+                notInArray(schema.users.id, seedUserIds),
+              ),
+            );
+          await db
+            .delete(schema.courses)
+            .where(eq(schema.courses.organizationId, orgId));
+        }
+        if (extraOrgIds.length > 0) {
+          await db
+            .delete(schema.organizations)
+            .where(inArray(schema.organizations.id, extraOrgIds));
+          extraOrgIds = [];
+        }
+      },
+    );
   }
 
   async function insertCourse(opts: {

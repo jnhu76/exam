@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { QuestionRenderer } from "./QuestionRenderer";
@@ -100,7 +100,13 @@ describe("QuestionRenderer — rich text_response (issue 301)", () => {
     // no onChange may fire, so no phantom save can be scheduled. Every real
     // emission's canonical shape is owned by
     // richContentEditor.editableSync.test.tsx (real-edit driven).
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Synchronize on the committed editor surface, then flush React's
+    // post-commit effects/microtasks; the editor has no timer-backed mount
+    // emission, so no wall-clock wait is needed to observe the settled state.
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(onChange).not.toHaveBeenCalled();
   }, 15000);
 

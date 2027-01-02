@@ -373,8 +373,18 @@ workerDbDescribe(TITLE, () => {
       // boundary — progression without over-admission.
       const admitted = await localStartAt(sa.baseUrl, c1.token);
       expect(admitted.status).toBe(201);
-      await new Promise((r) => setTimeout(r, 2_500));
-      const progressed = await localQueueAt(sb.baseUrl, c2.token);
+      // Observe the real schedule boundary causally: poll the queue state
+      // until the next batch slot becomes eligible, bounded by a monotonic
+      // deadline instead of guessing a fixed wall-clock wait.
+      const progressDeadlineMs = performance.now() + 15_000;
+      let progressed = await localQueueAt(sb.baseUrl, c2.token);
+      while (
+        asRecord(progressed.json).status !== "ready" &&
+        performance.now() < progressDeadlineMs
+      ) {
+        await new Promise((r) => setTimeout(r, 50));
+        progressed = await localQueueAt(sb.baseUrl, c2.token);
+      }
       expect(asRecord(progressed.json)).toMatchObject({
         status: "ready",
         position: 1,

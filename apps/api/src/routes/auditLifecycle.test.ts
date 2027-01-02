@@ -3,10 +3,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import type { Database } from "@exam/db/types";
 import { schema } from "@exam/db/schema/pg";
-import {
-  cleanupBusinessData,
-  cleanupOrganizationTestData,
-} from "@exam/db/testCleanup";
+import { cleanupBusinessData } from "@exam/db/testCleanup";
 
 const auditProbe = vi.hoisted(() => {
   let blocker: Promise<void> | null = null;
@@ -204,7 +201,7 @@ describe("tracked audit write lifecycle", () => {
     expect(ctx.app.auditWrites.pendingCount()).toBe(0);
     expect(await readAuditRows(ctx.db, targetId)).toHaveLength(1);
 
-    await cleanupOrganizationTestData(ctx.db, organizationId);
+    await ctx.cleanupOrganizationData(organizationId);
   });
 
   it("drains before business cleanup so the next test cannot see a late row", async () => {
@@ -215,7 +212,9 @@ describe("tracked audit write lifecycle", () => {
 
     const cleanup = ctx.drainAuditWritesStrict().then(async () => {
       cleanupStarted = true;
-      await cleanupBusinessData(ctx.db, organizationId);
+      await ctx.withQuiescentReset("cleanupBusinessData", ({ db }) =>
+        cleanupBusinessData(db, organizationId),
+      );
     });
     await waitForDrainStart(ctx);
     expect(cleanupStarted).toBe(false);
@@ -224,7 +223,7 @@ describe("tracked audit write lifecycle", () => {
     await cleanup;
     expect(await readAuditRows(ctx.db, targetId)).toEqual([]);
 
-    await cleanupOrganizationTestData(ctx.db, organizationId);
+    await ctx.cleanupOrganizationData(organizationId);
   });
 
   it("drains before destructive cleanup so organization deletion cannot race", async () => {
@@ -235,7 +234,7 @@ describe("tracked audit write lifecycle", () => {
 
     const cleanup = ctx.drainAuditWritesStrict().then(async () => {
       cleanupStarted = true;
-      await cleanupOrganizationTestData(ctx.db, organizationId);
+      await ctx.cleanupOrganizationData(organizationId);
     });
     await waitForDrainStart(ctx);
     expect(cleanupStarted).toBe(false);
@@ -291,7 +290,7 @@ describe("Fastify close audit barrier", () => {
     expect(ctx.app.auditWrites.pendingCount()).toBe(0);
     expect(await readAuditRows(ctx.db, targetId)).toHaveLength(1);
 
-    await cleanupOrganizationTestData(ctx.db, organizationId);
+    await ctx.cleanupOrganizationData(organizationId);
     await ctx.cleanup();
   });
 });

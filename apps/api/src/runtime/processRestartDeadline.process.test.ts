@@ -533,11 +533,12 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
    * continued scan loop.
    */
   async function assertConvergedOnceAndStable(params: {
+    server: SpawnedApiServer;
     attemptId: string;
     enrollmentId: string;
     questionId: string;
     closeAtMs: number;
-    readyAtMs: number;
+    readyAtMonotonicMs: number;
     expectTerminalizedEvent?: boolean;
   }): Promise<void> {
     // Measure the elapsed time INSIDE the probe: a marginal waitUntil success
@@ -545,12 +546,17 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
     // later.
     const converged = await waitUntil<{
       row: AttemptRow;
-      observedAtMs: number;
+      observedAtWallMs: number;
+      observedAtMonotonicMs: number;
     }>(
       async () => {
         const current = await attemptRow(db, params.attemptId);
         return current.status === "graded"
-          ? { row: current, observedAtMs: Date.now() }
+          ? {
+              row: current,
+              observedAtWallMs: Date.now(),
+              observedAtMonotonicMs: performance.now(),
+            }
           : null;
       },
       {
@@ -560,8 +566,9 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
       },
     );
     const row = converged.row;
-    const observedAtMs = converged.observedAtMs;
-    const measured = observedAtMs - params.readyAtMs;
+    const observedAtWallMs = converged.observedAtWallMs;
+    const measured =
+      converged.observedAtMonotonicMs - params.readyAtMonotonicMs;
 
     expect(
       measured,
@@ -578,7 +585,7 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
     // before the convergence may carry the scanner tick instead — both are
     // inside the window.
     expect(row.submittedAt!.getTime()).toBeGreaterThanOrEqual(params.closeAtMs);
-    expect(row.submittedAt!.getTime()).toBeLessThanOrEqual(observedAtMs);
+    expect(row.submittedAt!.getTime()).toBeLessThanOrEqual(observedAtWallMs);
 
     // Exactly ONE terminal outcome across every surface that could duplicate.
     expect(await countAttempts(db, params.enrollmentId)).toBe(1);
@@ -598,13 +605,44 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
       expect(row.interruptedAt).toBeNull();
     }
 
-    // Continued scanner ticks must be inert — re-sample after ≥3 intervals.
+    // Continued scanner ticks must be inert. Prove causality: observe three
+    // DISTINCT tick settlements (each distinct lastSettledAt is a completed
+    // tick) through the live process's diagnostics surface after convergence,
+    // then re-read the durable attempt row.
     const stableBefore = {
       submittedAt: row.submittedAt!.toISOString(),
       score: row.score,
       snapshot: JSON.stringify(row.submittedAnswers),
     };
-    await new Promise((r) => setTimeout(r, SCAN_INTERVAL_MS * 3 + 500));
+    const readSettledAt = async (): Promise<string | null> => {
+      const res = await call(
+        params.server.baseUrl,
+        "GET",
+        "/api/system/diagnostics",
+        { token: adminToken },
+      );
+      expect(res.status).toBe(200);
+      const scanner = asRecord(asRecord(res.json).deadlineScannerStatus);
+      return typeof scanner.lastSettledAt === "string"
+        ? scanner.lastSettledAt
+        : null;
+    };
+    const baselineSettledAt = await readSettledAt();
+    const observedSettlements = new Set<string>();
+    await waitUntil(
+      async () => {
+        const settledAt = await readSettledAt();
+        if (settledAt !== null && settledAt !== baselineSettledAt) {
+          observedSettlements.add(settledAt);
+        }
+        return observedSettlements.size >= 3 ? true : null;
+      },
+      {
+        timeoutMs: SCAN_INTERVAL_MS * 15,
+        intervalMs: 25,
+        label: "three additional scanner tick settlements",
+      },
+    );
     const later = await attemptRow(db, params.attemptId);
     expect(later.status).toBe("graded");
     expect(later.submittedAt!.toISOString()).toBe(stableBefore.submittedAt);
@@ -838,7 +876,7 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
           port: serverA.port,
           databaseUrl: workerUrl,
         });
-        const readyAtMs = Date.now();
+        const readyAtMonotonicMs = performance.now();
 
         // Duplicate-effects adversary: burst candidate traffic DURING convergence.
         // The forged marker uses the REAL current base version so the save-path
@@ -871,11 +909,12 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
           .from(schema.examEnrollments)
           .where(eq(schema.examEnrollments.id, preRow.enrollmentId));
         await assertConvergedOnceAndStable({
+          server: serverB,
           attemptId,
           enrollmentId: enrollmentRows[0]!.id,
           questionId: bundle.questionId,
           closeAtMs: bundle.closeAtMs,
-          readyAtMs,
+          readyAtMonotonicMs,
         });
 
         // The burst's forged answer must not exist anywhere durable.
@@ -1023,7 +1062,7 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
           port: serverA.port,
           databaseUrl: workerUrl,
         });
-        const readyAtMs = Date.now();
+        const readyAtMonotonicMs = performance.now();
         const enrollmentRows = await db
           .select()
           .from(schema.examEnrollments)
@@ -1035,11 +1074,12 @@ workerDbDescribe("process-restart deadline recovery (#326)", () => {
           );
 
         await assertConvergedOnceAndStable({
+          server: serverB,
           attemptId,
           enrollmentId: enrollmentRows[0]!.id,
           questionId: bundle.questionId,
           closeAtMs: bundle.closeAtMs,
-          readyAtMs,
+          readyAtMonotonicMs,
           expectTerminalizedEvent: true,
         });
       }),

@@ -5,7 +5,6 @@ import examRoutes from "../exam.js";
 import attemptRoutes from "../attempts.js";
 import { schema } from "@exam/db/schema/pg";
 import { createAttemptRepo } from "@exam/db/repository/attemptRepo";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import type { Role } from "@exam/domain";
 import {
   buildExamPayload,
@@ -144,7 +143,7 @@ describe("attempt routes", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${GRANT_TEST_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 
@@ -155,7 +154,7 @@ describe("attempt routes", () => {
         .from(schema.organizations)
         .where(like(schema.organizations.slug, `${GRANT_TEST_PREFIX}%`));
       for (const org of stale) {
-        await cleanupOrganizationTestData(ctx.db, org.id);
+        await ctx.cleanupOrganizationData(org.id);
       }
     });
 

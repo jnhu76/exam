@@ -24,7 +24,6 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyPluginAsync } from "fastify";
 import { schema } from "@exam/db/schema/pg";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { registerAdminIncidentRoutes } from "./incidents.admin.js";
 import {
   buildTestApp,
@@ -342,7 +341,7 @@ describe("Proctor Recovery Center — narrow projections (#303)", () => {
 
   afterAll(async () => {
     for (const orgId of cleanupIds) {
-      await cleanupOrganizationTestData(ctx.db, orgId);
+      await ctx.cleanupOrganizationData(orgId);
     }
     await ctx.cleanup();
   });

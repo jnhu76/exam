@@ -60,6 +60,91 @@ export interface LoopShutdownRace {
   messages: LoopShutdownMessages;
   /** Extra fields for the abandoned-path warn (e.g. the abandoned tick's id). */
   abandonedFields?: Record<string, unknown>;
+  /**
+   * Stable identity of this loop's abandoned work in the per-app registry.
+   * Defaults to the abandoned message, which is distinct per loop plugin.
+   */
+  abandonedKey?: string;
+}
+
+/**
+ * Verdict of one bounded loop-shutdown race.
+ *
+ * `abandoned` means the shutdown budget expired while the tick was still
+ * running: the hook returns so production shutdown stays bounded, but the work
+ * has NOT ended. Test fixtures treat abandoned work as pending until the tick
+ * settles, and refuse destructive release while it is outstanding.
+ */
+export type LoopShutdownVerdict =
+  | { status: "clean" }
+  | { status: "failed"; error: unknown }
+  | { status: "abandoned"; label: string; budgetMs: number };
+
+interface LoopWorkState {
+  abandoned: Set<string>;
+}
+
+const loopWorkStates = new WeakMap<object, LoopWorkState>();
+const loopWorkListeners = new Set<() => void>();
+
+function stateFor(app: object): LoopWorkState {
+  let state = loopWorkStates.get(app);
+  if (!state) {
+    state = { abandoned: new Set<string>() };
+    loopWorkStates.set(app, state);
+  }
+  return state;
+}
+
+function notifyLoopWorkListeners(): void {
+  for (const listener of [...loopWorkListeners]) {
+    try {
+      listener();
+    } catch {
+      // Listener isolation: observability must never break shutdown.
+    }
+  }
+}
+
+/**
+ * Record that a loop tick outlived its shutdown budget and is still running.
+ * OWNERSHIP: the tick keeps running under its original transaction owner until
+ * it settles; this registry only makes that fact observable to fixtures.
+ */
+export function markLoopWorkAbandoned(app: object, label: string): void {
+  stateFor(app).abandoned.add(label);
+  notifyLoopWorkListeners();
+}
+
+/** Record that previously abandoned loop work has actually settled. */
+export function markLoopWorkSettled(app: object, label: string): void {
+  const state = loopWorkStates.get(app);
+  if (!state) return;
+  if (state.abandoned.delete(label)) {
+    notifyLoopWorkListeners();
+  }
+}
+
+/** Labels of loop ticks abandoned by shutdown and not yet settled. */
+export function getAbandonedLoopWork(app: object): string[] {
+  return [...(loopWorkStates.get(app)?.abandoned ?? [])];
+}
+
+/** Whether any abandoned loop work for `app` is still outstanding. */
+export function hasAbandonedLoopWork(app: object): boolean {
+  return (loopWorkStates.get(app)?.abandoned.size ?? 0) > 0;
+}
+
+/**
+ * Subscribe to abandoned-work state changes for any app in this process.
+ * Used by fixture quiescence sources so a settling tick wakes waiters without
+ * polling.
+ */
+export function subscribeLoopWorkChanges(listener: () => void): () => void {
+  loopWorkListeners.add(listener);
+  return () => {
+    loopWorkListeners.delete(listener);
+  };
 }
 
 /**
@@ -77,14 +162,17 @@ export interface LoopShutdownRace {
  * connection) after the DB unlocks — the DB pool's bounded `sql.end` is the
  * final backstop.
  */
-export async function raceLoopShutdown(race: LoopShutdownRace): Promise<void> {
+export async function raceLoopShutdown(
+  race: LoopShutdownRace,
+): Promise<LoopShutdownVerdict> {
   const budgetMs = remainingLoopShutdownBudgetMs(race.fastify);
+  const abandonedKey = race.abandonedKey ?? race.messages.abandoned;
   let timedOut = false;
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<void>((resolve) => {
+  const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) => {
     timeout = setTimeout(() => {
       timedOut = true;
-      resolve();
+      resolve({ kind: "timeout" });
     }, budgetMs);
     timeout.unref();
   });
@@ -92,27 +180,40 @@ export async function raceLoopShutdown(race: LoopShutdownRace): Promise<void> {
   // Attach the rejection handler on the tick itself so a late failure after
   // the race is abandoned still counts as handled (never an unhandled
   // rejection during process shutdown).
-  const settled = Promise.resolve(race.inFlight).then(
-    () => true,
-    (err: unknown) => {
+  type Settled = { kind: "settled" } | { kind: "failed"; error: unknown };
+  const settled: Promise<Settled> = Promise.resolve(race.inFlight).then(
+    (): Settled => ({ kind: "settled" }),
+    (err: unknown): Settled => {
       race.fastify.log.error({ err }, race.messages.failed);
-      return true;
+      return { kind: "failed", error: err };
     },
   );
+  const observed = settled.then((outcome) => {
+    if (timedOut) {
+      // The abandoned tick finally settled; it no longer blocks fixtures.
+      markLoopWorkSettled(race.fastify, abandonedKey);
+    }
+    return outcome;
+  });
 
-  let drained: boolean;
+  let outcome: Settled | { kind: "timeout" };
   try {
-    drained = await Promise.race([settled, timeoutPromise.then(() => false)]);
+    outcome = await Promise.race([observed, timeoutPromise]);
   } finally {
     clearTimeout(timeout);
   }
 
-  if (drained && !timedOut) {
+  if (outcome.kind !== "timeout" && !timedOut) {
     race.fastify.log.info(race.messages.clean);
-  } else {
-    race.fastify.log.warn(
-      { ...race.abandonedFields, budgetMs },
-      race.messages.abandoned,
-    );
+    if (outcome.kind === "failed") {
+      return { status: "failed", error: outcome.error };
+    }
+    return { status: "clean" };
   }
+  markLoopWorkAbandoned(race.fastify, abandonedKey);
+  race.fastify.log.warn(
+    { ...race.abandonedFields, budgetMs },
+    race.messages.abandoned,
+  );
+  return { status: "abandoned", label: abandonedKey, budgetMs };
 }

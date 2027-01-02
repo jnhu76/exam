@@ -5,7 +5,6 @@ import { getErrorMessage } from "@exam/contracts";
 import { hashPassword } from "@exam/auth/password";
 import { signJWT } from "@exam/auth/session";
 import { schema } from "@exam/db/schema/pg";
-import { cleanupOrganizationTestData } from "@exam/db/testCleanup";
 import { desc, eq, sql } from "drizzle-orm";
 import candidateRoutes from "./candidate.js";
 import { buildTestApp, createAssignedUserForTest } from "./testHelpers.js";
@@ -213,7 +212,7 @@ describe("candidate routes", () => {
     // `audit_logs_organization_id_organizations_id_fk` FK violation. Drain the
     // accepted audit work BEFORE deleting the org tree.
     await ctx.drainAuditWrites();
-    await cleanupOrganizationTestData(ctx.db, organizationId);
+    await ctx.cleanupOrganizationData(organizationId);
     await ctx.cleanup();
   });
 
@@ -336,7 +335,7 @@ describe("candidate routes", () => {
     expect(unpaged.json().total).toBe(scopedTotal);
 
     await ctx.drainAuditWrites();
-    await cleanupOrganizationTestData(ctx.db, foreignOrgId);
+    await ctx.cleanupOrganizationData(foreignOrgId);
   });
 
   // #837: a candidate profile whose user link cannot be resolved through the
