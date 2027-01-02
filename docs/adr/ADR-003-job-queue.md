@@ -21,9 +21,9 @@ Accepted ADR or other current normative design authority.
 > Exam admission is a different class. `requireQueue` decides who may enter an
 > exam and when, so a production admission runtime participates in exam
 > correctness. The current `timed_sync` semantic contract freezes the boundary
-> between timing and admission; issue #292 tracks the still-open durable
-> admission work. The issue is tracking/evidence, not architecture authority by
-> itself.
+> between timing and admission; the durable admission runtime landed under
+> issue #292 (closed 2026-09-12). The issue is tracking/evidence, not
+> architecture authority by itself.
 
 ## Historical Context — Phase 2 acceptance-time baseline
 
@@ -118,7 +118,7 @@ A trigger means "perform the focused architecture review". It does **not** mean
 | Email must not block/fail the originating business operation | **Triggered / resolved** | ADR-011 Class A PostgreSQL `email_outbox`; generic platform remains Deferred |
 | Slow grading recomputation/batch processing | **Not demonstrated** | Class B review; current grading worklist is Class D, not worker infrastructure |
 | Scanner outgrows a single reconciliation loop | **Not demonstrated** | Scanner-specific ownership/backlog review first |
-| Durable operational `requireQueue` capability | **Product need is live; durable runtime still open** | Class C review constrained by current `timed_sync` contract; implementation tracked by #292 |
+| Durable operational `requireQueue` capability | **Triggered / resolved** | Class C durable PostgreSQL admission runtime delivered under #292 (closed 2026-09-12); still constrained by the `timed_sync` contract |
 
 Performance triggers require measurements. Correctness/control triggers may be
 raised by a product requirement even at small scale: durability is required
@@ -126,18 +126,23 @@ because semantics demand it, not because throughput crossed a benchmark.
 
 ## Current exam-admission reality
 
-The repository currently has a legacy process-local `examQueues` Map and
-candidate queue/start gates. The current `timed_sync` contract records that
-`requireQueue=true` is product-reachable for existing timing modes but that this
-Map is non-durable, single-instance, and not an acceptable final admission
-runtime.
+`requireQueue` admission is a durable PostgreSQL runtime: membership lives in
+`exam_admissions` with a materialized `admittedAt`, a fail-closed start gate,
+atomic membership consume at attempt start, and restart-safe reconstruction
+(`exam-runtime.md` §3.1.1). The legacy process-local `examQueues` Map and the
+candidate queue/start gates that preceded it have been removed; process memory
+is not admission authority. `requireQueue=true` remains product-reachable for
+existing timing modes, and the `timed_sync` contract still records that
+admission never owns the shared deadline.
 
 Therefore:
 
-- the Map is **as-built reality**, not durable architecture authority;
-- this is a known implementation/design gap, tracked by #292;
+- the durable admission rows are **as-built reality**; the architecture
+  authority for the mechanism is the Class C contract below plus the admission
+  sections of the current architecture documentation;
+- reintroducing process-local admission state is not an acceptable fallback;
 - #292 does not itself become authority merely because it is an issue;
-- the eventual admission state machine/commands must be explicitly
+- any change to the admission state machine/commands must still be explicitly
   human-approved and recorded in a current normative decision/contract before
   implementation is treated as conformant.
 
@@ -152,7 +157,7 @@ Therefore:
 | **ADR-010 / ADR-015 — Scoped authorization** | Admin/Proctor actions on exam-control queues use current capability/resource-scope authority. Queue ownership is not authorization. |
 | **ADR-011 — Notification / Email** | Accepted focused Class A adoption: PostgreSQL outbox + asynchronous delivery. ADR-011 does not supersede ADR-003 and does not authorize a generic queue. |
 | **Current `timed_sync` semantic contract** | Current normative source for the timing/admission boundary: timing authority and admission authority are separate; admission must not change shared deadline semantics. |
-| **Issue #292** | Tracks the still-open durable `requireQueue` admission implementation/design work. It is evidence/work tracking, not authority by itself. |
+| **Issue #292** | Delivered the durable `requireQueue` admission runtime (closed 2026-09-12). It is evidence/work tracking, not authority by itself. |
 
 Later ADRs may adopt another focused Class A/B/C mechanism without superseding
 ADR-003. Supersession is required only if the project changes this
@@ -290,9 +295,9 @@ state, or failing closed until authority is restored.
 - **Deadline/heartbeat scanners:** specialized reconciliation loops; no generic
   queue adoption.
 - **Exam admission (`requireQueue`):** Class C correctness problem is real;
-  durable admission runtime is not yet complete. Current normative constraints
-  come from the `timed_sync` contract; implementation work is tracked by #292.
-- **Legacy `examQueues` Map:** known non-durable as-built gap, not acceptable
-  final admission authority.
+  the durable admission runtime is delivered (#292, closed 2026-09-12). The
+  timing/admission boundary remains governed by the `timed_sync` contract.
+- **Legacy `examQueues` Map:** removed; process-local state is not acceptable
+  admission authority.
 - **Redis-backed queue/admission:** not adopted by ADR-001; requires a separate
   per-responsibility decision.

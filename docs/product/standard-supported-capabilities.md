@@ -13,6 +13,26 @@
 > governs and the disagreement is a defect to reconcile — not a license to
 > reinterpret.
 
+> **Staleness notice (re-assessed against master `76f8b4b5`, 2027-01-02).**
+> This projection was verified against `511e6e60`. Its own stop-applying
+> condition (§1) has since fired: master now carries the unified admission
+> campaign ([#645](https://github.com/jnhu76/exam/issues/645), release `v0.0.18`;
+> ADR-030 / ADR-031 under `docs/adr/` on current master). Shipped since the
+> pinned commit: roster, provisional and federated admission, external result
+> delivery, and the answer-lease single-device capability
+> (`attempt.single_device`). The capability catalog in
+> `packages/domain/src/productCapabilities.ts` now lists 18
+> `ProductCapabilityId`s, not the 13 stated in §4 and §7. Statements below that
+> describe admission as account-based (§3), or device binding and
+> single-session enforcement as not implemented (§7, item 12), describe
+> `511e6e60`, not current master. For the lease's guarantees and limits, check
+> ADR-030 and ADR-031 under `docs/adr/` and `docs/status/implementation-status.md`
+> in the repository tree of the version you deploy (current master for this
+> notice). These paths are plain text on purpose: repository links on this page
+> are pinned to `511e6e60`, where that status file predates these capabilities.
+> The evidence matrix has **not** been re-verified for these capabilities;
+> normative sources govern where this page disagrees.
+
 **Applicable version:** master `511e6e60` (2026-10-27) — a development
 version **after** the `v0.0.10` release. Facts below are re-checked
 against that tree; this projection does **not** claim that every

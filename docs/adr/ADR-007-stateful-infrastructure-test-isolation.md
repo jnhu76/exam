@@ -58,7 +58,8 @@ The contributing factors, as evidenced in `apps/api/vitest.config.ts`,
   documented in `BUG-FLAKE-001` PR86 diagnostic matrix.
 
 Beyond PostgreSQL, the platform is on a trajectory toward more stateful
-infrastructure (see ADR-001 Redis, ADR-003 Job Queue — both Deferred today):
+infrastructure (see ADR-001 Redis, ADR-003 Job Queue — deferred at the time
+of writing; ADR-001 later adopted shared rate limiting, see its Status):
 
 - Redis presence
 - Redis rate limiting
@@ -622,6 +623,17 @@ shard 2 worker 2 -> exam_test_s2_w2
 
 Status: Deferred until Redis / Queue adoption.
 
+> **Status note (as-built, master `76f8b4b5`):** the "Redis rate limit" trigger
+> below has been met since ADR-001 adopted shared rate limiting (2026-08-08).
+> The shipped test-side handling is the Redis-gated suite rule in
+> `docs/standards/testing.md` §2 (Redis-dependent suites skip when `REDIS_URL`
+> is unset or unreachable) together with test-scope key prefixes and
+> prefix-scoped cleanup inside the suites themselves (for example
+> `apps/api/src/plugins/rateLimit.redis.test.ts`). The generic
+> `TEST_REDIS_*` / `TEST_QUEUE_*` resolver surface described below was not
+> adopted. Whether this satisfies, narrows, or leaves Phase 7 open is an owner
+> disposition; this note records facts and changes no rule.
+
 **Trigger conditions** — Phase 7 only starts when one or more of the
 following lands:
 
@@ -1012,9 +1024,11 @@ isolation design of this ADR is unchanged.
 - `docs/standards/test-flakes.md` — flake registry, including `BUG-FLAKE-001`
   through `BUG-FLAKE-004` and the PR86 / PR87 / PR88 diagnostic matrices.
 - `docs/archive/known-test-isolation-issues.md` — pre-existing isolation issues.
-- `docs/adr/ADR-001-redis.md` — Redis adoption triggers (currently Deferred).
-- `docs/adr/ADR-003-job-queue.md` — job queue adoption triggers (currently
-  Deferred).
+- `docs/adr/ADR-001-redis.md` — Redis adoption triggers (optional baseline
+  accepted; shared rate limiting adopted 2026-08-08; broader responsibilities
+  deferred).
+- `docs/adr/ADR-003-job-queue.md` — job queue adoption triggers (classification
+  policy accepted; generic platform deferred).
 - `apps/api/vitest.config.ts` — current `fileParallelism: false` and the
   Vitest `resolveConfig` semantics that make it unbypassable.
 - `packages/db/src/testIsolation.ts` — existing per-file / per-worker schema

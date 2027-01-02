@@ -11,7 +11,7 @@ Accepted
 | Date | 2026-07-26 |
 | Decision owners | jnhu76 |
 | Supersedes | — |
-| Superseded by | — |
+| Superseded by | ADR-013 — scoped: only the intentionally incomplete interruption-time policy direction (see ADR-013 Metadata); every other clause of this ADR stands |
 | Related decisions | ADR-004 (desktop, deferred), ADR-005 (exam operation state baseline), ADR-006 (exam time authority), ADR-008 (submit answer freeze barrier) |
 
 ## Context

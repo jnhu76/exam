@@ -278,7 +278,7 @@ ADR numbers are stable lookup identifiers; grouping does not renumber files.
 | [ADR-009](ADR-009-frontend-state-machine-adoption.md) | Frontend State Machine Adoption | PROPOSED | none | none |
 | [ADR-010](ADR-010-scoped-rbac-architecture.md) | Scoped RBAC Architecture | ACCEPTED, amended 2026-09-25 (DB-seeding half retired) | none | none |
 | [ADR-011](ADR-011-notification-and-email-delivery.md) | Notification Inbox and Email Delivery Architecture | ACCEPTED, amended (see also the [2026-09-06 corrective amendment](ADR-011-amendment-2026-09-06-delivery-attempt-recovery.md)) | none | none |
-| [ADR-012](ADR-012-candidate-recovery-contract.md) | Candidate Recovery Contract and Threat Model | ACCEPTED | none | none |
+| [ADR-012](ADR-012-candidate-recovery-contract.md) | Candidate Recovery Contract and Threat Model | ACCEPTED, superseded in part (interruption-time policy direction only) | none | ADR-013 (interruption-time policy direction only) |
 | [ADR-013](ADR-013-interruption-time-compensation-policy.md) | Interruption Detection and Time-Compensation Policy | ACCEPTED | ADR-012's incomplete time-policy direction | none |
 | [ADR-014](ADR-014-exam-incident-authority.md) | Exam Incident Authority | ACCEPTED | none | none |
 | [ADR-015](ADR-015-proctor-exam-scope-authority.md) | Proctor-to-Exam Resource Scope Authority | ACCEPTED | none | none |

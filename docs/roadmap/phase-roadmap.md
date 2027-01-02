@@ -244,7 +244,7 @@ site-relative `actionPath`.
 The completed MVP sequence (P4 → P5-0 → P3 → P5-N1 → P6) and its closeout
 evidence are recorded in [`docs/roadmap/current.md`](current.md) and
 [`docs/status/implementation-status.md`](../status/implementation-status.md).
-Identity lifecycle remains separate future work.
+Identity lifecycle is implemented (#297 — staff invitation, Email password reset, account lifecycle hardening; see `docs/status/implementation-status.md`).
 
 | Job | True dependency | Status |
 | --- | --- | --- |
