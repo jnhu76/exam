@@ -147,9 +147,10 @@ amendment. It is **not** Phase-2 scope and is not started here.
 - **Fairness/determinism improved for race #1** (stale snapshot): eliminated.
   The score is always consistent with the locked answer set.
 - **Race #2 (lock ordering) remains as documented, legitimate behavior.** The
-  E2E `save-submit-race.spec.ts` and the API `submitFreezeBarrier.test.ts`
-  assert the true invariants (graded + no 5xx + saves accepted-or-deterministically-rejected
-  + score consistent with final persisted answer), not a fixed `score === 100`.
+  API `submitFreezeBarrier.test.ts` asserts the true invariants (graded + no
+  5xx + saves accepted-or-deterministically-rejected + score consistent with
+  final persisted answer), not a fixed `score === 100`; the former E2E
+  `save-submit-race.spec.ts` was removed by #621 batch C (see Evidence).
 - **No contract change, no schema change, no UI/i18n change.**
 - **P0-1 (submit row lock) and P0-2 (grading transaction contract) invariants
   preserved and strengthened.**
@@ -163,5 +164,7 @@ amendment. It is **not** Phase-2 scope and is not started here.
   (`submitAttempt` uses `findByIdForUpdate`).
 - API integration test: `apps/api/src/routes/submitFreezeBarrier.test.ts`
   (real Postgres, 5+ race iterations, asserts score↔answer consistency).
-- E2E: `apps/e2e/e2e/save-submit-race.spec.ts` (asserts true invariants, not
-  fixed score).
+- E2E: the former `apps/e2e/e2e/save-submit-race.spec.ts` (asserted true
+  invariants, not a fixed score) was removed by #621 batch C (`4a91e02d`,
+  2026-09-25) as duplicate wrong-layer browser evidence; the race invariants
+  stay covered at the API level by `submitFreezeBarrier.test.ts` above.

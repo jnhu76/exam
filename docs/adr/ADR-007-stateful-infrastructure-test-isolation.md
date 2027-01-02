@@ -58,7 +58,8 @@ The contributing factors, as evidenced in `apps/api/vitest.config.ts`,
   documented in `BUG-FLAKE-001` PR86 diagnostic matrix.
 
 Beyond PostgreSQL, the platform is on a trajectory toward more stateful
-infrastructure (see ADR-001 Redis, ADR-003 Job Queue — both Deferred today):
+infrastructure (see ADR-001 Redis, ADR-003 Job Queue — deferred at the time
+of writing; ADR-001 later adopted shared rate limiting, see its Status):
 
 - Redis presence
 - Redis rate limiting
@@ -1012,9 +1013,11 @@ isolation design of this ADR is unchanged.
 - `docs/standards/test-flakes.md` — flake registry, including `BUG-FLAKE-001`
   through `BUG-FLAKE-004` and the PR86 / PR87 / PR88 diagnostic matrices.
 - `docs/archive/known-test-isolation-issues.md` — pre-existing isolation issues.
-- `docs/adr/ADR-001-redis.md` — Redis adoption triggers (currently Deferred).
-- `docs/adr/ADR-003-job-queue.md` — job queue adoption triggers (currently
-  Deferred).
+- `docs/adr/ADR-001-redis.md` — Redis adoption triggers (optional baseline
+  accepted; shared rate limiting adopted 2026-08-08; broader responsibilities
+  deferred).
+- `docs/adr/ADR-003-job-queue.md` — job queue adoption triggers (classification
+  policy accepted; generic platform deferred).
 - `apps/api/vitest.config.ts` — current `fileParallelism: false` and the
   Vitest `resolveConfig` semantics that make it unbypassable.
 - `packages/db/src/testIsolation.ts` — existing per-file / per-worker schema
