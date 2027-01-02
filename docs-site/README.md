@@ -178,7 +178,7 @@ The pilot distinguishes two facts that must never be conflated:
 | Constant | Commit | Meaning |
 | --- | --- | --- |
 | `PRODUCT_SHA` | `511e6e60` (2026-10-27) | The product-evidence commit the P1 product claims were verified against — a development state **after** the `v0.0.10` release tag (`5d005a58`). The site does not claim to describe the published `v0.0.10` contract. |
-| `DOCS_SHA` | `41aa147c` | The commit that actually contains the canonical documents (the P1 documentation commit — a single-parent commit, not a merge). `docs/product/**` and `docs/guides/**` do not exist at `PRODUCT_SHA`. |
+| `DOCS_SHA` | `414f5c51` (illustrative — the authoritative value is the constant in `docs-site/shared/version.mjs`; this table may lag pin updates) | The commit that actually contains the canonical documents (the P1 documentation commit — a single-parent commit, not a merge). `docs/product/**` and `docs/guides/**` do not exist at `PRODUCT_SHA`. |
 
 Both live in `docs-site/shared/version.mjs`, which the build scripts, config, and
 banner import. The projection refuses to build when a canonical file in the

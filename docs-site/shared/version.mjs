@@ -12,7 +12,7 @@
  * theme, so it must stay dependency-free.
  */
 export const PRODUCT_SHA = "511e6e60dd332f376f15ea0326f95fcefddaeb84";
-export const DOCS_SHA = "9cac9481b1ac381ac1adf1c7977816e4529d045f";
+export const DOCS_SHA = "414f5c51ed96b7e71059278ddb2dc579c884e457";
 
 export const PRODUCT_SHA_SHORT = PRODUCT_SHA.slice(0, 8);
 export const DOCS_SHA_SHORT = DOCS_SHA.slice(0, 8);
