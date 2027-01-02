@@ -623,6 +623,17 @@ shard 2 worker 2 -> exam_test_s2_w2
 
 Status: Deferred until Redis / Queue adoption.
 
+> **Status note (as-built, master `76f8b4b5`):** the "Redis rate limit" trigger
+> below has been met since ADR-001 adopted shared rate limiting (2026-08-08).
+> The shipped test-side handling is the Redis-gated suite rule in
+> `docs/standards/testing.md` §2 (Redis-dependent suites skip when `REDIS_URL`
+> is unset or unreachable) together with test-scope key prefixes and
+> prefix-scoped cleanup inside the suites themselves (for example
+> `apps/api/src/plugins/rateLimit.redis.test.ts`). The generic
+> `TEST_REDIS_*` / `TEST_QUEUE_*` resolver surface described below was not
+> adopted. Whether this satisfies, narrows, or leaves Phase 7 open is an owner
+> disposition; this note records facts and changes no rule.
+
 **Trigger conditions** — Phase 7 only starts when one or more of the
 following lands:
 
