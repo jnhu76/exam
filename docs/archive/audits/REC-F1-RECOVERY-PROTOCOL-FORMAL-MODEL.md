@@ -1,8 +1,8 @@
 # REC-F1 — Recovery Protocol Formal Model (Implementation Closeout)
 
 Authority: `docs/adr/ADR-012-candidate-recovery-contract.md` (binding).
-Model: [`formal/tla/recovery/RecoveryProtocol.tla`](../../formal/tla/recovery/RecoveryProtocol.tla).
-Runner: [`scripts/formal/run-recovery-tlc.mjs`](../../scripts/formal/run-recovery-tlc.mjs).
+Model: [`formal/tla/recovery/RecoveryProtocol.tla`](../../../formal/tla/recovery/RecoveryProtocol.tla).
+Runner: [`scripts/formal/run-recovery-tlc.mjs`](../../../scripts/formal/run-recovery-tlc.mjs).
 
 ## Status
 

@@ -124,11 +124,11 @@ A00  API Contract Constitution + Endpoint Inventory
 
 ## 权威顺序
 
-1. [`docs/SPEC.md`](../../SPEC.md) 的不变原则
+1. [`docs/SPEC.md`](../../../../SPEC.md) 的不变原则
 2. 已批准的 Phase 计划和 endpoint contract
 3. `packages/contracts` 中实施后的 schema
 4. 路由实现与自动化测试
-5. [`docs/api/reference.md`](../../api/reference.md) 的历史参考
+5. [`docs/api/reference.md`](https://github.com/jnhu76/exam/blob/f777c5ae98e44e60ccf64fd89e56c7134f8e18c2/docs/api/reference.md) 的历史参考
 
 当前代码与本文档中的目标 contract 不一致时，不代表应在本次文档 Job 中修改代码；
 应记录到对应迁移 Job，实施时再同步 contract、路由、测试、OpenAPI 和前端 client。

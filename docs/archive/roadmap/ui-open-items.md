@@ -2,10 +2,10 @@
 
 > **Status: superseded as an executable backlog (2026-08-14).** The unfinished
 > frontend visual-authority migration work is now tracked by GitHub Issues —
-> see [`post-mvp-issues.md`](post-mvp-issues.md) (UI section). For the as-built
-> UI system, see [`docs/standards/ui-system.md`](../standards/ui-system.md);
+> see [`post-mvp-issues.md`](../../roadmap/post-mvp-issues.md) (UI section). For the as-built
+> UI system, see [`docs/standards/ui-system.md`](../../standards/ui-system.md);
 > for the frontend architecture, see
-> [`docs/architecture/frontend.md`](../architecture/frontend.md).
+> [`docs/architecture/frontend.md`](../../architecture/frontend.md).
 
 | Workstream | Issue | Notes |
 | --- | --- | --- |

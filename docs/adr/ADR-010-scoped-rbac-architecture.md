@@ -1,4 +1,4 @@
-# ADR — Phase 3 Scoped RBAC Architecture
+# ADR-010 — Phase 3 Scoped RBAC Architecture
 
 > **Type:** Large Design Job / Grillme / ADR (documentation only)
 > **Phase:** Phase 3 Pre-Implementation

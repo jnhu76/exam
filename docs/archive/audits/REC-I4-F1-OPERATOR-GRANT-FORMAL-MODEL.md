@@ -1,8 +1,8 @@
 # REC-I4-F1 — Operator Grant Formal Model (Implementation Closeout)
 
 Authority: `docs/adr/ADR-013-interruption-time-compensation-policy.md`.
-Models: [`formal/tla/operator-grant/`](../../formal/tla/operator-grant/).
-Runner: [`scripts/formal/run-operator-grant-tlc.mjs`](../../scripts/formal/run-operator-grant-tlc.mjs).
+Models: [`formal/tla/operator-grant/`](../../../formal/tla/operator-grant/).
+Runner: [`scripts/formal/run-operator-grant-tlc.mjs`](../../../scripts/formal/run-operator-grant-tlc.mjs).
 
 ## Status
 

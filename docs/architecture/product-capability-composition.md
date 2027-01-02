@@ -412,8 +412,10 @@ optional integrity provider
 signed result delivery
 ```
 
-这是目标组合，不是当前已交付能力。identity/session/federation/result integration 由
-#645 独立冻结与实现。
+这是目标组合，不是当前已交付的预设组合。构成块 identity/session/federation/result
+integration 由 #645 独立冻结与实现；其中 `admission.federated` 与
+`integration.external_result` 已作为能力交付，但本节的完整联邦企业认证预设组合及其
+默认值尚未交付（参见 `docs/status/implementation-status.md` 与 ADR-031）。
 
 ### 11.5 Local exam room
 

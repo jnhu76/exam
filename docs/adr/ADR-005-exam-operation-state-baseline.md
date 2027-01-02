@@ -74,10 +74,11 @@ events** in one place. Phase 2B/2C jobs then implement slices of it.
 
 ### Related decisions (referenced, **not modified**)
 
-ADR-001/002/003/004 (Redis, WS/SSE, Job Queue, Desktop) remain `Deferred` and
-orthogonal. This baseline adds no Redis, no WS/SSE, no queue; admin close/
-extend are synchronous HTTP writes; auto-close runs on the existing in-process
-scanner.
+ADR-001/002/003/004 (Redis, WS/SSE, Job Queue, Desktop) were `Deferred` at
+this baseline (ADR-001 and ADR-003 are now `ACCEPTED` for their stated scopes;
+ADR-002 and ADR-004 remain `Deferred`) and orthogonal. This baseline itself
+adds no Redis, no WS/SSE, no queue; admin close/extend are synchronous HTTP
+writes; auto-close runs on the existing in-process scanner.
 
 ## Decision
 
@@ -626,7 +627,8 @@ attempts (P2C-J2) so `close` can then succeed.
 - Negative: `close` requires active attempts to be resolved first — admins
   cannot end an exam with live candidates without force-submit (P2C-J2) or
   waiting for the scanner. This is intentional and documented.
-- Neutral: ADR-001..004 stay `Deferred`; this baseline is HTTP-polling +
+- Neutral: ADR-001..004 were `Deferred` at this baseline (ADR-001 and ADR-003
+  are now `ACCEPTED` for their stated scopes); this baseline is HTTP-polling +
   synchronous writes + DB-backed scanner, consistent with single-instance
   Phase 2.
 

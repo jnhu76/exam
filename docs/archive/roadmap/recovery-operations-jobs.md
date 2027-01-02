@@ -3,7 +3,7 @@
 <!-- markdownlint-disable MD024 -->
 
 > Status: **HISTORICAL — not an executable backlog.** Remaining executable
-> work is Issue-owned ([`post-mvp-issues.md`](post-mvp-issues.md)); closed
+> work is Issue-owned ([`post-mvp-issues.md`](../../roadmap/post-mvp-issues.md)); closed
 > milestone documents are not an executable backlog (P7 final program
 > closeout rule). Recorded job dispositions: J1 CLOSED; J2 CLOSED (ADR-014 ACCEPTED);
 > J3 REC-I6-I1-INCIDENT-PERSISTENCE-COMMANDS **CLOSED** (PR #242 merged);
@@ -174,7 +174,7 @@ Remaining dependencies handed forward (status as of the J4-I1 merge):
 
 The full contract, request/response examples, invariants, acceptance, and test
 inventory are owned by the closeout audit, OpenAPI, and
-[`docs/contracts/api-reference.md`](../contracts/api-reference.md).
+[`docs/contracts/api-reference.md`](../../contracts/api-reference.md).
 
 ---
 
@@ -186,8 +186,8 @@ ADR-014 was accepted on 2026-08-01.
 
 Authority:
 
-- [`ADR-014-exam-incident-authority.md`](../adr/ADR-014-exam-incident-authority.md) (ACCEPTED)
-- [`incident-authority.md`](../architecture/exam-system/incident-authority.md) (Admin runtime IMPLEMENTED — J3 CLOSED, PR #242)
+- [`ADR-014-exam-incident-authority.md`](../../adr/ADR-014-exam-incident-authority.md) (ACCEPTED)
+- [`incident-authority.md`](../../architecture/exam-system/incident-authority.md) (Admin runtime IMPLEMENTED — J3 CLOSED, PR #242)
 - [`REC-I6-R0-INCIDENT-AUTHORITY-REALITY-AUDIT.md`](../audits/REC-I6-R0-INCIDENT-AUTHORITY-REALITY-AUDIT.md) (baseline)
 
 ## Purpose
@@ -378,9 +378,9 @@ before R0 acceptance.** After acceptance, the runtime job is
 `M11-PROCTOR-EXAM-ASSIGNMENTS` (J4-I1).
 
 The sections below are the pre-ADR planning sketch; where they differ from
-[`ADR-014-exam-incident-authority.md`](../adr/ADR-014-exam-incident-authority.md)
+[`ADR-014-exam-incident-authority.md`](../../adr/ADR-014-exam-incident-authority.md)
 (§12–§14 persistence/API/migration, §18 decomposition) and
-[`incident-authority.md`](../architecture/exam-system/incident-authority.md),
+[`incident-authority.md`](../../architecture/exam-system/incident-authority.md),
 the ADR and architecture document win.
 
 ## Purpose
@@ -565,7 +565,7 @@ Every command records:
 ## 6. J4 — M11 Proctor-to-Exam Scope Minimum
 
 > **J4-R0 (design contract) is CLOSED.** ADR-015
-> ([`docs/adr/ADR-015-proctor-exam-scope-authority.md`](../adr/ADR-015-proctor-exam-scope-authority.md))
+> ([`docs/adr/ADR-015-proctor-exam-scope-authority.md`](../../adr/ADR-015-proctor-exam-scope-authority.md))
 > is **Accepted** (2026-08-02, PR #245) and is the binding authority
 > contract. Reality audit:
 > [`M11-R0-PROCTOR-EXAM-SCOPE-REALITY-AUDIT.md`](../audits/M11-R0-PROCTOR-EXAM-SCOPE-REALITY-AUDIT.md).
@@ -925,7 +925,7 @@ Do not block J6 on Redis presence or Pub/Sub.
 > | System incidents | DEFERRED_TO_ISSUE — Issue #304 (a specific owner, not a catch-all for the rest of J7) |
 >
 > Remaining executable work is Issue-owned (see
-> [`post-mvp-issues.md`](post-mvp-issues.md)); do not re-activate J7 from
+> [`post-mvp-issues.md`](../../roadmap/post-mvp-issues.md)); do not re-activate J7 from
 > this historical plan.
 
 ## Purpose

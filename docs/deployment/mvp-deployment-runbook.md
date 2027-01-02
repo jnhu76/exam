@@ -1286,7 +1286,7 @@ and §24 (deferred capabilities). Highlights:
 - Email bodies render through per-flow pure zh-CN renderer functions (#300);
   a generic template engine and multi-locale backend i18n are NOT implemented
   (by design — see ADR-011 §24).
-- Generic final-answer submit barrier — ADR-008 Option D (answer-type-independent) NOT implemented and NOT planned: #302 closed not_planned / superseded (normal-submit correctness is owned by the pre-submit flush plus the server-side locked submit/freeze path).
+- Generic final-answer submit barrier — ADR-008 Option D (answer-type-independent) NOT implemented and NOT planned: #302 closed not_planned / superseded (normal-submit correctness is owned by the pre-submit flush plus the server-side locked submit/freeze path). The separate Exam 2.0 confirmation-barrier work (#1173, OPEN) is tracked independently.
 - Live backup validation (pg_dump/restore) was not executed in the P6 audit;
   this runbook documents the supported procedure. Validate on first
   production deploy.

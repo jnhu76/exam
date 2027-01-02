@@ -26,13 +26,13 @@ roadmap/status surface and hands the next authority contract to J4-R0.
 
 ## Authority
 
-- [ADR-014 — Exam Incident Authority](../adr/ADR-014-exam-incident-authority.md):
+- [ADR-014 — Exam Incident Authority](../../adr/ADR-014-exam-incident-authority.md):
   **ACCEPTED** (2026-08-01). The Incident runtime follows ADR-014.
 - No ADR-014 semantics were changed during implementation. The frozen contract
   (aggregate, lifecycle, command inventory, permission matrix, transaction
   boundaries, idempotency, scope quadruple, link model) shipped as-specified.
 - Architecture projection:
-  [`docs/architecture/exam-system/incident-authority.md`](../architecture/exam-system/incident-authority.md).
+  [`docs/architecture/exam-system/incident-authority.md`](../../architecture/exam-system/incident-authority.md).
 
 ## Implemented scope
 
@@ -120,7 +120,7 @@ PR #242 verification (summarized; not the full log):
   tooling under ADR-014 §14).
 
 The PR-242 flake root cause and closeout is recorded in
-[`docs/standards/test-flakes.md`](../standards/test-flakes.md)
+[`docs/standards/test-flakes.md`](../../standards/test-flakes.md)
 (advisory-lock database scope + time-based concurrency sync, 2026-08-01).
 
 ## Roadmap handoff

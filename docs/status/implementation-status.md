@@ -133,7 +133,8 @@ The authorization **infrastructure** is live (not "not started"):
   the generic ADR-008 final-answer submit barrier (answer-type-independent) is
   historical: **#302** is closed not planned / superseded, and normal-submit
   correctness is owned by the pre-submit flush plus the server-side locked
-  submit/freeze path.
+  submit/freeze path. The separate Exam 2.0 confirmation-barrier work
+  (#1173, OPEN) is tracked independently; #302 does not settle it.
 - ✅ Candidate answering runtime (P0 CLOSED): all MVP question types render,
   save/restore/submit; `deriveTakeExamView` pure function + transient reducer.
 - ✅ Manual grading closeout (P1 CLOSED): grader views frozen submitted answers,
@@ -240,7 +241,9 @@ notification onto the now-stable result-publication transaction (P5-N1).
   accepted/current. In this answer/content family there is no remaining
   submit-barrier follow-up: the generic ADR-008 Option-D barrier (**#302**) is
   closed not planned / superseded; normal-submit correctness is owned by the
-  pre-submit flush plus the server-side locked submit/freeze path.
+  pre-submit flush plus the server-side locked submit/freeze path. The
+  separate Exam 2.0 confirmation-barrier work (#1173, OPEN) is tracked
+  independently.
 
 ## Product capability composition (#678 / ADR-022): 🟡 PHASE 3 PARTIAL — STATIC MINIMAL CEILING + STARTUP PREFLIGHT DELIVERED
 

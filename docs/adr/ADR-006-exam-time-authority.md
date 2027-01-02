@@ -172,8 +172,9 @@ Audit placement and durability are binding and closed by the corrective below.
 - Negative: business paths must thread `now` explicitly — slightly more
   verbose than reading the wall clock inline. This is intentional and required
   for determinism.
-- Neutral: ADR-001..004 stay `Deferred`; this baseline is synchronous HTTP +
-  in-process scanner + DB-backed state, consistent with single-instance
+- Neutral: ADR-001..004 were `Deferred` at this baseline (ADR-001 and ADR-003
+  are now `ACCEPTED` for their stated scopes); this baseline is synchronous
+  HTTP + in-process scanner + DB-backed state, consistent with single-instance
   Phase 2.
 
 ## Audit contract proportionality corrective (2026-07-21)
@@ -375,17 +376,18 @@ waives re-validation: every retry must re-check the current authoritative
 state before deciding.
 
 As-built scope note (current state): start / save / submit / restore capture
-`C(o)` once at handler entry, outside the transaction, so retries reuse it;
-the deadline scanner captures once per tick and threads it through every
-candidate transaction. `GET /candidate/attempts/:attemptId/take` is a
-command-style GET that currently samples the reconciliation instant INSIDE its
-transaction callback (re-sampled on retry) and samples a second time for the
-snapshot's `serverNow`. That deviation from the capture-once rule is an OPEN
-decision recorded as a blocked decision in the #961 fix PR: no accepted
-contract determines whether a command-style GET's observation instant
-(`serverNow`) must equal its command instant, and either unification direction
-changes candidate-visible timing, so it must not be resolved by
-implementation drift.
+`C(o)` once at handler entry, outside the transaction, so retries reuse it.
+`GET /candidate/attempts/:attemptId/take` is a command-style GET that also
+captures its command instant once at handler entry, outside its reconciliation
+transaction, so retries reuse it; after that transaction it samples a second
+instant for the snapshot's `serverNow` (and derived `isEditable`/`canSubmit`).
+The deadline scanner captures once per tick and threads it through every
+candidate transaction. The take endpoint therefore reads the authority clock
+twice per request; whether a command-style GET's observation instant
+(`serverNow`) must equal its command instant is an OPEN decision recorded as a
+blocked decision in the #961 fix PR: no accepted contract determines it, and
+either unification direction changes candidate-visible timing, so it must not
+be resolved by implementation drift.
 
 ### Deadline eligibility (`C(o)` vs `D`)
 
