@@ -27,7 +27,7 @@ has one authority:
 | Engineering and verification policy | [`docs/standards/`](standards/) and executable repository gates |
 | Current implementation state | [`docs/status/`](status/) plus as-built code/test evidence |
 | Phase boundaries | [`docs/roadmap/phase-roadmap.md`](roadmap/phase-roadmap.md) |
-| Current backlog sequencing / disposition | Specifically authorized **OPEN** GitHub Issue selected for that work. [#739](https://github.com/jnhu76/exam/issues/739) and [#812](https://github.com/jnhu76/exam/issues/812) are **closed** (completed 2026-10-25; PRs #814/#815/#816/#818 merged), so neither designates the current queue, and there is no universal successor to #584. This index does not maintain a live OPEN-Issue tracker: the authorized Issue itself is the contract. |
+| Current backlog sequencing / disposition | Specifically authorized **OPEN** GitHub Issue and its adopted parent ordering. Use the [work index](roadmap/post-mvp-issues.md) for navigation. |
 | Current task scope / acceptance / non-goals | That same OPEN Issue plus any explicitly adopted parent ordering |
 | Historical evidence | [`docs/archive/`](archive/), Git, closed Issues, and merged PRs |
 
@@ -51,7 +51,7 @@ guidance.
 | [`roadmap/phase-roadmap.md`](roadmap/phase-roadmap.md) | Stable phase boundaries and acceptance scope |
 | [`roadmap/current.md`](roadmap/current.md) | Phase-level status summary; intentionally does not duplicate the live Issue queue |
 | [`roadmap/post-mvp-issues.md`](roadmap/post-mvp-issues.md) | Coarse Issue index; live state and ordering remain on GitHub |
-| GitHub Issue [#584](https://github.com/jnhu76/exam/issues/584) | **Closed historical roadmap**: bounded post-#550 decisions, with NOT_PROVEN residuals; not current execution authority. Future High-Assurance is separately gated by [#293](https://github.com/jnhu76/exam/issues/293). |
+| [`design/exam-2.md`](design/exam-2.md) | **PROPOSED** Exam 2.0 behavior, acceptance scenarios and optional capability boundaries |
 
 ### Architecture (current implemented design)
 
@@ -122,19 +122,15 @@ representability, and stored reserved values cannot silently redefine it.
 | Document | Purpose |
 | --- | --- |
 | [`adr/README.md`](adr/README.md) | ADR index — status, supersession, numbering |
-| [`adr/ADR-001-redis.md`](adr/ADR-001-redis.md) … [`ADR-030-candidate-identity-and-answer-lease-takeover.md`](adr/ADR-030-candidate-identity-and-answer-lease-takeover.md) | Formal architecture decisions |
+| [`adr/ADR-001-redis.md`](adr/ADR-001-redis.md) … [`ADR-031-provisional-and-federated-admission.md`](adr/ADR-031-provisional-and-federated-admission.md) | Formal architecture decisions |
 
 Product capability composition: [`architecture/product-capability-composition.md`](architecture/product-capability-composition.md)
 — adopted by [ADR-022](adr/ADR-022-product-capability-composition.md), tracked by
 [#678](https://github.com/jnhu76/exam/issues/678).
 
-- Phase 1 (implemented): closed Standard catalog, pure fail-closed resolver,
-  single server composition root, and read-only projection through
-  `GET /api/system/public-config`.
-- Phase 2 (not implemented): authoritative server-side write guards.
-- Phase 3 (not implemented): Minimal runtime.
-- Phase 4 (not implemented): persisted deployment configuration with
-  revision/CAS.
+For implemented guards, the static Minimal ceiling and startup preflight,
+see [implementation status](status/implementation-status.md). Consult the
+composition specification for the scope of each guard.
 
 The projection is deployment availability only; it does not grant actor
 Permissions, change exam policy, or revoke accepted obligations.
@@ -229,16 +225,6 @@ See also the root [`DESIGN.md`](../DESIGN.md) and [`AGENTS.md`](../AGENTS.md).
 implementation reports, closeouts, and superseded backlogs. Current documents
 may cite archived files as evidence, but archived material is never the current
 authority for implementation.
-
-Representative records:
-
-| Document | Historical role |
-| --- | --- |
-| [`archive/roadmap/phase3-open-items.md`](archive/roadmap/phase3-open-items.md) | Superseded Phase 3 execution inventory |
-| [`archive/roadmap/P7-system-readiness-and-exam-modes.md`](archive/roadmap/P7-system-readiness-and-exam-modes.md) | Closed P7 planning record |
-| [`archive/roadmap/ui-open-items.md`](archive/roadmap/ui-open-items.md) | Superseded UI migration inventory |
-| [`archive/audits/P7-FINAL-PROGRAM-CLOSEOUT.md`](archive/audits/P7-FINAL-PROGRAM-CLOSEOUT.md) | P7 final closeout evidence |
-| [`archive/audits/REC-I4-R0-INTERRUPTION-TIME-POLICY.md`](archive/audits/REC-I4-R0-INTERRUPTION-TIME-POLICY.md) | Recovery runtime reality evidence at its audit baseline |
 
 For archive semantics and directory taxonomy, see
 [`archive/README.md`](archive/README.md).

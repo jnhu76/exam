@@ -1,4 +1,4 @@
-# ADR-028 — 采用 OpenTelemetry 作为 V1 技术遥测标准（默认 Off、有界启用）
+# [REJECTED] ADR-028 — 采用 OpenTelemetry 作为 V1 技术遥测标准（默认 Off、有界启用）
 
 ## Status
 
@@ -7,7 +7,7 @@
 - 基线：[W0.1 冻结的 origin/master](https://github.com/jnhu76/exam/commit/2d38f69881d622661e0bbfbaab7874aacda8b01b)（`2d38f69881d622661e0bbfbaab7874aacda8b01b`）
 - Decision owners: project Owner（接受、生产启用分别裁决）
 - Supersedes: none（本 ADR 不整体取代任何 ADR；本 ADR 被拒绝时，其拟议限缩从未生效；既有权威按各自已接受的修订与部分取代关系继续有效）
-- Successor direction: [ADR-029](ADR-029-exam-native-observability.md)（PROPOSED — Exam Native Observability: Incremental Enhancement of Existing Facilities）
+- Successor direction: [ADR-029](../../adr/ADR-029-exam-native-observability.md)（PROPOSED — Exam Native Observability: Incremental Enhancement of Existing Facilities）
 - 原拟对既有权威的限缩（prospective，**仅在本 ADR 被 ACCEPTED 时生效**；本 ADR 已 REJECTED，以下限缩**从未生效**）：
   - **ADR-018** 的 Explicit anti-goals 段（"OpenTelemetry collectors, log shipping … Each would require its own ADR"）：本 ADR 曾拟作为该段要求的"own ADR"。ADR-018 的 D2（六不变量）、D3（语义分类）、D4（关联方向与业务细节边界）、D6（基础设施执行在窗口外、归 Host 运维）、D7（逐数据源 ADR）**继续完全有效**。本 ADR 不触碰 ADR-018 已被 ADR-023 supersede 的 backup/restore-readiness/ops-policy 部分。
   - **#921**（CLOSED，2026-11-12 scope 注记，历史裁决 NO_GO_NOW）：曾拟限缩为「#964 授权范围内的应用侧 OTel 插桩、可选 OTLP 导出、独立 Drizzle/Postgres.js 插桩包」不受 NO_GO 约束；原历史决策文本与裁决记录留档不删改。该限缩未生效。

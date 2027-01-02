@@ -26,7 +26,7 @@ dependency is introduced.
 > **V1 boundary note (ADR-028 REJECTED 2026-11-16).** The non-goals above
 > describe the binding contract and remain in force. The proposed V1
 > OpenTelemetry technical telemetry standard
-> ([ADR-028](../adr/ADR-028-opentelemetry-technical-telemetry.md)) was
+> ([ADR-028](../archive/adr/ADR-028-opentelemetry-technical-telemetry.md)) was
 > **REJECTED** by Owner decision after the #964 W1–W7 implementation failed
 > to satisfy the production enablement gate. In WSL2 exploratory measurements,
 > H2 On/no-export CPU median overhead was ≈ +3.91% (inconclusive against the
