@@ -16,7 +16,7 @@
 3. [Time / Async Testing Contract](#3-time--async-testing-contract)
 4. [E2E Contract](#4-e2e-contract)
 5. [Local Test Matrix](#5-local-test-matrix)
-6. [CI E2E Test Matrix](#6-ci-e2e-test矩阵)
+6. [CI E2E Test Matrix](#6-ci-e2e-测试矩阵)
 7. [Verification Checklist](#7-verification-checklist)
 
 ---
