@@ -472,7 +472,7 @@ The `notifications` table (`pg.ts`), the notification repo/service, and the Inbo
 | Paper | **Implicit/embedded** | Composition is `exam.questionSnapshot` |
 | Result | **Projection** | No table; computed from attempt + exam |
 | Notification | **IMPLEMENTED** | `notifications` table + repo/service; live types: `result_published`, `exam_assigned` |
-| ExamRoom | **NOT IMPLEMENTED** | Phase 2 planned |
+| ExamRoom | **NOT IMPLEMENTED** | — |
 | QuestionVersion | **NOT IMPLEMENTED** | Snapshots serve this role |
 | Incident | **IMPLEMENTED (J3, CLOSED — PR #242 merged)** | ADR-014 (ACCEPTED) froze the aggregate, lifecycle, and relationships; J3 (`REC-I6-I1-INCIDENT-PERSISTENCE-COMMANDS`) implements the tables, commands, Admin API, and audit; see [incident-authority.md](./incident-authority.md). Proctor scope (J4/M11, ADR-015 §13), the Recovery Center UIs (J5/J6, #303), and system-generated incidents (#304) are IMPLEMENTED |
 

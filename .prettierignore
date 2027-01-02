@@ -3,7 +3,6 @@ apps/web/public/fonts/
 apps/e2e/test-results/
 apps/e2e/playwright-report/
 apps/e2e/blob-report/
-docs/SPEC.md
 pnpm-lock.yaml
 coverage/
 *.md

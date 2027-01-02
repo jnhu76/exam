@@ -6,6 +6,11 @@
 
 ## Context
 
+> **Context snapshot note (2027-01-02):** Implementation-size figures in this
+> section describe the landscape when this ADR was drafted. The proposal
+> remains PROPOSED and not adopted; re-measure current files before relying on
+> these numbers.
+
 The exam platform frontend currently manages all state through manual
 `useState` / `useEffect` / `useRef` orchestration with no formal state machine
 modeling. The frontend audit (`docs/archive/phase3/frontend-state-machine-audit.md`)

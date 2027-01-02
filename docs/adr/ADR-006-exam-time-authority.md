@@ -172,8 +172,9 @@ Audit placement and durability are binding and closed by the corrective below.
 - Negative: business paths must thread `now` explicitly — slightly more
   verbose than reading the wall clock inline. This is intentional and required
   for determinism.
-- Neutral: ADR-001..004 stay `Deferred`; this baseline is synchronous HTTP +
-  in-process scanner + DB-backed state, consistent with single-instance
+- Neutral: ADR-001..004 were `Deferred` at this baseline (ADR-001 and ADR-003
+  are now `ACCEPTED` for their stated scopes); this baseline is synchronous
+  HTTP + in-process scanner + DB-backed state, consistent with single-instance
   Phase 2.
 
 ## Audit contract proportionality corrective (2026-07-21)
