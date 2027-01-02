@@ -26,7 +26,13 @@
 | 工程规范 | [`docs/standards/`](../standards/) |
 | 当前实现状态 | [`docs/status/`](../status/) |
 | 阶段边界与当前路线 | [`docs/roadmap/`](../roadmap/) |
-| 当前执行顺序 | GitHub active roadmap Issue（当前由 `docs/README.md` 指向） |
+| 当前执行顺序 | 明确授权的开放 Issue 及其采纳的父票顺序 |
+
+## 重构前资料
+
+- [旧路线图、ADR 维护顺序与自适应降级草案](roadmap/exam-pre-redesign.md)
+- [ADR-028 已否决的 OpenTelemetry 方案](adr/ADR-028-opentelemetry-technical-telemetry.md)。编号保留，不作为实施依据。
+- 架构审计从 [#1131](https://github.com/jnhu76/exam/issues/1131)、[#1150](https://github.com/jnhu76/exam/issues/1150) 查起。补证记录见 [#1164](https://github.com/jnhu76/exam/issues/1164)。查找后续任务请返回[工作索引](../roadmap/post-mvp-issues.md)。
 
 ## 目录结构
 

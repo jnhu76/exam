@@ -6,7 +6,21 @@
 
 This README is the **global navigation and governance map** for the ADR corpus.
 An individual ADR owns one primary decision; this file explains how ADRs are
-grouped, how they relate, and in what order the corpus is being cleaned up.
+grouped, how they relate, and which clauses still apply.
+
+## Reading current decisions
+
+Start with the relevant ACCEPTED clauses and their explicit amendments.
+For answer recovery, read ADR-012 and ADR-030 with ADR-006, ADR-008 and
+ADR-021. For admission, include ADR-031. ADR-008 retains the freeze barrier.
+Its obsolete storage and grading scope does not override ADR-021.
+For operations, read ADR-017 revision 5 and the remaining ADR-018 scope
+with ADR-023.
+
+PROPOSED and DEFERRED records explain decision gates. Consult them only for
+the relevant proposal. Rejected records live in the archive. The numeric
+index retains their IDs and links for provenance. Partial supersession
+does not retire a whole decision.
 
 ## Document roles
 
@@ -14,7 +28,7 @@ Use the documents for different jobs:
 
 | Document | Owns |
 | --- | --- |
-| `docs/adr/README.md` | Global ADR map, status vocabulary, authority precedence, relationship vocabulary, review order |
+| `docs/adr/README.md` | Global ADR map, status vocabulary, authority precedence, relationship vocabulary, reading paths |
 | Individual ADR | One primary architecture decision, its invariants, consequences, and explicit relationships |
 | `docs/architecture/` / contracts / SPEC | Current whole-system normative explanation |
 | Issues / roadmaps / plans | Work tracking and implementation sequencing |
@@ -108,12 +122,11 @@ Architecture decisions
 |
 +-- A. Platform & runtime foundations
 |   +-- ADR-001 Redis / optional infrastructure
-|   +-- ADR-002 real-time transport
+|   +-- ADR-002 real-time transport (DEFERRED)
 |   +-- ADR-003 async / queue classification
-|   +-- ADR-004 desktop runtime
+|   +-- ADR-004 desktop runtime (DEFERRED)
 |   +-- ADR-025 HTTP request correlation identity
-|   +-- ADR-028 OpenTelemetry technical telemetry (REJECTED)
-|   +-- ADR-029 Exam native observability (incremental enhancement of existing facilities)
+|   +-- ADR-029 Exam native observability (incremental enhancement of existing facilities) (PROPOSED)
 |   `-- ADR-007 stateful-infrastructure test isolation
 |
 +-- B. Exam execution & correctness core
@@ -138,9 +151,9 @@ Architecture decisions
 |   `-- ADR-031 provisional & federated admission + external result integration (ACCEPTED)
 |
 +-- E. Application, client & content evolution
-|   +-- ADR-009 frontend state-machine adoption
+|   +-- ADR-009 frontend state-machine adoption (PROPOSED)
 |   +-- ADR-011 notification / email delivery
-|   +-- ADR-016 future offline-resilient client
+|   +-- ADR-016 future offline-resilient client (DEFERRED)
 |   `-- ADR-019 content document model
 |
 `-- F. Product composition
@@ -165,7 +178,6 @@ exam-domain truth.
 | [ADR-004](ADR-004-desktop-electron.md) | Optional Desktop/Electron runtime adoption | DEFERRED |
 | [ADR-007](ADR-007-stateful-infrastructure-test-isolation.md) | Stateful infrastructure test isolation/lifecycle | ACCEPTED core; later work partly deferred |
 | [ADR-025](ADR-025-http-request-correlation-identity.md) | HTTP request correlation identity (server-generated UUIDv4 request id) | ACCEPTED, amended (2026-11-08: x-request-id response header, #865) |
-| [ADR-028](ADR-028-opentelemetry-technical-telemetry.md) | OpenTelemetry technical telemetry standard (default Off, bounded opt-in) | REJECTED (2026-11-16: H4 CPU showed strong over-budget evidence but the formal verdict was UNKNOWN, no configuration passed enablement gates, and deployment complexity was considered disproportionate; native facilities remain authoritative; research evidence archived at tag `archive/pr996-otel-research`) |
 | [ADR-029](ADR-029-exam-native-observability.md) | Exam Native Observability — incremental enhancement of existing facilities (Pino/requestId/audit/diagnostics/retry-logger; research questions for cross-layer latency, transaction/statement and background causality, bounded metrics) | PROPOSED |
 
 ### B. Exam execution & correctness core
@@ -217,28 +229,6 @@ unrelated ADR cleanup.
 | --- | --- | --- |
 | [ADR-022](ADR-022-product-capability-composition.md) | Bounded product capability composition and Minimal/Standard presets over one Exam semantic kernel | ACCEPTED |
 
-## ADR review and optimization order
-
-Review order is a **maintenance strategy**, not authority precedence. Prefer
-low-coupling decisions first so difficult correctness work is not mixed with
-basic documentation cleanup.
-
-```text
-1. README / global governance map
-2. ADR-001..004 foundation subset                 <- first convergence group
-3. ADR-007 and other remaining foundation details
-4. Authorization / operations + client/content groups
-5. Recovery / incident / proctoring group
-6. Exam execution & correctness core (005/006/008) <- intentionally later
-7. Reconcile relationships within each group
-8. Reconcile cross-group dependency/conflict graph
-9. Only then consider splitting, merging, or adding new root ADRs
-```
-
-The first foundation subset (ADR-001..004) is tracked by issue #471. ADR-007 is
-in the same architectural group but is **not** implied to be reviewed merely
-because 001..004 are converged.
-
 ## Optimization rules
 
 1. **One ADR, one primary decision.** Do not grow a mega-ADR merely because a
@@ -266,7 +256,7 @@ These paths are navigation only:
 - **Proctor intervention:** ADR-010 -> ADR-015, then the relevant exam/time/
   recovery ADRs.
 - **Operations:** ADR-010 -> ADR-017 -> ADR-018 -> ADR-023.
-- **Client/content:** ADR-009 / ADR-016 / ADR-019 according to the capability;
+- **Client/content:** ADR-019 for content. ADR-009 is proposed and ADR-016 deferred.
   ADR-011 owns current notification/delivery specialization.
 - **Product composition:** ADR-021 -> ADR-022, then consult ADR-010/019 and the
   relevant capability-specific authority.
@@ -292,7 +282,6 @@ ADR numbers are stable lookup identifiers; grouping does not renumber files.
 | [ADR-013](ADR-013-interruption-time-compensation-policy.md) | Interruption Detection and Time-Compensation Policy | ACCEPTED | ADR-012's incomplete time-policy direction | none |
 | [ADR-014](ADR-014-exam-incident-authority.md) | Exam Incident Authority | ACCEPTED | none | none |
 | [ADR-015](ADR-015-proctor-exam-scope-authority.md) | Proctor-to-Exam Resource Scope Authority | ACCEPTED | none | none |
-| [ADR-026](ADR-026-client-event-temporal-evidence-boundary.md) | Client-Event Temporal Evidence Boundary (occurredAt claim vs receivedAt authority) | ACCEPTED | none | none |
 | [ADR-016](ADR-016-future-offline-resilient-client-data-and-recovery-model.md) | Future Offline-Resilient Client Data and Recovery Model | DEFERRED | none | none |
 | [ADR-017](ADR-017-operational-authority-maintainer-boundary.md) | Operational Authority and Maintainer Boundary | ACCEPTED through revision 5 | none | none (backup-evidence scopes superseded by ADR-023; see its rev-5 note) |
 | [ADR-018](ADR-018-operational-observability-window.md) | Operational Observability Window | ACCEPTED, superseded in part (2026-10-24) | none | ADR-023 (backup/restore-readiness/ops-policy window content only) |
@@ -305,7 +294,7 @@ ADR numbers are stable lookup identifiers; grouping does not renumber files.
 | [ADR-025](ADR-025-http-request-correlation-identity.md) | HTTP Request Correlation Identity | ACCEPTED, amended (2026-11-08: x-request-id response header, #865) | none (adopts UUIDv4 over the #860 research recommendation `KEEP_DEFAULT_OPTION_B`, which was not an ADR) | none |
 | [ADR-026](ADR-026-client-event-temporal-evidence-boundary.md) | Client Event Temporal Evidence Boundary | ACCEPTED | none (adopts the #874 research recommendation `TIME_WINDOW_NO_GO` as binding policy) | none |
 | [ADR-027](ADR-027-build-first-dev-execution.md) | Build-first Development Execution (managed `pnpm dev` entrypoints and failed-build safety) | ACCEPTED (approved with errata E1–E3, 2026-11-11) | none (adopts the #937 architecture adjudication `ADOPT_BUILD_FIRST_DEV` as binding policy) | none |
-| [ADR-028](ADR-028-opentelemetry-technical-telemetry.md) | OpenTelemetry Technical Telemetry Standard (default Off, bounded opt-in) | REJECTED (2026-11-16) | none (the prospective narrowing of ADR-018's anti-goal window and the #921 NO_GO ruling never took effect — it was conditional on acceptance) | none (successor direction: ADR-029, PROPOSED) |
+| [ADR-028](../archive/adr/ADR-028-opentelemetry-technical-telemetry.md) | OpenTelemetry Technical Telemetry Standard (default Off, bounded opt-in) | REJECTED (2026-11-16) | none (the prospective narrowing of ADR-018's anti-goal window and the #921 NO_GO ruling never took effect — it was conditional on acceptance) | none (successor direction: ADR-029, PROPOSED) |
 | [ADR-029](ADR-029-exam-native-observability.md) | Exam Native Observability: Incremental Enhancement of Existing Facilities | PROPOSED | none | none |
 | [ADR-030](ADR-030-candidate-identity-and-answer-lease-takeover.md) | Candidate Identity, Admission Binding and Answer-Lease Device Takeover | ACCEPTED, amended (2026-12-12: expired-lease hygiene cleanup boundary, #1096) | none | none |
 | [ADR-031](ADR-031-provisional-and-federated-admission.md) | Provisional Admission, Federated Launch and External Result Integration | ACCEPTED, amended (2026-12-14: Mode C landing status + PR-3 R1–R7 dispositions, #1099) | none | none |

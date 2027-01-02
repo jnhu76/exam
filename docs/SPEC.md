@@ -4,6 +4,8 @@
 > 不变原则是宪法——任何实现不得违背。推荐实现是当前默认方案，可随技术演进替换。
 > 涉及产品范围、领域语义或产品不变量的任务，按 `AGENTS.md` §4 路由读取本文相关章节；与这些语义无关的任务无需预加载本文全文。
 
+> Exam 2.0 的待评审目标与验收场景见[重构设计稿](design/exam-2.md)。设计稿不改变本规格、已采纳决策或现行接口。
+
 ---
 
 ## 一、系统定位
@@ -533,74 +535,20 @@ remainingSeconds = deadlineAt - serverNow
 
 ### 3.5 Answer Save Protocol：答案保存协议
 
-答案保存接口：
+本节定义考生可以依赖的保存语义。具体请求、回执与拒绝字段以[接口契约](contracts/api-contract.md)、[接口参考](contracts/api-reference.md)和生成的 OpenAPI 为准。交卷冻结见[运行协议](architecture/exam-runtime.md)，写入资格见 [ADR-030](adr/ADR-030-candidate-identity-and-answer-lease-takeover.md)。
 
-```
-POST /attempts/:attemptId/answers/:questionId
-```
+| 阶段 | 可以确认的事实 | 恢复边界 |
+| --- | --- | --- |
+| 编辑 | 页面持有当前值。逐题尾随防抖会被后续输入推迟 | 尚未发送的编辑可能随刷新、关闭或崩溃丢失。没有固定周期的持久化保证 |
+| 已发出 | 请求可能还在网络或事务中 | 超时、断网、关闭页面均不能证明事务回滚。重连后核对服务端版本和已接受答案 |
+| 已接受 | 服务端已提交对应题目版本。匹配的确认只覆盖该次编辑 | 回包丢失时仍可从服务端恢复已提交值。心跳成功不证明答案已保存 |
+| 已冻结 | 交卷事务确定最终答案，评分消费冻结事实 | 未被接受的编辑不能凭客户端时间补入。已提交或已评分的尝试拒绝新写入 |
 
-请求体：
+同一尝试与题目下，只有相同重放键和相同载荷才能按同一操作处理。不同载荷不得借用旧确认，旧版本不得覆盖新版本。版本冲突不能单独证明设备接管。已确认失权的旧租约不得提交新写入。
 
-```ts
-SaveAnswerRequest {
-  attemptId: string
-  questionId: string
-  answer: unknown
-  clientSeq: number
-  clientSavedAt: string
-  baseVersion: number
-}
-```
+**恢复范围**　重开或服务恢复后先核验身份、租约、尝试状态和有效截止。可继续的尝试读取服务端答案。处于 `disrupted` 时按 [ADR-012](adr/ADR-012-candidate-recovery-contract.md) 与[考生恢复流程](architecture/exam-system/candidate-recovery.md)判断能否自助恢复，必要时转工作人员处理。断网期间计时继续，恢复不自动增加考试时间。
 
-响应体：
-
-```ts
-SaveAnswerResponse {
-  accepted: true
-  serverVersion: number
-  savedAt: string
-} | {
-  accepted: false
-  reason: "STALE_VERSION" | "ATTEMPT_ALREADY_SUBMITTED"
-        | "ATTEMPT_CLOSED" | "DEADLINE_EXCEEDED"
-  message: string
-  serverVersion: number
-  savedAt: string
-  details?: {
-    serverAnswer?: unknown
-  }
-}
-```
-
-规则：
-
-- 同一个 clientSeq 重放必须幂等
-- 旧版本不能覆盖新版本
-- submitted / graded 状态不允许再保存答案
-- 离线恢复时按 serverVersion 合并
-- 服务端是最终权威
-
-**多层级保存**：
-
-| 层级 | 触发时机 | 说明 |
-|------|----------|------|
-| 客户端内存 | 每次按键/选择 | 即时响应 |
-| 服务端持久化 | 每次作答变更（去抖 1-2s）或每 30s 自动保存 | 已保存题目标记 ✓ |
-| 客户端本地缓存 | 每次保存时同步写入 localStorage / IndexedDB | 断网兜底 |
-
-**宕机恢复**：
-
-| 场景 | 恢复方式 |
-|------|----------|
-| 客户端崩溃 | 重新登录 → 服务端找到 in_progress 的 ExamAttempt → 恢复答案 + 剩余时间 |
-| 服务端重启 | 答案已实时持久化到数据库 → 所有 in_progress 的 attempt 保持原状态 → 考生继续 |
-| 网络中断 | 客户端切入离线模式 → 答案暂存本地 → 恢复后按 serverVersion 批量同步 |
-
-> **实现边界**：上表是恢复能力的**目标合约**。当前实现：
->
-> - "客户端崩溃 / 网络中断"在 attempt 仍处于 `in_progress` 时可正常恢复（前端在加载 attempt 时拉取服务端答案版本）。
-> - 一旦 attempt 被心跳扫描器置为 `disrupted`，候考人可通过**自助 restore 入口**（`TakeExamPage` REC-I3 流程）恢复答案与剩余时间；Admin 恢复工作台（J5）与 Proctor 恢复工作台（J6，`/admin/proctor/recovery`）均提供队列、事件详情与操作面板（#303）。
-> - "服务端重启"路径不依赖前端 UI，已具备能力。
+浏览器持久草稿和离线重放仍由 [ADR-016](adr/ADR-016-future-offline-resilient-client-data-and-recovery-model.md) 暂缓。当前不承诺本机缓存、整批自动补传或未确认输入的最坏损失上限。
 
 ### 3.6 Question Snapshot：题目快照底座
 
@@ -815,7 +763,7 @@ Admin 新建 Exam → 选择 Course
 
 - 题号导航栏：颜色标记状态（已答/未答/已标记），可点击跳转
 - 标记功能：对不确定的题打标记，交卷前可查看标记列表
-- 自动保存：每次选择/输入后按 Answer Save Protocol 保存（§3.5），已保存题目标记 ✓
+- 选择或输入后触发保存调度。已保存标记仅对应已确认版本（§3.5）
 - 交卷确认：弹出确认框，显示未答和已标记题数
 
 **答题组件**（Phase 1 仅客观题）：
@@ -946,31 +894,9 @@ SPEC 只保留真正属于产品/领域边界的结构约束：
 
 as-built 依赖关系与机器强制的边界禁令见 [`docs/standards/code-quality.md` §6](standards/code-quality.md#6-architecture-boundaries)；本文不复制依赖图。
 
-### 5.3 自适应降级（历史设计草案——未实现）
+### 5.3 通信与保存边界
 
-> **非当前行为**：本节是早期设计草案。系统中不存在自适应降级机制、
-> 三档切换或对应阈值配置；答案保存始终遵循统一的版本化 / 幂等 / 冲突检测
-> 协议（ADR-008）。保留原文仅作为设计历史。
-
-原草案（未实现）：系统持续自检（CPU / 内存 / DB 响应时间），三档自动切换：
-
-| 档位 | 触发条件 | 行为 |
-|------|----------|------|
-| **正常** | 资源充裕 | 答案即时持久化、统计即时算 |
-| **省电** | CPU>70% 或 内存>80% 或 DB>500ms | 答案批量写入、心跳间隔拉长(30s→60s) |
-| **极限** | CPU>90% 或 内存>95% 或 DB>2s | 仅核心考试 API、答案攒批(最多延迟10s)、非考试请求限流 |
-
-关键原则：
-
-- 降级不丢数据——答案仍然保证持久化，只是攒批写入
-- 回弹要缓——必须先经过省电模式稳定一段时间
-- 考生端无感——答题界面不受影响
-- 三档通过 `.env` 配置阈值
-
-**实时通信策略**：
-
-- Phase 1：轮询优先（答案保存走 HTTP API，不依赖 WebSocket）
-- Phase 2：WebSocket 增强（监考面板、实时状态推送）
+答案保存使用 HTTP API，按 §3.5 核对服务端接受结果。当前没有按负载切换的自动攒批策略。实时推送的引入条件见 [ADR-002](adr/ADR-002-websocket-sse.md)。
 
 ### 5.4 部署方案
 
@@ -998,10 +924,7 @@ services:
 
 - `DATABASE_URL` 指向 PostgreSQL 连接字符串（部署环境的配置文件，见 `docs/deployment/`）
 
-> 注意：本节历史草稿中的 `DEGRADATION_THRESHOLDS`（自适应降级阈值）与
-> `AUTH_MODE`（local / cas / oauth）两个配置键**不存在于任何实现中**——
-> 系统没有自适应降级机制，认证只有内置的 cookie + argon2 本地认证
-> （§5.3 为历史设计草案，非当前行为）。
+部署参数以[部署文档](deployment/README.md)为准。
 
 ---
 
@@ -1016,7 +939,7 @@ services:
 - Phase 1 两种产品角色（Admin / Candidate），API 按角色鉴权
 - 考试期间一个 Candidate 只能有一个 active exam session
 - 考试 session 绑定 attemptId、candidateId、organizationId、ip、userAgent
-- 认证方式可配：本地密码 / CAS / OAuth（通过 `.env` 切换）[CAS/OAuth Phase 2]
+- 本地账号认证与考生联邦准入分开。外部准入边界见 [ADR-031](adr/ADR-031-provisional-and-federated-admission.md)，不承诺通过环境变量切换 CAS / OAuth。
 
 ### 6.2 考试执行安全
 
@@ -1027,7 +950,7 @@ services:
 | 题目乱序 | 每人题目和选项顺序不同 |
 | 防切屏 | Phase 1 minimal behavior；Phase 2 完整记录、审计与处置 |
 | 禁复制粘贴 | 前端禁用右键/选择/复制 |
-| 答案实时同步 | 每次作答按 Answer Save Protocol 提交服务端 |
+| 答案保存 | 仅以服务端已接受的版本为准，见 §3.5 |
 | 排队分批 | Phase 2 queue admission，防止开考洪峰 |
 | 试卷不可逆 | 交卷后不可修改；完整重考策略进入 Phase 2 |
 
