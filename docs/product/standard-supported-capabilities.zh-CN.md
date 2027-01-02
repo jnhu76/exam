@@ -16,9 +16,10 @@
 > （`attempt.single_device`）。`packages/domain/src/productCapabilities.ts`
 > 的能力目录现有 18 个 `ProductCapabilityId`，而非下文所写的 13 个。下文把准入
 > 描述为仅账号准入（§3），或把设备绑定与单会话强制描述为未实现（§7 第 12 条）
-> 的表述，描述的是 `511e6e60` 而非当前 master；租约保证与不保证的范围以
-> ADR-030 / ADR-031 与
-> [`implementation-status.md`](../status/implementation-status.md) 为准。下文证据矩阵**未**针对
+> 的表述，描述的是 `511e6e60` 而非当前 master。租约保证与不保证的范围，请在
+> 你所部署版本的仓库树中（本提示对应当前 master）核对 `docs/adr/` 下的
+> ADR-030、ADR-031 以及 `docs/status/implementation-status.md`。这些路径特意保留为
+> 纯文本：本页的仓库链接固定在 `511e6e60`，该版本的状态文件早于这些能力。下文证据矩阵**未**针对
 > 这些能力重新核对；本页与规范权威不一致处以规范权威为准。
 
 **适用版本：** master `511e6e60`（2026-10-27）——`v0.0.10` 发布**之后**的

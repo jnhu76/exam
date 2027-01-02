@@ -25,9 +25,11 @@
 > `ProductCapabilityId`s, not the 13 stated in §4 and §7. Statements below that
 > describe admission as account-based (§3), or device binding and
 > single-session enforcement as not implemented (§7, item 12), describe
-> `511e6e60`, not current master; read ADR-030 / ADR-031 and
-> [`implementation-status.md`](../status/implementation-status.md) for what
-> the lease does and does not guarantee.
+> `511e6e60`, not current master. For the lease's guarantees and limits, check
+> ADR-030 and ADR-031 under `docs/adr/` and `docs/status/implementation-status.md`
+> in the repository tree of the version you deploy (current master for this
+> notice). These paths are plain text on purpose: repository links on this page
+> are pinned to `511e6e60`, where that status file predates these capabilities.
 > The evidence matrix has **not** been re-verified for these capabilities;
 > normative sources govern where this page disagrees.
 
