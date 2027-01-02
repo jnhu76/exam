@@ -13,7 +13,7 @@
 > [`docs/audits/P7-FINAL-PROGRAM-CLOSEOUT.md`](../audits/P7-FINAL-PROGRAM-CLOSEOUT.md)
 > (gate matrix, disposition matrix, deferred-work matrix, Gate P7-3 acceptance
 > record, ADR resolutions). Every capability P7 did not implement is tracked by
-> a GitHub Issue (index: [`post-mvp-issues.md`](post-mvp-issues.md)); nothing
+> a GitHub Issue (index: [`post-mvp-issues.md`](../../roadmap/post-mvp-issues.md)); nothing
 > below is a current TODO.
 >
 > Final disposition table:
@@ -104,7 +104,7 @@ P7 groups eight concerns that otherwise risk being implemented independently:
 The open-work inventory is owned by the canonical current-state documents,
 not re-enumerated here (they drift independently):
 
-- **Implemented now:** [`docs/status/implementation-status.md`](../status/implementation-status.md)
+- **Implemented now:** [`docs/status/implementation-status.md`](../../status/implementation-status.md)
   — the single "status = what exists" authority (Phase 3 partial
   implementation, P4 role switch, P5-0/P5-N1, J3/J4-I1/J5 recovery runtime,
   Redis shared rate limiting).
@@ -458,7 +458,7 @@ SQL status updates.
 > views. The P7-E1 reality audit + authority contract is **ACCEPTED**
 > (docs-only PR #281 merged 2026-08-12; see
 > [`docs/audits/P7-E1-OPERATIONAL-AUTHORITY-AND-MAINTAINER-BOUNDARY.md`](../audits/P7-E1-OPERATIONAL-AUTHORITY-AND-MAINTAINER-BOUNDARY.md)
-> and [ADR-017](../adr/ADR-017-operational-authority-maintainer-boundary.md)
+> and [ADR-017](../../adr/ADR-017-operational-authority-maintainer-boundary.md)
 > — ACCEPTED, rev 3). Verdict: the hard boundary (no product surface for
 > infrastructure execution; no Admin capability reaches machine/DB/secret
 > authority; secrets env/Compose-only; restore operator-owned forever)

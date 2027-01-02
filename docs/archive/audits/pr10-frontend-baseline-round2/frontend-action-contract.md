@@ -1,6 +1,6 @@
 # PR10 Frontend Action Contract — Round 2
 
-> Authority: [SPEC.md](../../../SPEC.md) defines product invariants; [phase-roadmap.md](../../../phase-roadmap.md) defines Phase 1 scope and deferred capabilities.
+> Authority: [SPEC.md](../../../SPEC.md) defines product invariants; [phase-roadmap.md](../../../roadmap/phase-roadmap.md) defines Phase 1 scope and deferred capabilities.
 
 **Date:** 2026-06-15
 **Directory:** `docs/audits/pr10-frontend-baseline-round2/`

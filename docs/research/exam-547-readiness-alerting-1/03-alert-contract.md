@@ -3,7 +3,7 @@
 The operability alert contract is LIVE product documentation, not historical
 evidence, so its canonical home is:
 
-> **[`docs/operations/active-alerting.md`](../../../operations/active-alerting.md)**
+> **[`docs/operations/active-alerting.md`](../../operations/active-alerting.md)**
 > (event catalogue, stability/content guarantees, minimal external hook
 > contract, and the explicit not-alerted list)
 

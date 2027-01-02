@@ -8,9 +8,9 @@ This is a documentation-only reality audit. It records, from source evidence,
 exactly what "incident" means in the current runtime, what is reserved but
 unimplemented, and which frozen realities constrain the formal Exam Incident
 Authority. The design itself is frozen in
-[`docs/adr/ADR-014-exam-incident-authority.md`](../adr/ADR-014-exam-incident-authority.md)
+[`docs/adr/ADR-014-exam-incident-authority.md`](../../adr/ADR-014-exam-incident-authority.md)
 (Status: **PROPOSED**, pending human acceptance) and
-[`docs/architecture/exam-system/incident-authority.md`](../architecture/exam-system/incident-authority.md)
+[`docs/architecture/exam-system/incident-authority.md`](../../architecture/exam-system/incident-authority.md)
 (Status: TARGET — ADR-014 PROPOSED; Runtime implementation: NOT STARTED).
 
 This audit introduces no migration, schema, domain type, repository, route,

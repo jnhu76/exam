@@ -175,7 +175,7 @@ boundary, "restore is proven" splits into:
    `repo*-retention-*` knobs, schedule `scripts/backup/pgbackrest-retain.sh`
    (cron/systemd), schedule recurring restore drills, and record evidence via
    the shipped CLI (`backup-evidence.js`). This obligation is documented in
-   [`docs/deployment/backup-and-recovery.md`](../deployment/backup-and-recovery.md)
+   [`docs/deployment/backup-and-recovery.md`](https://github.com/jnhu76/exam/blob/a1e1f05a48e03cb4fd2ad0902515e6856c3e605e/docs/deployment/backup-and-recovery.md)
    §Deployment-site acceptance and does not block P7 closure.
 
 Gate P7-3's semantics are **explicitly revised by this human-reviewable
